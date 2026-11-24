@@ -1,5 +1,83 @@
 # QASE release notes
 
+## qase-2026-11-21-field-manual-r6 (UI 20261121-4)
+
+Right panel, the same in all three modes:
+- Preview: device and one status pill; the duplicate browser bar is gone and a
+  missing preview is one quiet line instead of a crowded strip.
+- Tabs in sentence case with quiet counts.
+- Plan: a segmented progress strip and a check-circle timeline (running steps
+  spin, failures turn red); the per-row status chips are gone.
+- Activity: an animated timeline — items slide in, the current step pulses
+  and failures stand out.
+- Findings: a severity bar with counts, a slim select row, clean rows with a
+  severity dot and "do now" / "avoid" tags.
+- Reports share one card, verdict-pill and bar style; bars fill on open.
+
+Refinement pass:
+- Sidebar runs show only the product, one status line with duration, and the
+  mode; device pills, step counts, ages and the "recent tests" label are gone.
+- Buttons are calm sentence-case Geist with 6px corners; mono stays for small
+  labels only.
+- Conversation header: a short mode label above the product name, one status
+  pill with a live dot, the timer, Stop and an icon-only theme switch. The
+  tagline, token counter and run-summary block are replaced by a 2px progress
+  line under the header.
+
+**A complete makeover in a restrained "field manual" style**, approved on the
+design canvas, for both dark and light themes.
+
+- One design layer (`public/fieldManual.css`, loaded last): warm charcoal and
+  warm paper, a single lime signal colour, Geist with Geist Mono for labels and
+  actions, hairline rules, near-square corners and mechanical motion. Respects
+  reduced-motion settings.
+- New sign-in page: scan-line field, a live agent log that types and checks
+  itself, and a focused sign-in form.
+- Workspace: pixel-grid QASE mark; Runs, Bugs and Settings as icon buttons at
+  the bottom of the sidebar with counts, plus an account row with sign-out; a
+  right toolbar of QA, SQA, Founder and Bugs with labels, an active marker and
+  an open-bug badge; agent messages as natural prose with a pixel avatar, your
+  messages as replies, a three-dot "working" line, and a scanning beam over the
+  live browser while a run works. Running runs show a moving meter.
+- Bug tracker now covers every mode: QA bugs, compliance gaps and Founder
+  do-now items, with a Source filter and column (`GET /api/findings?source=`).
+- Fixed: a shadow from the off-screen skip link smudged the top of every page.
+
+## qase-2026-11-21-founder-business-r5 (UI 20261121-1)
+
+**Founder is now a business review that tells you how to win users.** The old
+Founder pipeline is replaced by a new engine (`server/founder/`) built on the
+same architecture as SQA: host-run stages on the CleanSlate SDK with the
+reasoning model only. The shared agent moved to `server/stageAgent.js`.
+
+- The agent reads the key pages and records what the product is, the promise,
+  the customer, the business model and the main goal; researches competitors
+  and what users of the category expect (a competitor needs a source found in
+  the research); measures 21 business signals on desktop and phone (headline,
+  first-screen call to action, social proof, pricing, free start, sign-up
+  friction, mobile layout, speed, errors, broken links, sharing metadata,
+  retention hooks); walks the key journeys as the target customer; scores ten
+  lenses with cited evidence; and writes 6–15 recommendations — do or avoid,
+  now / next / later, impact, effort, why, how, the metric to watch and when it
+  is done — plus what to keep, a positioning line and headline options.
+- Readiness (0–100) and the verdict are computed by the host from the
+  weighted lenses. Without a model the review advises from measured signals.
+- Steering: the launcher takes goals, customers, stage, journeys to test,
+  competitors and focus areas. With no brief the agent asks one short question
+  in the conversation (skippable). Sign-in walls use the secure QA card.
+- UI: a new launcher, narration and readiness / do-now cards in the
+  conversation, and a Founder tab with readiness ring, recommendations grouped
+  by priority, keep doing, scorecard, business profile, journeys, competitors,
+  signals with screenshots, sources and exports. Recommendations can be
+  selected and sent to Drytis Studio through the existing signed handoff.
+- Do-now recommendations become business findings; Markdown and PDF exports.
+- Removed: the old Founder service, tools, prompts, report drafting, evidence
+  and progress routes, the old SDK agent loop and its browser bridge, the JEV
+  Founder controller, the qualified "mode reasoning" runtime and their tests
+  and scripts. Earlier Founder reviews stay listed and readable.
+- Fixed: the Founder launcher no longer loses to the automatic new-test page on
+  a fresh account, and Founder runs no longer toast every finding.
+
 ## qase-2026-11-20-sqa-compliance-r4 (UI 20261120-5)
 
 **SQA is now compliance testing, and it starts.** The old SQA could not start

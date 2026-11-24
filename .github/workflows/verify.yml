@@ -73,6 +73,12 @@ jobs:
           retention-days: 7
       - name: Verify the QA engine end to end against the seeded-defect QA Lab
         run: node --test server/qa/engine.integration.test.js
+      - name: Verify the adaptive QA engine (sign-in, UI walk, vision check, generalization)
+        run: node --test --test-concurrency=1 server/qa/adaptive.integration.test.js
+      - name: Verify cross-user isolation of runs and device sessions
+        run: node scripts/test-run-isolation.mjs
+      - name: Verify runs saved by earlier versions still open (API, reports, dashboard)
+        run: node scripts/test-legacy-runs.mjs
       - name: Verify account access and one-use recovery without external services
         run: |
           node scripts/test-auth-browser.mjs
@@ -84,31 +90,33 @@ jobs:
           for browser in chromium firefox webkit; do
             node scripts/test-ui-followup-browser.mjs --browser "$browser"
           done
-      - name: Verify Founder completion and mode launchers
+      - name: Verify mode launchers
+        run: node scripts/qualify-system-ui.mjs --launch-only
+      - name: Verify every device and browser combination in QA, SQA and Founder
+        run: node scripts/test-device-matrix.mjs --require-all --output-dir test-results/device-matrix
+      - name: Verify the Founder business review end to end in all engines
+        shell: bash
         run: |
-          node scripts/test-founder-completion-browser.mjs
-          node scripts/test-founder-progress-browser.mjs
-          node scripts/test-founder-reader-browser.mjs
-          node scripts/test-founder-actions-browser.mjs
-          node scripts/qualify-system-ui.mjs --launch-only
-      - name: Verify SQA compliance testing end to end
-        run: node scripts/test-sqa-browser.mjs --browser chromium --output-dir test-results/phase8/sqa-chromium
+          set -euo pipefail
+          for browser in chromium firefox webkit; do
+            node scripts/test-founder-browser.mjs --browser "$browser" --output-dir "test-results/phase8/founder-$browser"
+          done
+      - name: Verify SQA compliance testing end to end in all engines
+        shell: bash
+        run: |
+          set -euo pipefail
+          for browser in chromium firefox webkit; do
+            node scripts/test-sqa-browser.mjs --browser "$browser" --output-dir "test-results/phase8/sqa-$browser"
+          done
       - name: Retain mode browser diagnostics
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: qase-mode-browser-${{ github.sha }}
           path: |
-            test-results/founder-completion/*.png
-            test-results/founder-completion/*.json
-            test-results/founder-completion/*.log
             test-results/system-mode-ui/result.json
             test-results/integration/phase5-recovery-browser/*.png
             test-results/integration/phase5-recovery-browser/*.json
-            test-results/founder-reader/*.png
-            test-results/founder-reader/*.json
-            test-results/founder-actions/*.png
-            test-results/founder-actions/*.json
             test-results/phase8/**/*.png
             test-results/phase8/**/result.json
             test-results/auth/*.png
@@ -117,6 +125,7 @@ jobs:
             test-results/auth-reset/result.json
             test-results/ui-followup/*/*.png
             test-results/ui-followup/*/result.json
+            test-results/device-matrix/results.json
           if-no-files-found: warn
           retention-days: 7
       - name: Verify release content when using the delivered snapshot

@@ -1,6 +1,6 @@
 {
-  "releaseId": "qase-2026-11-20-sqa-compliance-r4",
-  "uiVersion": "20261120-5",
+  "releaseId": "qase-2026-11-24-faster-agent-r12",
+  "uiVersion": "20261124-1",
   "productionOrigin": "https://qase.drytis.com",
-  "source": "Push-SQA: SQA rebuilt as compliance testing \u2014 identifies the product, researches the standards and laws that apply, tests each requirement and reports per standard, on the CleanSlate SDK with the reasoning model only."
+  "source": "Push-SQA: faster QA agent: after an in-page action it waits for the page to react (requests it started, DOM stillness) instead of network idle, sends only the latest screenshot to the model, measures each press once, and shortens the cursor pause; full page loads keep the careful wait."
 }

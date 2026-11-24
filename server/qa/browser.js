@@ -14,11 +14,68 @@
  *
  * It also streams JPEG frames to the dashboard's live view.
  */
+import { chromium } from 'playwright';
 import { resolveEngine } from '../browserEngines.js';
 import { contextOptionsFor } from '../deviceProfiles.js';
-import { environmentEmulationOptions } from '../browserstackProvider.js';
+import { environmentEmulationOptions, connectBrowserstack } from '../browserstackProvider.js';
+import { userAgentFor } from '../deviceRuntimeProfiles.js';
+import { resolveRunRuntime } from '../runRuntime.js';
 import { OBSERVER_SCRIPT } from './detectors/pageAudit.js';
 import { createBrowserPolicy } from '../browserPolicy.js';
+
+/**
+ * The agent cursor: a pointer drawn inside the page (closed shadow root,
+ * pointer-events none, invisible to elementFromPoint and to text detectors) so
+ * the live preview shows where the agent is about to act. It glides to the
+ * target, shows a short label, ripples on click and fades when idle.
+ */
+const CURSOR_SCRIPT = `(() => {
+	if (window.__qaseCursor) return;
+	let host, root, dot, tag, ring, hideTimer, x = -40, y = -40;
+	function mount() {
+		if (host?.isConnected) return true;
+		if (!document.documentElement) return false;
+		host = document.createElement('qase-cursor');
+		host.setAttribute('data-qase-ignore', '');
+		host.setAttribute('aria-hidden', 'true');
+		host.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;';
+		root = host.attachShadow({ mode: 'closed' });
+		root.innerHTML = '<style>' +
+			'.c{position:fixed;left:0;top:0;transition:transform .42s cubic-bezier(.2,.8,.2,1),opacity .3s;opacity:0;will-change:transform}' +
+			'.c svg{display:block;filter:drop-shadow(0 2px 4px rgba(0,0,0,.35))}' +
+			'.t{position:absolute;left:20px;top:20px;white-space:nowrap;font:600 11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.02em;color:#ffffff;background:#1E40AF;padding:5px 7px;border-radius:4px;box-shadow:0 2px 8px rgba(0,0,0,.25);max-width:280px;overflow:hidden;text-overflow:ellipsis}' +
+			'.r{position:fixed;left:0;top:0;width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:50%;border:2px solid #1E40AF;opacity:0;pointer-events:none}' +
+			'.r.go{animation:p .55s ease-out}' +
+			'@keyframes p{0%{opacity:.9;transform:var(--at) scale(.3)}100%{opacity:0;transform:var(--at) scale(1.5)}}' +
+			'</style><div class="r"></div><div class="c"><svg width="22" height="22" viewBox="0 0 24 24"><path d="M4 2.5l15 8.6-6.6 1.6 3.9 7-2.6 1.4-3.9-7-4.8 4.6z" fill="#1E40AF" stroke="#ffffff" stroke-width="1.4" stroke-linejoin="round"/></svg><div class="t">QASE</div></div>';
+		dot = root.querySelector('.c'); tag = root.querySelector('.t'); ring = root.querySelector('.r');
+		document.documentElement.appendChild(host);
+		return true;
+	}
+	window.__qaseCursor = (nx, ny, label, click) => {
+		if (!mount()) return;
+		x = nx; y = ny;
+		dot.style.opacity = '1';
+		dot.style.transform = 'translate(' + (x - 4) + 'px,' + (y - 3) + 'px)';
+		tag.textContent = label || 'QASE';
+		tag.style.display = label === '' ? 'none' : 'block';
+		if (click) {
+			ring.style.setProperty('--at', 'translate(' + x + 'px,' + y + 'px)');
+			ring.classList.remove('go'); void ring.offsetWidth; ring.classList.add('go');
+		}
+		clearTimeout(hideTimer);
+		hideTimer = setTimeout(() => { if (dot) dot.style.opacity = '0'; }, 2600);
+	};
+	window.__qaseCursorHide = () => { clearTimeout(hideTimer); if (dot) { dot.style.transition = 'none'; dot.style.opacity = '0'; void dot.offsetWidth; dot.style.transition = ''; } };
+})();`;
+
+/** Runs in every new page of a signed-in context: puts back the sign-in tab's sessionStorage. */
+function RESTORE_SESSION_STORAGE(snapshot) {
+	try {
+		if (location.origin !== snapshot.origin) return;
+		for (const [key, value] of Object.entries(snapshot.items)) if (sessionStorage.getItem(key) === null) sessionStorage.setItem(key, value);
+	} catch { /* storage disabled */ }
+}
 
 export const VIEWPORTS = Object.freeze({
 	desktop: { name: 'desktop', label: 'Desktop 1440×900', viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, isMobile: false, hasTouch: false },
@@ -61,22 +118,53 @@ export function primaryProfile(session) {
 	const environment = session.environmentSnapshot;
 	const emulation = environment ? environmentEmulationOptions(environment) : contextOptionsFor(session.device ?? 'desktop', { landscape: session.deviceLandscape === true });
 	if (!emulation?.viewport) return { ...VIEWPORTS.desktop };
+	let viewport = { ...emulation.viewport };
+	// Landscape applies to an environment's device as it does to a legacy device profile.
+	if (environment && session.deviceLandscape === true && (emulation.isMobile || emulation.hasTouch) && viewport.height > viewport.width) {
+		viewport = { width: viewport.height, height: viewport.width };
+	}
+	// A selected environment sends its own device's user agent (iPhone Safari,
+	// Android Firefox, Windows Edge…), never desktop Chrome's.
+	const userAgent = environment
+		? userAgentFor(environment.platform, environment.osVersion, environment.browserCode, environment.browserVersion) ?? undefined
+		: emulation.userAgent;
 	return {
-		name: emulation.isMobile ? 'device' : 'desktop',
-		label: `${environment?.device ?? session.device ?? 'Device'} ${emulation.viewport.width}×${emulation.viewport.height}`,
-		viewport: emulation.viewport,
+		name: emulation.isMobile || emulation.hasTouch ? 'device' : 'desktop',
+		label: `${environment?.device ?? session.device ?? 'Device'} ${viewport.width}×${viewport.height}`,
+		viewport,
 		deviceScaleFactor: emulation.deviceScaleFactor ?? 1,
 		isMobile: Boolean(emulation.isMobile),
 		hasTouch: Boolean(emulation.hasTouch),
-		userAgent: emulation.userAgent
+		userAgent
 	};
 }
 
+/** The run's runtime plan; old runs without an environment keep their stored engine. */
+export function runtimePlan(session, dependencies) {
+	return resolveRunRuntime({ environment: session.environmentSnapshot, engine: session.engine ?? 'chromium', permissionScenario: session.permissionScenario }, dependencies);
+}
+
 export async function createQaBrowser({ session, allowWrites = false, publishFrame, onBlocked, env = process.env, headless = env.QASE_HEADLESS !== 'false' } = {}) {
-	const engine = await resolveEngine(session.engine ?? 'chromium');
-	if (!engine.available) throw Object.assign(new Error(engine.reason ?? `The ${engine.id} browser is not available.`), { code: 'ENGINE_UNAVAILABLE' });
-	const browser = await engine.type.launch({ headless, ...engine.launch });
+	// One plan for every mode: the engine follows the selected browser, an
+	// unrunnable selection is refused, a branded binary or device farm is used
+	// when available (server/runRuntime.js).
+	const plan = await runtimePlan(session);
+	const engine = plan.remote ? { id: plan.engineId, launch: {} } : await resolveEngine(plan.engineId);
+	if (!plan.remote && !plan.brandedExecutablePath && !engine.available) throw Object.assign(new Error(engine.reason ?? `The ${engine.id} browser is not available.`), { code: 'ENGINE_UNAVAILABLE' });
+	let brandedLaunchError;
+	let browser;
+	if (plan.remote) browser = await connectBrowserstack(chromium, plan.connectOptions);
+	else if (plan.brandedExecutablePath) {
+		try { browser = await engine.type.launch({ headless, ...engine.launch, executablePath: plan.brandedExecutablePath }); }
+		catch (error) {
+			// The genuine binary failed to start: use the bundled engine and say so.
+			brandedLaunchError = String(error?.message ?? error).split('\n')[0].slice(0, 300);
+			if (!engine.available) throw Object.assign(new Error(`The installed browser failed to start (${brandedLaunchError}) and no bundled ${engine.id} is available.`), { code: 'ENGINE_UNAVAILABLE' });
+			browser = await engine.type.launch({ headless, ...engine.launch });
+		}
+	} else browser = await engine.type.launch({ headless, ...engine.launch });
 	const origins = allowedOrigins(session.targetUrl, env);
+	const showCursor = env.QASE_AGENT_CURSOR !== 'false';
 	// The existing browser policy keeps private-network (SSRF) protection and
 	// scheme rules identical to every other QASE mode. Verdicts are cached per origin.
 	const policy = createBrowserPolicy({ getTargetUrl: () => session.targetUrl, environment: env });
@@ -93,6 +181,12 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	let interacting = 0;
 	let writesAllowedUntil = 0;
 	let storageState;
+	let sessionSnapshot; // { origin, items } — sessionStorage is per tab and never part of storageState
+	const contextKeys = new WeakMap();
+	const pageRequests = new WeakMap(); // page → Map(request → start time)
+	const settledUrls = new WeakMap(); // page → URL of the document last settled
+	const recentAims = new Map(); // locator → { aim, at }: pointAt and the press share one measurement
+	const touchContexts = new WeakSet(); // contexts emulating a touch screen
 	let activePage;
 	let frameTimer;
 	let lastFrameKey;
@@ -108,10 +202,18 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		onBlocked?.(event);
 	};
 
-	async function context(profile, { reducedMotion } = {}) {
-		const key = `${profile.name}:${reducedMotion ?? 'no-preference'}`;
-		if (contexts.has(key)) return contexts.get(key);
-		const created = await browser.newContext({
+	// anonymous: never carries the signed-in state (authorization checks).
+	// isolated: a private context the caller owns (offline/network emulation).
+	async function context(profile, { reducedMotion, colorScheme, anonymous = false, isolated = false } = {}) {
+		const key = `${profile.name}:${reducedMotion ?? 'no-preference'}:${colorScheme ?? 'light'}:${anonymous ? 'anon' : 'user'}`;
+		if (!isolated && contexts.has(key)) return contexts.get(key);
+		// A device-farm browser is the real device: no emulation on top of it.
+		const created = plan.remote ? await browser.newContext({
+			...(storageState && !anonymous ? { storageState } : {}),
+			reducedMotion: reducedMotion ?? 'no-preference',
+			colorScheme: colorScheme ?? 'light',
+			acceptDownloads: false
+		}) : await browser.newContext({
 			viewport: profile.viewport,
 			deviceScaleFactor: profile.deviceScaleFactor,
 			isMobile: engine.id === 'firefox' ? undefined : profile.isMobile,
@@ -120,12 +222,18 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 			// pages and firewalls reject; desktop profiles use the regular Chrome string.
 			...(profile.userAgent ? { userAgent: profile.userAgent } : engine.id === 'chromium' ? { userAgent: `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${String(browser.version()).split('.')[0]}.0.0.0 Safari/537.36` } : {}),
 			reducedMotion: reducedMotion ?? 'no-preference',
-			...(storageState ? { storageState } : {}),
+			colorScheme: colorScheme ?? 'light',
+			...(storageState && !anonymous ? { storageState } : {}),
 			serviceWorkers: 'block',
 			acceptDownloads: false,
 			ignoreHTTPSErrors: false
 		});
+		if (plan.permissions.length) await created.grantPermissions(plan.permissions).catch(() => {});
+		if (profile.hasTouch && !plan.remote) touchContexts.add(created);
+		contextKeys.set(created, key);
 		await created.addInitScript(OBSERVER_SCRIPT);
+		if (showCursor) await created.addInitScript(CURSOR_SCRIPT);
+		if (sessionSnapshot && !anonymous) await created.addInitScript(RESTORE_SESSION_STORAGE, sessionSnapshot);
 		await created.route('**/*', async route => {
 			const request = route.request();
 			try {
@@ -153,7 +261,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 				else await route.continue().catch(() => {});
 			}
 		});
-		contexts.set(key, created);
+		if (!isolated) contexts.set(key, created);
 		return created;
 	}
 
@@ -161,7 +269,13 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	async function openPage(profile, options = {}) {
 		const ctx = await context(profile, options);
 		const page = await ctx.newPage();
-		const log = { console: [], pageErrors: [], failedRequests: [], responses: [], dialogs: [], mainResponse: undefined };
+		const log = { console: [], pageErrors: [], failedRequests: [], responses: [], dialogs: [], websockets: [], mainResponse: undefined };
+		// Requests in flight, for settle(): an action is done when what it started has finished.
+		const inflight = new Map();
+		pageRequests.set(page, inflight);
+		page.on('request', request => { if (inflight.size < 500) inflight.set(request, Date.now()); });
+		page.on('requestfinished', request => inflight.delete(request));
+		page.on('requestfailed', request => inflight.delete(request));
 		const push = (list, item) => { if (list.length < MAX_EVENTS) list.push(item); };
 		page.on('console', message => {
 			if (['error', 'warning'].includes(message.type())) push(log.console, { type: message.type(), text: message.text().slice(0, 1000), location: message.location()?.url, ts: Date.now() });
@@ -181,7 +295,17 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 			dialog.dismiss().catch(() => {});
 		});
 		page.on('popup', popup => popup.close().catch(() => {}));
+		page.on('websocket', socket => {
+			const entry = { url: socket.url().slice(0, 300), frames: 0, errors: [], closedAt: undefined, openedAt: Date.now() };
+			push(log.websockets, entry);
+			socket.on('framereceived', () => { entry.frames++; });
+			socket.on('framesent', () => { entry.frames++; });
+			socket.on('socketerror', error => { if (entry.errors.length < 5) entry.errors.push(String(error).slice(0, 200)); });
+			socket.on('close', () => { entry.closedAt = Date.now(); });
+		});
 		activePage = page;
+		// Isolated pages own their context: closing the page closes it.
+		if (options.isolated) page.once('close', () => { ctx.close().catch(() => {}); });
 		return { page, log };
 	}
 
@@ -194,7 +318,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 			if (log) log.navigationError = String(error.message).split('\n')[0].slice(0, 300);
 			throw error;
 		}
-		await settle(page, quietMs ? { quietMs } : undefined);
+		await settle(page, { ...(quietMs ? { quietMs } : {}), load: true });
 		if (log && response) {
 			let headers = {};
 			try { headers = await response.allHeaders(); } catch { /* headers unavailable */ }
@@ -204,15 +328,178 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	}
 
 	/** Waits briefly for network quiet and fonts/images, never failing. */
-	async function settle(page, { quietMs = 2500 } = {}) {
+	/**
+	 * Waits until the page has reacted: no request started by the action is still
+	 * pending and the DOM has been still for a moment. Long-lived connections
+	 * (polling, streams, analytics beacons older than 2 s) do not count, so a
+	 * busy app settles as soon as it is visibly done instead of waiting out the
+	 * cap; the cap (quietMs + 1 s) still bounds pages that never go still.
+	 */
+	async function settle(page, { quietMs = 2500, load = false } = {}) {
 		await page.waitForLoadState('load', { timeout: 15000 }).catch(() => {});
-		// Sites with analytics or long-polling never reach network idle; the wait is capped.
-		await page.waitForLoadState('networkidle', { timeout: quietMs + 1000 }).catch(() => {});
+		// A fresh document (a navigation, or an action that changed the URL) keeps the
+		// careful wait: scripts often finish wiring the page after the load event.
+		const url = page.url();
+		if (load || settledUrls.get(page) !== url) {
+			await page.waitForLoadState('networkidle', { timeout: quietMs + 1000 }).catch(() => {});
+			await page.evaluate(() => document.fonts?.ready?.then(() => true)).catch(() => {});
+			await page.waitForTimeout(300).catch(() => {});
+			settledUrls.set(page, page.url());
+			return;
+		}
+		const started = Date.now();
+		const cap = started + quietMs + 1000;
+		const inflight = pageRequests.get(page);
+		await page.evaluate(() => {
+			if (window.__qaseMutationWatch) return;
+			window.__qaseMutationWatch = true;
+			window.__qaseLastMutation = performance.now();
+			new MutationObserver(list => {
+				for (const record of list) {
+					const node = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+					if (node?.closest?.('[id^="__qase"]')) continue;
+					window.__qaseLastMutation = performance.now();
+					return;
+				}
+			}).observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+		}).catch(() => {});
+		while (Date.now() < cap && !page.isClosed()) {
+			const now = Date.now();
+			const pending = inflight ? [...inflight.values()].some(at => now - at < 2000) : false;
+			const still = await page.evaluate(() => performance.now() - (window.__qaseLastMutation ?? 0)).catch(() => 1000);
+			if (!pending && still >= 450 && now - started >= 200) break;
+			await page.waitForTimeout(100).catch(() => {});
+		}
 		await page.evaluate(() => document.fonts?.ready?.then(() => true)).catch(() => {});
-		await page.waitForTimeout(300).catch(() => {});
 	}
 
 	/** Runs `work` with non-GET requests blocked (unless writes are authorized). */
+	/**
+	 * Moves the agent cursor to a locator (or a point) and labels the action.
+	 * Purely visual; never throws, and costs ~0.4 s so viewers can follow it.
+	 */
+	async function pointAt(page, target, label, { click = true } = {}) {
+		if (!showCursor || !page || page.isClosed()) return;
+		try {
+			// The cursor shows the exact point the press will use (aimPoint), not a guess.
+			const aim = target && typeof target.boundingBox === 'function' ? await aimPoint(target) : undefined;
+			let box = aim ? { x: aim.x, y: aim.y, width: 0, height: 0 } : target && typeof target.boundingBox === 'function' ? await target.boundingBox({ timeout: 1500 }) : target;
+			if (!box) return;
+			const x = Math.round(box.x + (box.width ?? 0) / 2);
+			const y = Math.round(box.y + (aim ? 0 : Math.min((box.height ?? 0) / 2, 24)));
+			await page.evaluate(([px, py, text]) => window.__qaseCursor?.(px, py, text, false), [x, y, String(label ?? '').slice(0, 60)]);
+			await page.waitForTimeout(240);
+			if (click) await page.evaluate(([px, py, text]) => window.__qaseCursor?.(px, py, text, true), [x, y, String(label ?? '').slice(0, 60)]);
+		} catch { /* the cursor is cosmetic */ }
+	}
+
+	/**
+	 * A screenshot for the model with each listed control's ref drawn on it
+	 * (set-of-marks), so what the model sees maps to what it can press. The
+	 * marks exist only for the capture; evidence screenshots never carry them.
+	 */
+	let marking = false; // live-view frames skip the instant the marks are drawn
+	async function markedScreenshot(page, { quality = 55 } = {}) {
+		await hideCursor(page);
+		marking = true;
+		await page.evaluate(() => {
+			document.getElementById('__qase_marks')?.remove();
+			const layer = document.createElement('div');
+			layer.id = '__qase_marks'; layer.setAttribute('aria-hidden', 'true');
+			layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;contain:strict';
+			const placed = [];
+			for (const element of document.querySelectorAll('[data-qase-ref]')) {
+				const r = element.getBoundingClientRect();
+				if (r.width < 2 || r.height < 2 || r.bottom <= 0 || r.right <= 0 || r.top >= innerHeight || r.left >= innerWidth) continue;
+				const style = getComputedStyle(element);
+				if (style.visibility === 'hidden' || style.display === 'none') continue;
+				const box = document.createElement('div');
+				box.style.cssText = `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;outline:1px solid rgba(220,30,30,.55)`;
+				const tag = document.createElement('div');
+				tag.textContent = element.getAttribute('data-qase-ref');
+				let x = Math.max(0, Math.min(r.left, innerWidth - 30)); let y = Math.max(0, r.top - 11 < 0 ? r.top : r.top - 11);
+				// Keep tags readable when controls are packed together.
+				while (placed.some(([px, py]) => Math.abs(px - x) < 26 && Math.abs(py - y) < 11)) y += 11;
+				placed.push([x, y]);
+				tag.style.cssText = `position:fixed;left:${x}px;top:${y}px;font:600 9px/11px ui-monospace,Menlo,monospace;background:#d01e1e;color:#fff;padding:0 2px;border-radius:2px`;
+				layer.append(box, tag);
+			}
+			document.documentElement.appendChild(layer);
+		}).catch(() => {});
+		try { return await page.screenshot({ type: 'jpeg', quality }); }
+		finally { await page.evaluate(() => document.getElementById('__qase_marks')?.remove()).catch(() => {}); marking = false; }
+	}
+
+	/** Hides the cursor before evidence screenshots, so reviewers never see it. */
+	async function hideCursor(page) {
+		if (showCursor && page && !page.isClosed()) await page.evaluate(() => window.__qaseCursorHide?.()).catch(() => {});
+	}
+
+	/**
+	 * Presses a control the way the device's user would: a tap (touch events,
+	 * then the click) on a touch screen, a mouse click elsewhere.
+	 */
+	async function activate(locator, options = {}) {
+		let touch = false;
+		try { touch = touchContexts.has(locator.page().context()); } catch { /* detached locator */ }
+		// Press where the element itself is hit, not its geometric centre: the centre of a
+		// list row or card is often a nested control (Reply, Delete, a menu) — a wrong click.
+		const aim = options.position ? undefined : await aimPoint(locator);
+		const pressOptions = aim ? { ...options, position: aim.position } : options;
+		if (!touch) return locator.click(pressOptions);
+		const { button, clickCount, delay, ...tapOptions } = pressOptions;
+		return locator.tap(tapOptions);
+	}
+
+	/**
+	 * A point inside the element that the browser really routes to it: the hit
+	 * element is the element or a non-interactive descendant, never another
+	 * control nested inside or laid over it. Returns viewport coordinates and the
+	 * element-relative position, or undefined when no such point is visible
+	 * (Playwright's own checks then decide).
+	 */
+	async function aimPoint(locator) {
+		const key = String(locator);
+		const cached = recentAims.get(key);
+		if (cached && Date.now() - cached.at < 1500) return cached.aim;
+		const aim = await measureAim(locator);
+		recentAims.clear();
+		if (aim) recentAims.set(key, { aim, at: Date.now() });
+		return aim;
+	}
+
+	async function measureAim(locator) {
+		try {
+			await locator.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
+			return await locator.evaluate(element => {
+				const interactive = 'a[href],button,input,select,textarea,summary,label,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=checkbox],[role=switch],[contenteditable=true],[onclick]';
+				const r = element.getBoundingClientRect();
+				if (r.width < 1 || r.height < 1) return undefined;
+				const owns = hit => {
+					if (!hit || !(hit === element || element.contains(hit))) return false;
+					const control = hit.closest(interactive);
+					return !control || control === element || !element.contains(control);
+				};
+				const xs = [0.5, 0.25, 0.75, 0.1, 0.9]; const ys = [0.5, 0.3, 0.7, 0.15, 0.85];
+				// Text first: the label of a row or button is the safest place to press.
+				const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+				for (let node = walker.nextNode(), n = 0; node && n < 40; node = walker.nextNode(), n++) {
+					if (!node.textContent.trim()) continue;
+					const range = document.createRange(); range.selectNodeContents(node);
+					const box = range.getBoundingClientRect();
+					const px = Math.min(box.left + Math.min(box.width / 2, 12), r.right - 1); const py = box.top + box.height / 2;
+					if (box.width > 0 && px >= 0 && py >= 0 && px < innerWidth && py < innerHeight && owns(document.elementFromPoint(px, py))) return { x: px, y: py, position: { x: px - r.left, y: py - r.top } };
+				}
+				for (const fy of ys) for (const fx of xs) {
+					const px = r.left + r.width * fx; const py = r.top + r.height * fy;
+					if (px < 0 || py < 0 || px >= innerWidth || py >= innerHeight) continue;
+					if (owns(document.elementFromPoint(px, py))) return { x: px, y: py, position: { x: px - r.left, y: py - r.top } };
+				}
+				return undefined;
+			}, undefined, { timeout: 2000 });
+		} catch { return undefined; }
+	}
+
 	async function interact(work) {
 		interacting++;
 		try { return await work(); }
@@ -227,17 +514,30 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	}
 
 	/** Later contexts start signed in; existing contexts are closed and recreated on demand. */
-	async function useSignedInState(state) {
-		storageState = state;
-		for (const ctx of contexts.values()) await ctx.close().catch(() => {});
+	/**
+	 * Adopts a signed-in session for every later page. `state` carries cookies,
+	 * localStorage and IndexedDB; `sessionStorage` (one origin's items) is restored
+	 * into each new tab, because many single-page apps keep their tokens there.
+	 * `keep` is the context that actually signed in: it stays open and is reused,
+	 * so pages for that profile run in the exact browser state that logged in.
+	 */
+	async function useSignedInState(state, { sessionStorage, keep } = {}) {
+		storageState = state || undefined;
+		sessionSnapshot = state && sessionStorage?.origin && Object.keys(sessionStorage.items ?? {}).length ? sessionStorage : undefined;
+		const keepKey = keep && state ? contextKeys.get(keep) : undefined;
+		for (const ctx of contexts.values()) if (ctx !== keep || !keepKey) await ctx.close().catch(() => {});
 		contexts.clear();
+		if (keepKey) {
+			contexts.set(keepKey, keep);
+			if (sessionSnapshot) await keep.addInitScript(RESTORE_SESSION_STORAGE, sessionSnapshot).catch(() => {});
+		}
 	}
 
 	function startFrames(intervalMs = Number(env.QASE_FRAME_INTERVAL_MS) || 700) {
 		stopFrames();
 		frameTimer = setInterval(async () => {
 			const page = activePage;
-			if (!page || page.isClosed()) return;
+			if (!page || page.isClosed() || marking) return;
 			try {
 				const bytes = await page.screenshot({ type: 'jpeg', quality: Number(env.QASE_FRAME_QUALITY) || 55, timeout: 1500, animations: 'allow' });
 				const base64 = bytes.toString('base64');
@@ -263,7 +563,46 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		await browser.close().catch(() => {});
 	}
 
+	/**
+	 * What the browser really is, read from a page: user agent, viewport,
+	 * pixel ratio and touch points, plus how it ran. Stored as runtime facts and
+	 * compared with the selection.
+	 */
+	async function observeRuntime(profile) {
+		let facts = {};
+		try {
+			const { page } = await openPage(profile, { isolated: true });
+			try {
+				// A device-width page, so a phone reports its screen width rather than
+				// the 980px layout viewport it gives pages without a viewport tag.
+				await page.setContent('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>runtime</title>').catch(() => {});
+				facts = await page.evaluate(() => ({
+					userAgent: navigator.userAgent,
+					viewport: { width: window.innerWidth, height: window.innerHeight },
+					devicePixelRatio: window.devicePixelRatio,
+					maxTouchPoints: navigator.maxTouchPoints,
+					platform: navigator.platform,
+					orientation: matchMedia('(orientation: landscape)').matches ? 'landscape' : 'portrait'
+				}));
+			} finally { await page.close().catch(() => {}); }
+		} catch { /* facts stay empty; identity is then reported as not observable */ }
+		return {
+			...facts,
+			launchedEngineId: engine.id,
+			browserVersion: browser.version(),
+			executionLevel: plan.executionLevel,
+			provider: plan.remote ? 'environment' : 'local',
+			engineEquivalent: plan.engineEquivalent,
+			brandedBinary: plan.brandedExecutablePath ? { path: plan.brandedExecutablePath, fallbackUsed: Boolean(brandedLaunchError), ...(brandedLaunchError ? { error: brandedLaunchError } : {}) } : null,
+			capturedAt: Date.now()
+		};
+	}
+
 	return {
+		pointAt,
+		hideCursor,
+		observeRuntime,
+		plan,
 		engine: engine.id,
 		version: browser.version(),
 		origins,
@@ -274,7 +613,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 			if (!await policyAllows(String(url), false)) throw new Error(`Blocked by browser safety policy: ${new URL(String(url)).origin}`);
 			return fetchImpl(url, init);
 		},
-		context, openPage, goto, settle, interact, permitWritesFor, useSignedInState,
+		context, openPage, goto, settle, interact, activate, aimPoint, markedScreenshot, permitWritesFor, useSignedInState,
 		signedIn: () => Boolean(storageState),
 		startFrames, stopFrames,
 		getLastFrame: () => lastFrame,
