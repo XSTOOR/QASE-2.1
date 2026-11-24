@@ -156,7 +156,17 @@ installShutdownHandlers({
 });
 
 const config = await services.configuration.getPublic();
-server = app.listen(port, host, () => {
+server = app.listen(port, host, error => {
+	// Express 5 hands listen errors (port in use, no permission) to this
+	// callback instead of throwing: without this check QASE logged
+	// "process.started" and then exited silently with nothing listening.
+	if (error) {
+		const reason = error.code === 'EADDRINUSE' ? `port ${port} on ${host} is already in use (another QASE or app is running there)` : String(error.message ?? error);
+		logger.error('process.listen-failed', { host, port, errorName: error.code ?? 'ListenError' });
+		console.error(`\n  Qase could not start: ${reason}.\n  Stop the other process or start on another port, e.g. PORT=${port + 1} npm start\n`);
+		process.exitCode = 1;
+		return;
+	}
 	if (process.env.NODE_ENV === 'production') {
 		logger.info('process.started', {
 			host, port, storeMode: runStoreMode, executionMode,
