@@ -63,3 +63,6 @@ userDocs/
 QASE-hybrid-*/
 deploy-backups/
 /*.jpg
+
+# Live preview service worktree — never repo content
+QASE-Push-SQA-ebee732/

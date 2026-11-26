@@ -1540,7 +1540,6 @@ export function createPostgresRunRepository({
 			return true;
 		});
 	}
-
 	async function updateFounderProjectState(work) {
 		return transaction(async client => {
 			// Also protects the first insert, when there is no row to lock yet.
@@ -1551,6 +1550,61 @@ export function createPostgresRunRepository({
 				VALUES ($1, $2, $3::jsonb, $4) ON CONFLICT (organization_id, project_id) DO UPDATE SET state = EXCLUDED.state, updated_at = EXCLUDED.updated_at`,
 				[tenant.organizationId, tenant.projectId, JSON.stringify(state), asDate(now(), Date.now())]);
 			return state;
+		});
+	}
+
+	/**
+	 * DOM Inspection Engine persistence (migration 046): batched element rows
+	 * scoped to organization/project/run, insert-only per inspection id.
+	 */
+	async function persistDomInspection({ runId, payload }) {
+		const elements = Array.isArray(payload?.elements) ? payload.elements : [];
+		if (!elements.length) return { inspectionId: payload?.inspectionId, inserted: 0, skipped: true, reason: 'no element records' };
+		const inserted = await transaction(async client => {
+			let count = 0;
+			const BATCH = 500;
+			for (let start = 0; start < elements.length; start += BATCH) {
+				const batch = elements.slice(start, start + BATCH);
+				const values = [];
+				const params = [tenant.organizationId, tenant.projectId, runId, payload.inspectionId, payload.pageUrl ?? '', 'main', payload.status?.inspectionStatus ?? 'completed', payload.inspectionVersion ?? '1.0.0'];
+				let placeholder = 8;
+				for (const element of batch) {
+					values.push(`($1,$2,$3,$4,$5,$6,$7,$8,
+						$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++}::jsonb,
+						$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++}::jsonb,$${placeholder++},$${placeholder++}::jsonb,$${placeholder++}::jsonb)`);
+					params.push(element.elementId, element.parentElementId ?? null, element.tagName, element.elementType,
+						JSON.stringify(element.attributes ?? {}), element.text ?? '', element.cssSelector ?? '', element.xpathSelector ?? '',
+						JSON.stringify(element.rect ?? {}), element.visibilityState ?? 'visible',
+						JSON.stringify(element.interactionState ?? {}), JSON.stringify(element.selectorReliability ?? {}));
+				}
+				const result = await client.query(`INSERT INTO qa_dom_inspections
+					(id, organization_id, project_id, run_id, inspection_id, page_url, frame_id, inspection_status, inspection_version,
+					element_id, parent_element_id, tag_name, element_type, attributes, element_text, css_selector, xpath_selector, rect, visibility_state, interaction_state, selector_reliability)
+					VALUES ${values.join(',')}
+					ON CONFLICT (organization_id, project_id, run_id, inspection_id, element_id) DO NOTHING`,
+					params);
+				count += result.rowCount ?? 0;
+			}
+			return count;
+		});
+		return { inspectionId: payload.inspectionId, inserted };
+	}
+
+	async function listDomInspections({ runId, limit = 100 } = {}) {
+		return transaction(async client => {
+			const result = await client.query(`SELECT inspection_id, page_url, frame_id, inspection_status, inspection_version,
+				COUNT(*)::int AS element_count, MIN(created_at) AS first_seen, MAX(created_at) AS last_seen
+				FROM qa_dom_inspections
+				WHERE organization_id = $1 AND project_id = $2 AND run_id = $3
+				GROUP BY inspection_id, page_url, frame_id, inspection_status, inspection_version
+				ORDER BY MAX(created_at) DESC
+				LIMIT $4`,
+				[tenant.organizationId, tenant.projectId, runId, boundedInteger(limit, 100, 1, 1000, 'limit')]);
+			return (result.rows ?? []).map(row => ({
+				inspectionId: row.inspection_id, pageUrl: row.page_url, frameId: row.frame_id,
+				inspectionStatus: row.inspection_status, inspectionVersion: row.inspection_version,
+				elementCount: Number(row.element_count ?? 0), firstSeen: epoch(row.first_seen), lastSeen: epoch(row.last_seen),
+			}));
 		});
 	}
 
@@ -1571,9 +1625,12 @@ export function createPostgresRunRepository({
 		getFounderProjectState,
 		saveFounderProjectState,
 		updateFounderProjectState,
+		persistDomInspection,
+		listDomInspections,
 		get pool() {
 			return pool;
 		}
 	};
+
 }
 
