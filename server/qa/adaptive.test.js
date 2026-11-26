@@ -264,3 +264,27 @@ test('JEV action options come from observed controls only, with the brain\'s val
 	const again = buildActionOptions(observation, { plan, origin: 'https://app.test', tried: new Set([options[0].key]) });
 	assert.ok(!again.some(option => option.key === options[0].key));
 });
+
+test('JEV driver: anchor jumps stay on the screen, shared header controls are tested once, duplicates merge', async () => {
+	const { isNewScreen, buildActionOptions } = await import('./jevDriver.js');
+	const { candidate, mergeCandidates } = await import('./findings.js');
+	assert.equal(isNewScreen('RESULT: URL changed to https://a.test/solutions/#sol-3.', { from: 'https://a.test/solutions/#sol-2', to: 'https://a.test/solutions/#sol-3' }), false, 'a #anchor jump is the same screen');
+	assert.equal(isNewScreen('RESULT: URL changed to https://a.test/pricing/.', { from: 'https://a.test/solutions/', to: 'https://a.test/pricing/' }), true);
+	const observation = { url: 'https://a.test/pricing/', scroll: '0/0', elements: [
+		{ ref: 'e1', tag: 'button', name: 'Toggle color theme', chrome: true, inView: true },
+		{ ref: 'e2', tag: 'a', name: 'Solutions', href: '/solutions/', chrome: true, inView: true },
+		{ ref: 'e3', tag: 'a', name: 'About', href: '/about/', chrome: true, inView: true },
+		{ ref: 'e4', tag: 'button', name: 'Monthly', inView: true }
+	] };
+	const labels = buildActionOptions(observation, { origin: 'https://a.test', chromeDone: label => label === 'Toggle color theme', visited: new Set(['https://a.test/solutions/']) }).map(option => option.label);
+	assert.ok(!labels.some(label => /Toggle color theme/.test(label)), 'a header button tested on another page is not offered again');
+	assert.ok(!labels.some(label => /"Solutions"/.test(label)), 'a navigation link to a visited page is not offered');
+	assert.ok(labels.some(label => /"About"/.test(label)) && labels.some(label => /"Monthly"/.test(label)));
+	const make = (title, url) => candidate({ source: 'explorer', detector: 'agent.exploration', category: 'layout', severity: 'low', confidence: 0.65, title, url, viewport: 'desktop', actual: `${title} seen`, expected: 'no overlap', data: { key: title } });
+	const merged = mergeCandidates([make('Sticky header overlaps FAQ heading', 'https://a.test/'), make('Sticky header overlaps section heading at #sol-4 scroll target', 'https://a.test/solutions/'), make('Sticky nav overlaps anchored solution cards', 'https://a.test/solutions/'), make('Price shows $undefined', 'https://a.test/')]);
+	assert.equal(merged.length, 2, merged.map(item => item.title).join(' | '));
+	const sticky = merged.find(item => /Sticky/.test(item.title));
+	assert.equal(sticky.occurrences, 3);
+	assert.equal(sticky.variants.length, 2);
+	assert.equal(sticky.urls.length, 2);
+});

@@ -519,6 +519,8 @@ test('JEV drives every action while the brain plans and reviews each screen', { 
 		const finding = result.candidates.find(item => /Export button does nothing/.test(item.title));
 		assert.ok(finding, 'the brain reported the dead Export button as an issue');
 		assert.ok(brainCalls.length >= 2, 'the brain reviewed again after the Reports panel opened a new screen');
+		// A review is never followed straight by another review of the same actions.
+		for (let index = 1; index < steps.length; index++) assert.ok(!(steps[index].by === 'brain' && steps[index - 1].by === 'brain'), `two reviews in a row at step ${index}: ${steps[index - 1].line} / ${steps[index].line}`);
 		assert.equal(result.summary.driver, 'jev');
 	} finally { await browser.close(); await lab.close(); }
 });
@@ -554,5 +556,23 @@ test('JEV failing mid-journey hands the remaining steps to the reasoning model, 
 		assert.match(result.summary.jevFallback, /JEV stopped answering \(JEV HTTP 503\)/);
 		assert.ok(reasonerActions >= 1, 'the reasoning model took over');
 		assert.equal(result.summary.finished, true);
+	} finally { await browser.close(); await lab.close(); }
+});
+
+test('settle waits for a smooth scroll to finish, so screenshots never show a mid-scroll frame', { timeout: 60_000 }, async () => {
+	const lab = await startQaLab();
+	const { createQaBrowser } = await import('./browser.js');
+	const browser = await createQaBrowser({ session: { id: 'anchors', targetUrl: `${lab.url}workspace/anchors`, engine: 'chromium', device: 'desktop' }, env: ENV });
+	try {
+		const { page, log } = await browser.openPage({ name: 'desktop', label: 'Desktop', viewport: { width: 1280, height: 800 } });
+		await browser.goto(page, `${lab.url}workspace/anchors`, log);
+		await page.locator('a[href="#three"]').click();
+		await browser.settle(page, { quietMs: 1200 });
+		const settled = await page.evaluate(() => scrollY);
+		await page.waitForTimeout(800);
+		const later = await page.evaluate(() => scrollY);
+		const target = await page.evaluate(() => document.getElementById('three').offsetTop);
+		assert.equal(settled, later, `the page was still scrolling when settle returned (${settled} → ${later})`);
+		assert.ok(Math.abs(settled - target) < 60, `settled at the anchor (${settled} vs ${target})`);
 	} finally { await browser.close(); await lab.close(); }
 });

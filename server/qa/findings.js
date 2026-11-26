@@ -94,7 +94,39 @@ export function mergeCandidates(items) {
 		existing.confidence = Math.max(existing.confidence, item.confidence);
 		if (!existing.artifactId && item.artifactId) existing.artifactId = item.artifactId;
 	}
-	return [...byTitle.values()];
+	// Model-reported issues (explorer, brain, visual review) describing the same defect in
+	// different words ("Sticky header overlaps FAQ heading" / "…overlaps section heading at
+	// #sol-4") are one defect: merge them, keep every place it was seen and each wording as
+	// evidence, so verification judges the defect once with all of its evidence.
+	const merged = [];
+	for (const item of byTitle.values()) {
+		const twin = item.source !== 'detector' && merged.find(other => other.source !== 'detector' && other.category === item.category && sameDefect(other.title, item.title));
+		if (!twin) { merged.push(item); continue; }
+		twin.occurrences += item.occurrences;
+		for (const id of item.scenarioIds ?? []) if (!twin.scenarioIds.includes(id)) twin.scenarioIds.push(id);
+		for (const viewport of item.viewports) if (!twin.viewports.includes(viewport)) twin.viewports.push(viewport);
+		for (const url of item.urls) if (!twin.urls.includes(url) && twin.urls.length < 10) twin.urls.push(url);
+		if (SEVERITIES.indexOf(item.severity) < SEVERITIES.indexOf(twin.severity)) twin.severity = item.severity;
+		twin.confidence = Math.max(twin.confidence, item.confidence);
+		twin.variants = [...(twin.variants ?? []), `${item.title}: ${String(item.actual ?? '').slice(0, 160)}`].slice(0, 8);
+		if (!twin.artifactId && item.artifactId) twin.artifactId = item.artifactId;
+	}
+	return merged;
+}
+
+const DEFECT_STOP_WORDS = new Set(['the', 'and', 'for', 'with', 'not', 'does', 'into', 'from', 'when', 'page', 'section', 'link', 'button', 'text', 'are', 'its', 'has', 'than', 'after', 'while', 'very', 'item', 'items']);
+
+/** True when two issue titles name the same defect (shared distinctive words). */
+export function sameDefect(a, b) {
+	const SYNONYMS = { nav: 'header', navbar: 'header', navigation: 'header', topbar: 'header', menubar: 'header', unresponsive: 'nonfunctional', dead: 'nonfunctional', broken: 'nonfunctional' };
+	const stem = word => SYNONYMS[word] ?? word.replace(/(ing|ed|es|s)$/, '');
+	const words = text => new Set(String(text).toLowerCase().replace(/#[\w-]+|\d+|["'“”]/g, ' ').split(/[^a-z]+/).filter(word => word.length > 2 && !DEFECT_STOP_WORDS.has(word)).map(stem));
+	const x = words(a), y = words(b);
+	if (x.size < 2 || y.size < 2) return false;
+	let shared = 0;
+	for (const word of x) if (y.has(word)) shared++;
+	const ratio = shared / Math.min(x.size, y.size);
+	return (shared >= 2 && ratio >= 0.6) || (shared >= 3 && ratio >= 0.5);
 }
 
 export function severityRank(severity) {

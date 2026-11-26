@@ -182,6 +182,23 @@ AI journeys run with **JEV as the hands and the reasoning model as the brain**
   reasoner is unavailable, JEV tests without screen reviews (a limitation).
 - JEV budget: `QASE_QA_JEV_CALLS` (600) with `QASE_QA_JEV_TRIAGE_RESERVE` (30)
   calls that actions never spend, so findings can always be verified.
+- Efficiency rules (from a measured run where 41% of brain reviews were
+  avoidable): a `#anchor` jump on the same page is not a new screen; JEV is
+  not asked about an action the brain has just reviewed; header, navigation
+  and footer buttons are offered once per run, and navigation links only to
+  pages the journey has not visited; the brain is told what it already
+  reported in the journey and never reports it again.
+- `settle` waits for the scroll position to stop moving as well as the DOM
+  and network, so a screenshot never shows a smooth scroll mid-way (a source
+  of false "anchor scrolls to the wrong section" reports).
+- Reports of one defect in different words ("Sticky header overlaps FAQ
+  heading", "Sticky nav overlaps anchored cards") merge before verification
+  (`sameDefect` in `findings.js`), so the defect is judged once with all of
+  its evidence and places.
+- JEV's verification question asks whether a candidate is **true**, not how
+  severe it is (impact is graded separately), so a real but minor problem
+  such as a missing security header is kept with a low severity instead of
+  falling under the threshold.
 
 ## Models
 

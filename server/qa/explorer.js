@@ -16,6 +16,7 @@ import { candidate } from './findings.js';
 import { dismissOverlays, openOverlays } from './overlays.js';
 import { screenSignature, appeared, toggled } from './uiCrawl.js';
 
+const STOP_WORDS = new Set(['the', 'and', 'for', 'with', 'not', 'does', 'into', 'from', 'when', 'page', 'section', 'link', 'button', 'text', 'on', 'of', 'to', 'is', 'are', 'its']);
 const ACTIONS = new Set(['click', 'type', 'select', 'press', 'navigate', 'back', 'scroll']);
 const DESTRUCTIVE = /\b(delete|remove|destroy|erase|log ?out|sign ?out|unsubscribe|deactivate|pay|purchase|buy now|checkout|place order|transfer|close account)\b/i;
 
@@ -136,7 +137,9 @@ export async function observe(page, log) {
 				editable, href: tag === 'a' ? (element.getAttribute('href') ?? '').slice(0, 200) : '', expanded: element.getAttribute('aria-expanded') ?? '',
 				value: 'value' in element && tag !== 'button' ? String(element.value ?? '').slice(0, 40) : '',
 				options: tag === 'select' ? [...element.options].map(option => option.label || option.text).filter(Boolean).slice(0, 12) : [],
-				placeholder: element.getAttribute('placeholder') ?? '', required: Boolean(element.required) };
+				placeholder: element.getAttribute('placeholder') ?? '', required: Boolean(element.required),
+				// Site-wide chrome (header, navigation, footer) repeats on every page.
+				chrome: Boolean(element.closest('header, nav, footer, [role=banner], [role=navigation], [role=contentinfo]')) };
 			items.push({ meta, rank: (fresh ? 0 : 10) + (covered ? 4 : 0) + (inView ? 0 : 2), line: `${fresh ? 'NEW ' : ''}${id} ${element.tagName.toLowerCase()}${element.type && element.tagName === 'INPUT' ? `[${element.type}]` : ''}${element.getAttribute('role') ? `(${element.getAttribute('role')})` : ''} "${name}"${where}${element.tagName === 'A' ? ` → ${element.getAttribute('href')?.slice(0, 80)}` : ''}${element.disabled ? ' [disabled]' : ''}${element.getAttribute('aria-expanded') ? ` [expanded=${element.getAttribute('aria-expanded')}]` : ''}${element.checked ? ' [checked]' : ''}${'value' in element && element.value && element.tagName !== 'BUTTON' ? ` value="${String(element.value).slice(0, 40)}"` : ''}${inView ? '' : ' (off-screen)'}${covered ? ' (covered)' : ''}` });
 		}
 		const text = (document.body?.innerText ?? '').replace(/\n{2,}/g, '\n').slice(0, 2500);
@@ -281,6 +284,7 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 		summary.brainReviews = 0;
 		summary.jevDecisions = 0;
 		const pageKey = () => page.url().split('#')[0];
+		const reported = []; // issues the brain reported in this journey, so it never repeats them
 		const triedHere = () => { if (!tried.has(pageKey())) tried.set(pageKey(), new Set()); return tried.get(pageKey()); };
 		while (summary.steps < maxSteps && Date.now() < deadline) {
 			signal?.throwIfAborted();
@@ -289,16 +293,18 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 				const observation = observedElements(page);
 				const shot = models.visionAvailable() ? await (browser.markedScreenshot ? browser.markedScreenshot(page) : page.screenshot({ type: 'jpeg', quality: 55 })).catch(() => undefined) : undefined;
 				const doubts = sinceReview.filter(item => Number.isFinite(item.ok) && item.ok < 0.5);
-				const brief = `Site under test: ${startUrl}\nViewport: ${profile.label}\nSession: ${signedIn ? 'signed in with the owner\'s test account (writes are still blocked)' : 'not signed in'}\nJourney goal: ${journeyGoal}\n${untested.length ? `Mapped features not yet exercised: ${untested.slice(0, 20).join('; ')}\n` : ''}${focus ? `Owner's focus: ${focus}\n` : ''}Already reported by automated checks (do not repeat): ${knownIssues.slice(0, 30).join('; ') || 'none'}\n\n${sinceReview.length ? `Actions JEV took since your last review:\n${sinceReview.map((item, index) => `${index + 1}. ${item.label}${item.expect ? ` — expected: ${item.expect}` : ''}\n   ${item.result}${Number.isFinite(item.ok) ? `\n   JEV: ${Math.round(item.ok * 100)}% sure it behaved as expected` : ''}`).join('\n')}\n${doubts.length ? `JEV doubts ${doubts.length} of these worked: check them on the screenshot and report the real defects.\n` : ''}\n` : 'First look at this screen.\n\n'}Current page:\n${lastText.replace(/^RESULT:[^\n]*\n/, '')}`.slice(0, 14000);
+				const brief = `Site under test: ${startUrl}\nViewport: ${profile.label}\nSession: ${signedIn ? 'signed in with the owner\'s test account (writes are still blocked)' : 'not signed in'}\nJourney goal: ${journeyGoal}\n${untested.length ? `Mapped features not yet exercised: ${untested.slice(0, 20).join('; ')}\n` : ''}${focus ? `Owner's focus: ${focus}\n` : ''}Already reported by automated checks (do not repeat): ${knownIssues.slice(0, 30).join('; ') || 'none'}\n${reported.length ? `You already reported in this journey (never report these again, even on another page or section; a defect that repeats is ONE issue — mention where else it appears in its evidence instead): ${reported.slice(-25).join('; ')}\n` : ''}Header, navigation and footer controls already tested elsewhere are not offered again; focus on what is specific to this screen.\n\n${sinceReview.length ? `Actions JEV took since your last review:\n${sinceReview.map((item, index) => `${index + 1}. ${item.label}${item.expect ? ` — expected: ${item.expect}` : ''}\n   ${item.result}${Number.isFinite(item.ok) ? `\n   JEV: ${Math.round(item.ok * 100)}% sure it behaved as expected` : ''}`).join('\n')}\n${doubts.length ? `JEV doubts ${doubts.length} of these worked: check them on the screenshot and report the real defects.\n` : ''}\n` : 'First look at this screen.\n\n'}Current page:\n${lastText.replace(/^RESULT:[^\n]*\n/, '')}`.slice(0, 14000);
 				const reply = await models.json([
 					{ role: 'system', content: `${BRAIN_SYSTEM}\n${UNTRUSTED_CONTENT_RULE}` },
 					{ role: 'user', content: shot ? [{ type: 'text', text: brief }, { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${shot.toString('base64')}` } }] : brief }
-				], { maxTokens: 2000, signal, purpose: 'screen' });
+				], { maxTokens: 1500, signal, purpose: 'screen' });
 				summary.brainReviews++;
 				if (reply) {
 					plan = { ...normalizePlan(reply, observation) };
 					plan.goal ||= journeyGoal;
 					for (const issue of plan.issues) {
+						if (reported.some(title => similarTitle(title, issue.title))) continue;
+						reported.push(issue.title);
 						await runTool('report_issue', { title: issue.title, category: issue.category, severity: issue.severity, actual: issue.actual, expected: issue.expected, evidence: [issue.evidence, issue.ref ? `element ${issue.ref}` : ''].filter(Boolean).join('; ') });
 					}
 					const line = `Brain · ${plan.screen || 'screen'} — next: ${plan.goal}${plan.issues.length ? ` (${plan.issues.length} issue${plan.issues.length === 1 ? '' : 's'} reported)` : ''}`;
@@ -309,9 +315,11 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 				sinceReview.length = 0;
 				needBrain = false;
 				actionsOnScreen = 0;
+				// The brain has just judged the last action: JEV is not asked about it again.
+				previous = undefined;
 			}
 			const observation = observedElements(page);
-			const options = buildActionOptions(observation, { plan, tried: triedHere(), origin, popupOpen: /^Open pop-up\(s\):/m.test(lastText), canGoBack: history.length > 0 });
+			const options = buildActionOptions(observation, { plan, tried: triedHere(), origin, popupOpen: /^Open pop-up\(s\):/m.test(lastText), canGoBack: history.length > 0, chromeDone: label => exercised.has(label), visited: summary.visited });
 			// A choice held back while the brain reviewed runs now, if its control still exists.
 			if (pending && !(pending.ref ? observation.elements.some(element => element.ref === pending.ref) : true)) pending = undefined;
 			if (!options.length && !pending) {
@@ -349,6 +357,7 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 			idleReviews = 0;
 			triedHere().add(option.key);
 			summary.steps++;
+			const fromUrl = page.url();
 			let result;
 			try { result = await runTool(option.tool, option.args); }
 			catch (error) { result = `Error: ${String(error.message).split('\n')[0].slice(0, 200)}`; }
@@ -369,7 +378,7 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 				needBrain = true;
 			}
 			actionsOnScreen++;
-			if (isNewScreen(text) || actionsOnScreen >= PER_SCREEN) needBrain = true;
+			if (isNewScreen(text, { from: fromUrl, to: page.url() }) || actionsOnScreen >= PER_SCREEN) needBrain = true;
 		}
 		// The brain reviews the last actions before the journey ends, so their outcome is judged.
 		if (sinceReview.length && models.reasonerAvailable() && Date.now() < deadline) {
@@ -385,6 +394,15 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 			}
 		}
 		return { fallback: false };
+	}
+
+	function similarTitle(a, b) {
+		const words = text => new Set(String(text).toLowerCase().replace(/#[\w-]+|\d+|["'“”]/g, ' ').split(/[^a-z]+/).filter(word => word.length > 2 && !STOP_WORDS.has(word)));
+		const x = words(a), y = words(b);
+		if (!x.size || !y.size) return false;
+		let shared = 0;
+		for (const word of x) if (y.has(word)) shared++;
+		return shared / Math.min(x.size, y.size) >= 0.75;
 	}
 
 	function detectLoop(name, args, url) {

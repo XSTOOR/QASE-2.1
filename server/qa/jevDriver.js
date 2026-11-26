@@ -45,7 +45,7 @@ const DESTRUCTIVE = /\b(delete|remove|destroy|erase|deactivate|close account|can
  * untried controls in view. Each option is a real control by ref with the tool
  * and arguments that would run it.
  */
-export function buildActionOptions(observation, { plan = {}, tried = new Set(), origin, popupOpen = false, canGoBack = false } = {}) {
+export function buildActionOptions(observation, { plan = {}, tried = new Set(), origin, popupOpen = false, canGoBack = false, chromeDone = () => false, visited = new Set() } = {}) {
 	const focus = (plan.focus ?? []).map(String);
 	const inputs = plan.inputs ?? {};
 	const expect = plan.expect ?? {};
@@ -63,6 +63,15 @@ export function buildActionOptions(observation, { plan = {}, tried = new Set(), 
 	const elements = (observation.elements ?? [])
 		.filter(element => !element.disabled && !element.covered)
 		.filter(element => !DESTRUCTIVE.test(element.name))
+		// Header/navigation/footer controls repeat on every page: test each once per run, and
+		// follow a navigation link only to a page this journey has not visited yet.
+		.filter(element => {
+			if (!element.chrome) return true;
+			if (element.tag === 'a' && element.href) {
+				try { return !visited.has(new URL(element.href, observation.url).href.split('#')[0]); } catch { return false; }
+			}
+			return !chromeDone(String(element.name).slice(0, 60));
+		})
 		.filter(element => {
 			if (element.tag !== 'a' || !element.href) return true;
 			if (/^(mailto|tel|javascript):/i.test(element.href)) return false;
@@ -168,10 +177,18 @@ export function actionState({ site, journeyGoal, plan, observation, history, har
 	};
 }
 
-/** True when an action's result means a new screen the brain should look at. */
-export function isNewScreen(result) {
+/** The part of a URL that identifies a screen: a #fragment jump stays on the same screen. */
+const screenOf = url => { try { const parsed = new URL(url); return `${parsed.origin}${parsed.pathname}${parsed.search}`; } catch { return String(url ?? '').split('#')[0]; } };
+
+/**
+ * True when an action's result means a new screen the brain should look at:
+ * another page (not a #anchor jump on the same page), a dialog, or a large
+ * change in place.
+ */
+export function isNewScreen(result, { from, to } = {}) {
 	const text = String(result ?? '');
-	if (/^RESULT: URL changed/m.test(text) || /Dialog opened:/.test(text)) return true;
+	if (/Dialog opened:/.test(text)) return true;
+	if (/^RESULT: URL changed/m.test(text) && (from === undefined || to === undefined || screenOf(from) !== screenOf(to))) return true;
 	const appeared = /Appeared: ([^\n]*?)(?:\. Disappeared|\.$|$)/m.exec(text)?.[1] ?? '';
 	return appeared.split(' | ').filter(Boolean).length >= 4;
 }

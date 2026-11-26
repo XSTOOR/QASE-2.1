@@ -335,16 +335,30 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	 * busy app settles as soon as it is visibly done instead of waiting out the
 	 * cap; the cap (quietMs + 1 s) still bounds pages that never go still.
 	 */
+	/** Waits (up to `ms`) until the scroll position stops moving: smooth scrolling changes no DOM. */
+	async function scrollStill(page, ms) {
+		const until = Date.now() + ms;
+		let last;
+		while (Date.now() < until && !page.isClosed()) {
+			const now = await page.evaluate(() => `${Math.round(scrollX)},${Math.round(scrollY)}`).catch(() => last);
+			if (last !== undefined && now === last) return;
+			last = now;
+			await page.waitForTimeout(120).catch(() => {});
+		}
+	}
+
 	async function settle(page, { quietMs = 2500, load = false } = {}) {
 		await page.waitForLoadState('load', { timeout: 15000 }).catch(() => {});
 		// A fresh document (a navigation, or an action that changed the URL) keeps the
 		// careful wait: scripts often finish wiring the page after the load event.
-		const url = page.url();
+		// A #fragment change is the same document (an anchor jump), not a new page.
+		const url = page.url().split('#')[0];
 		if (load || settledUrls.get(page) !== url) {
 			await page.waitForLoadState('networkidle', { timeout: quietMs + 1000 }).catch(() => {});
 			await page.evaluate(() => document.fonts?.ready?.then(() => true)).catch(() => {});
 			await page.waitForTimeout(300).catch(() => {});
-			settledUrls.set(page, page.url());
+			await scrollStill(page, 2000);
+			settledUrls.set(page, page.url().split('#')[0]);
 			return;
 		}
 		const started = Date.now();
@@ -363,11 +377,16 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 				}
 			}).observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
 		}).catch(() => {});
+		let lastScroll;
 		while (Date.now() < cap && !page.isClosed()) {
 			const now = Date.now();
 			const pending = inflight ? [...inflight.values()].some(at => now - at < 2000) : false;
-			const still = await page.evaluate(() => performance.now() - (window.__qaseLastMutation ?? 0)).catch(() => 1000);
-			if (!pending && still >= 450 && now - started >= 200) break;
+			// Smooth scrolling (anchor links, scroll-to-top) changes no DOM: wait until the
+			// scroll position stops moving too, so a screenshot never shows a mid-scroll frame.
+			const [still, scroll] = await page.evaluate(() => [performance.now() - (window.__qaseLastMutation ?? 0), `${Math.round(scrollX)},${Math.round(scrollY)}`]).catch(() => [1000, lastScroll]);
+			const scrolling = lastScroll !== undefined && scroll !== lastScroll;
+			lastScroll = scroll;
+			if (!pending && !scrolling && still >= 450 && now - started >= 200) break;
 			await page.waitForTimeout(100).catch(() => {});
 		}
 		await page.evaluate(() => document.fonts?.ready?.then(() => true)).catch(() => {});

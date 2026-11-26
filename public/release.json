@@ -1,6 +1,6 @@
 {
-  "releaseId": "qase-2026-11-27-jev-driver-r13",
+  "releaseId": "qase-2026-11-27-jev-driver-r14",
   "uiVersion": "20261124-1",
   "productionOrigin": "https://qase.drytis.com",
-  "source": "Push-SQA: JEV chooses every QA exploration action from controls observed on the page; the reasoning model is the brain that plans and reviews each screen and reports issues; findings need a verified probability of 0.70 (0.50-0.70 gets the brain's second opinion)."
+  "source": "Push-SQA: JEV-driven QA, revalidated on a real run: no review after #anchor jumps or of an action the brain just judged, shared header controls tested once, settle waits for smooth scrolling, same-defect reports merged before verification, verification judges truth separately from severity."
 }

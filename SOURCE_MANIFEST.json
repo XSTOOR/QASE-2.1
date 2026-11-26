@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "releaseId": "qase-2026-11-27-jev-driver-r13",
+  "releaseId": "qase-2026-11-27-jev-driver-r14",
   "files": [
     {
       "path": ".dockerignore",
@@ -88,7 +88,7 @@
     },
     {
       "path": "Dockerfile",
-      "sha256": "700dfb84c404f2e75803de35c46bc8edf0403855439382ffbd364dbcfc8f0244"
+      "sha256": "94967b798a693ee046ec92e9676f60d07fad75f8b66bde607ea550b6a6955f1d"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -176,7 +176,7 @@
     },
     {
       "path": "docs/QA-ENGINE.md",
-      "sha256": "22fdfb964ca8cb69917283ca9a47320eb770fdd7749a8f257f4ff69cd0a73092"
+      "sha256": "be5cba92de24912f52e1ecaaf1839e44222e3766be3ee8178718512b5d0e4232"
     },
     {
       "path": "docs/smtp-password-reset-setup.md",
@@ -680,7 +680,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "27a1ab85251c5809541612ad6e30d5e39136ce8722facb581c99a090e051e4ff"
+      "sha256": "5b8e2147e77fc14ba900fdf6e92c60141b3c7c7568c9613c014477c5289c13b0"
     },
     {
       "path": "public/renderHealth.js",
@@ -2160,11 +2160,11 @@
     },
     {
       "path": "server/qa/adaptive.integration.test.js",
-      "sha256": "c9bf9eafa8d0bf4a115a0642f79baa164600b582a0872bc6209f10cb53a5d4fc"
+      "sha256": "588e66f0ca32b2226aebd1ce0e71334773b62ee9c002516d0ccd303e7d9ad04c"
     },
     {
       "path": "server/qa/adaptive.test.js",
-      "sha256": "a9c41bf8d6fbadd426f1df197c2ce3ad591f0cee6f62dad818bf5cb281268c42"
+      "sha256": "3a26b1d931ab83e406a041595e7a8bab7767c7761a184e4b9c24759060da1a1d"
     },
     {
       "path": "server/qa/appGraph.js",
@@ -2172,7 +2172,7 @@
     },
     {
       "path": "server/qa/browser.js",
-      "sha256": "5e550ad203ed1d5fba2ccfc83cceb734b87b0baae4c4df47d9c445157ae5fdce"
+      "sha256": "3a69998bada2a0a7d2f16d56b225c21a1a1b6377be9a6706de3fa2c140365533"
     },
     {
       "path": "server/qa/browser.test.js",
@@ -2208,7 +2208,7 @@
     },
     {
       "path": "server/qa/detectors/pageAudit.js",
-      "sha256": "3834cc66378c9e253f5822042ed6a3c39b3dc8b4ee21766d4eba53bc7c01d4e5"
+      "sha256": "2b7989abd6099d28716e38ee6417ce094302ec6aa167921fce12045276976a60"
     },
     {
       "path": "server/qa/detectors/security.js",
@@ -2228,11 +2228,11 @@
     },
     {
       "path": "server/qa/explorer.js",
-      "sha256": "c0e770d6837ba2a15ef9cb6a4274e5b28a575975b805179c461c0a8e5826d0f5"
+      "sha256": "661647a89eb22e07c14d29781c9a6cf7caa70b1c9abce23b8ee7cc3295ed6c96"
     },
     {
       "path": "server/qa/findings.js",
-      "sha256": "003847793018935be5028202fd5a4f3210ec0612ea6bb4a7667b1e96f4bc9c24"
+      "sha256": "16ad1d27620e054da522887c37c4379675a9daa606de4d10024a59ca866e0379"
     },
     {
       "path": "server/qa/fixtureSite.js",
@@ -2240,7 +2240,7 @@
     },
     {
       "path": "server/qa/fixtureWorkspace.js",
-      "sha256": "c2bf6aae13e69809593d6ca1b174cef55c3722e18ed48b235e1fb3128cb58d59"
+      "sha256": "9497fa15a60d208e334483784d86c804df3b8b518ffb1eb0e7ce409d94060516"
     },
     {
       "path": "server/qa/index.js",
@@ -2248,7 +2248,7 @@
     },
     {
       "path": "server/qa/jevDriver.js",
-      "sha256": "6dae0f4cf05b05e04e3fdd3741fef458c5208d35969437c2434709d984386c76"
+      "sha256": "c8ec72596b3f165ef679e85c19ac7d2b45a4f316196c9a1bf10c4df67a582064"
     },
     {
       "path": "server/qa/models.js",
@@ -2280,7 +2280,7 @@
     },
     {
       "path": "server/qa/triage.js",
-      "sha256": "0a5742e0b1b50baf7a1fb7ff7aa5a5ee99acb58b0d715fdd234bb96a4b6af945"
+      "sha256": "a74247bccfa0f39ce2e483e62711239a8c3508d9343bb6b7e0a92465d26eefb1"
     },
     {
       "path": "server/qa/uiCrawl.js",

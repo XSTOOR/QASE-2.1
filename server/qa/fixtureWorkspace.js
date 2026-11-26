@@ -147,6 +147,12 @@ export async function workspaceHandler(request, response, path, url) {
 <button type="button" id="dead">Live chat</button></main>
 <script>q1.onclick = () => { const open = a1.hidden; a1.hidden = !open; q1.setAttribute('aria-expanded', String(open)); }; q2.onclick = () => { a2.style.display = a2.style.display === 'none' ? 'block' : 'none'; };</script></body></html>`);
 			return true;
+		case '/workspace/anchors':
+			// Smooth-scrolling anchor links under a sticky header, like a marketing site.
+			html(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Anchors</title><style>html{scroll-behavior:smooth}body{margin:0;font:16px sans-serif}header{position:sticky;top:0;background:#fff;border-bottom:1px solid #ccc;padding:8px}section{min-height:900px;padding:20px}</style></head><body>
+<header><nav><a href="#one">One</a> <a href="#two">Two</a> <a href="#three">Three</a></nav></header>
+<main><h1>Sections</h1><section id="one"><h2>Section one</h2></section><section id="two"><h2>Section two</h2></section><section id="three"><h2>Section three</h2></section></main></body></html>`);
+			return true;
 		case '/workspace/jevlab':
 			// For the JEV driver: a search that works, a dead "Export" button, and a
 			// "Reports" panel that opens a new screen.

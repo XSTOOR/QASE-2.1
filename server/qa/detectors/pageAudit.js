@@ -442,7 +442,7 @@ export function pageAudit(options = {}) {
 		}
 	}
 	if (nodeCount > 3000 || maxDepth > 40 || widest.count > 200) add({ kind: 'excessive_dom', severity: nodeCount > 8000 || maxDepth > 60 ? 'medium' : 'low', confidence: 0.85,
-		title: `Very large DOM: ${nodeCount} elements, ${maxDepth} levels deep`,
+		title: nodeCount > 3000 ? `Very large DOM: ${nodeCount} elements` : maxDepth > 40 ? `Very deep DOM: ${maxDepth} levels of nesting` : `One element has ${widest.count} children`,
 		actual: `The page builds ${nodeCount} elements (nesting depth ${maxDepth}; the widest parent ${cssPath(widest.element)} has ${widest.count} children). Large DOMs slow every style recalculation, layout and interaction, most on phones.`,
 		expected: 'Fewer than about 1,500–3,000 elements, depth under 32, and no parent with more than 60 children (virtualize long lists).',
 		selector: cssPath(widest.element), key: 'excessive_dom', siteWide: false });
