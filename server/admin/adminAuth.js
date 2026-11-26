@@ -22,7 +22,7 @@ const scrypt = promisify(scryptCallback);
 
 const ADMIN_FILE = path.join(process.cwd(), '.qase', 'admin', 'admins.json');
 
-const DUMMY_PASSWORD_HASH = 'scrypt$16384$8$1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+export const DUMMY_PASSWORD_HASH = 'scrypt$16384$8$1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 /** Sentinel marking a rejected no-MFA provisioning request (see provision()). */
 const REJECT_NO_MFA = Symbol('reject-no-mfa');
 const PASSWORD_MAX_LENGTH = 200;
@@ -58,7 +58,7 @@ function csrfToken() {
 	return randomBytes(24).toString('base64url');
 }
 
-function passwordRecord(password) {
+export function passwordRecord(password) {
 	validatePassword(password);
 	const salt = randomBytes(16);
 	const N = 16_384;
@@ -69,7 +69,7 @@ function passwordRecord(password) {
 	);
 }
 
-async function verifyPassword(password, encoded) {
+export async function verifyPassword(password, encoded) {
 	if (typeof password !== 'string' || password.length > PASSWORD_MAX_LENGTH) return false;
 	if (typeof encoded !== 'string') return false;
 	const [, n, r, p, saltText, digestText] = encoded.split('$');

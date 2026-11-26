@@ -27,11 +27,17 @@ async function runCli(env) {
 	});
 }
 
+function storeEnv(dir) {
+	// The CLI anchors its store to the repo root; tests redirect it to a
+	// throwaway directory via the explicit override.
+	return { QASE_ADMIN_STORE: path.join(dir, '.qase', 'admin', 'admins.json') };
+}
+
 test('first bootstrap provisions a super admin with forced MFA path', async t => {
 	const dir = await mkdtemp(path.join(tmpdir(), 'admcli-'));
 	t.after(() => rm(dir, { recursive: true, force: true }));
 	process.chdir(dir);
-	const { stdout } = await runCli({ QASE_ADMIN_EMAIL: EMAIL, QASE_ADMIN_PASSWORD: PASSWORD });
+	const { stdout } = await runCli({ ...storeEnv(dir), QASE_ADMIN_EMAIL: EMAIL, QASE_ADMIN_PASSWORD: PASSWORD });
 	assert.match(stdout, /Provisioned super_admin/);
 	assert.match(stdout, /MFA enrollment is required/);
 	// The printed envelope never contains the password itself.
@@ -53,8 +59,8 @@ test('re-running bootstrap for an existing email is a no-op that refuses silentl
 	const dir = await mkdtemp(path.join(tmpdir(), 'admcli-'));
 	t.after(() => rm(dir, { recursive: true, force: true }));
 	process.chdir(dir);
-	await runCli({ QASE_ADMIN_EMAIL: EMAIL, QASE_ADMIN_PASSWORD: PASSWORD });
-	const { stdout } = await runCli({ QASE_ADMIN_EMAIL: EMAIL, QASE_ADMIN_PASSWORD: 'other' });
+	await runCli({ ...storeEnv(dir), QASE_ADMIN_EMAIL: EMAIL, QASE_ADMIN_PASSWORD: PASSWORD });
+	const { stdout } = await runCli({ ...storeEnv(dir), QASE_ADMIN_EMAIL: EMAIL, QASE_ADMIN_PASSWORD: 'other' });
 	assert.match(stdout, /already exists/);
 	assert.match(stdout, /Provisioning skipped/);
 	const body = await readFile(path.join(dir, '.qase', 'admin', 'admins.json'), 'utf8');
@@ -68,7 +74,7 @@ test('generated-password mode prints the one-time password exactly once', async 
 	// No QASE_ADMIN_PASSWORD; stdin supplies a blank line so the prompt takes
 	// the generate path. Piped stdin avoids inheriting the test runner's tty.
 	const child = spawn('node', [CLI], {
-		env: { ...process.env, QASE_ADMIN_EMAIL: EMAIL, QASE_ADMIN_PASSWORD: '' },
+		env: { ...process.env, ...storeEnv(dir), QASE_ADMIN_EMAIL: EMAIL, QASE_ADMIN_PASSWORD: '' },
 		cwd: process.cwd(), stdio: ['pipe', 'pipe', 'pipe']
 	});
 	child.stdin.end('\n');
@@ -91,7 +97,7 @@ test('invalid email exits non-zero without creating a store', async t => {
 	t.after(() => rm(dir, { recursive: true, force: true }));
 	process.chdir(dir);
 	await assert.rejects(
-		runCli({ QASE_ADMIN_EMAIL: 'not-an-email', QASE_ADMIN_PASSWORD: PASSWORD }),
+		runCli({ ...storeEnv(dir), QASE_ADMIN_EMAIL: 'not-an-email', QASE_ADMIN_PASSWORD: PASSWORD }),
 		error => {
 			assert.ok(error.stderr.includes('Provisioning failed') || /email/i.test(error.stderr),
 				`unexpected stderr: ${error.stderr}`);
@@ -108,7 +114,7 @@ test('unknown role is rejected', async t => {
 	t.after(() => rm(dir, { recursive: true, force: true }));
 	process.chdir(dir);
 	await assert.rejects(
-		runCli({ QASE_ADMIN_EMAIL: EMAIL, QASE_ADMIN_PASSWORD: PASSWORD, QASE_ADMIN_ROLE: 'root' }),
+		runCli({ ...storeEnv(dir), QASE_ADMIN_EMAIL: EMAIL, QASE_ADMIN_PASSWORD: PASSWORD, QASE_ADMIN_ROLE: 'root' }),
 		error => {
 			assert.ok(/role/i.test(error.stderr), `unexpected stderr: ${error.stderr}`);
 			return true;

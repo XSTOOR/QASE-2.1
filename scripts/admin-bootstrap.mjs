@@ -1,10 +1,17 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 import { createAdminAuthService } from '../server/admin/adminAuth.js';
 
 /**
  * Explicit Super Admin provisioning CLI (#21521).
+ *
+ * The admin identity store is anchored to the repository root — NOT the
+ * invocation cwd — so running the CLI from any directory always touches
+ * the same .qase/admin/admins.json the live server reads. The store path
+ * can be overridden with QASE_ADMIN_STORE (tests use a throwaway directory).
  *
  * Usage:
  *   QASE_ADMIN_EMAIL=you@example.com QASE_ADMIN_PASSWORD='...' npm run admin:bootstrap
@@ -15,6 +22,10 @@ import { createAdminAuthService } from '../server/admin/adminAuth.js';
  * re-running with an existing email reports the existing admin instead of
  * duplicating. MFA enrollment is forced on first login.
  */
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ADMIN_STORE = process.env.QASE_ADMIN_STORE
+	? path.resolve(process.env.QASE_ADMIN_STORE)
+	: path.join(REPO_ROOT, '.qase', 'admin', 'admins.json');
 
 async function ask(question) {
 	const rl = createInterface({ input: stdin, output: stdout });
@@ -25,7 +36,7 @@ async function main() {
 	let email = process.env.QASE_ADMIN_EMAIL;
 	let password = process.env.QASE_ADMIN_PASSWORD;
 
-	const adminAuth = createAdminAuthService();
+	const adminAuth = createAdminAuthService({ file: ADMIN_STORE });
 
 	if (!email) email = await ask('New administrator email: ');
 	if (!email) {
