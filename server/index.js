@@ -6,6 +6,7 @@ import { createOperationalLogger } from './operationalLogger.js';
 import { createConfiguredApplicationServices } from './serviceFactory.js';
 import { createConfiguredDrytisIntegration } from './drytisIntegrationFactory.js';
 import { createPublicApi } from './publicApi.js';
+import { createAdminApi } from './admin/adminApi.js';
 import { closeApplicationBrowsers, drainHttpServer, installShutdownHandlers } from './processLifecycle.js';
 import { createRunKeepalive, isRunStatusActive } from './keepalive.js';
 import { createRunResume } from './runResume.js';
@@ -130,6 +131,7 @@ const { app, demoEnabled } = createApplication({
 	inviteService: createInviteService(),
 	drytisIntegrationApi: drytisIntegration?.api,
 	publicApi: createPublicApi({ environment: process.env, services, logger }),
+	adminApi: createAdminApi({ environment: process.env, logger }),
 	drytisDelivery: drytisIntegration ? {
 		deliveryClient: drytisIntegration.deliveryClient,
 		ticketsTarget: drytisIntegration.ticketsTarget,

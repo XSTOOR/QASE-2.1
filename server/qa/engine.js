@@ -842,6 +842,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		await runStore.setStatus(session, 'running', 'Testing the site');
 		browser = await createQaBrowser({
 			session, allowWrites: state.allowWrites === true, env,
+			runId: session.id,
+			// DOM Engine (Phase 2, #21554): CDP events land in the ops console with
+			// run/session correlation; the run feed stays for real work only.
+			logger: { info: (event, fields) => console.info(JSON.stringify({ event, run: session.id, ...fields })) },
 			publishFrame: frame => { try { runStore.publish?.(session, 'frame', { frame }); } catch { /* live view is best effort */ } },
 			onBlocked: event => {
 				if (event.kind === 'write_blocked') blocked.writes++;
