@@ -1,4 +1,4 @@
--- Qase PostgreSQL migration 048: platform settings and feature flags.
+-- Qase PostgreSQL migration 049: platform settings and feature flags.
 --
 -- Versioned key-value platform configuration for the admin control plane.
 -- Every change records who changed it and from/to values in the audit

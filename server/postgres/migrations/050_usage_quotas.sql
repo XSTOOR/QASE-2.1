@@ -1,4 +1,4 @@
--- Qase PostgreSQL migration 049: usage counters and quota policies.
+-- Qase PostgreSQL migration 050: usage counters and quota policies.
 --
 -- Platform usage rollups: one row per tenant-scope per UTC day. Written by
 -- the usage capture path (post-execution, post-AI-call), read by the admin

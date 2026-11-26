@@ -1,4 +1,4 @@
--- Qase PostgreSQL migration 047: admin audit ledger and approval requests.
+-- Qase PostgreSQL migration 048: admin audit ledger and approval requests.
 --
 -- The audit ledger is APPEND-ONLY by construction:
 --   * no application code path ever UPDATEs or DELETEs rows;

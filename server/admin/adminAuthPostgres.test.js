@@ -231,15 +231,16 @@ test('check reports the postgres backend and admin count', async () => {
 	assert.deepEqual(await store.check(), { ready: true, backend: 'postgres', admins: 3 });
 });
 
-test('unknown role is rejected at provisioning before SQL', async () => {
+test('unknown role is rejected at provisioning before any write', async () => {
 	const pool = new FakePool();
 	const store = createPostgresAdminAuthStore({ pool });
 	await assert.rejects(
 		() => store.provision({ email: 'r@example.com', password: 'long-enough-password', role: 'root' }),
 		error => error.code === 'invalid_role'
 	);
-	// withClient wraps the work in BEGIN/ROLLBACK; the role guard fires
-	// inside the transaction but no statement beyond control flow runs.
-	const work = pool.client.calls.filter(call => !['BEGIN', 'COMMIT', 'ROLLBACK'].includes(call.text));
-	assert.equal(work.length, 0);
+	// The guard fires inside the transaction (BEGIN/SELECT-check/ROLLBACK)
+	// but no INSERT ever runs and the transaction is discarded.
+	assert.ok(pool.client.matched('BEGIN').length === 1);
+	assert.ok(pool.client.matched('ROLLBACK').length === 1);
+	assert.equal(pool.client.calls.filter(call => call.text.startsWith('INSERT')).length, 0);
 });

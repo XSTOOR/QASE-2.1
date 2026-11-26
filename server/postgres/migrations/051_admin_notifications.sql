@@ -1,4 +1,4 @@
--- Qase PostgreSQL migration 050: admin notifications.
+-- Qase PostgreSQL migration 051: admin notifications.
 --
 -- Notifications surfaced in the admin portal (security alerts, approval
 -- requests, infrastructure anomalies, governance events). Inserted by admin
