@@ -30,7 +30,7 @@ application specific: what gets tested follows from what it finds.
 | `discover` | Crawl public pages in a **signed-out** context, then the signed-in area, into the application graph (pages, features, transitions, auth state, roles). A signed-in page that bounces to sign-in triggers re-authentication (bounded by `QASE_QA_MAX_REAUTH`) and a retry | `crawl.js`, `appGraph.js`, `engine.js` |
 | `plan` | Scenarios = graph × capability registry (`planner.js`), plus user journeys the reasoner proposes from the graph summary; a deterministic journey when the reasoner fails | `planner.js`, `capabilities.js` |
 | `execute` | Scenarios run by priority (access control and core flows first, visual review last). Each scenario is checkpointed. After every scenario the plan is re-derived from the graph; new pages, features, roles or sessions add scenarios and record a **revision** | `engine.js`, `executors.js`, detectors |
-| `triage` | Merge duplicates, verify with JEV, **escalate** JEV verdicts between 0.35 and 0.65 to the reasoner, grade severity | `triage.js`, `router.js` |
+| `triage` | Merge duplicates, verify with JEV, **threshold 0.70**: JEV verdicts from 0.50 up to 0.70 get the brain's second opinion, grade severity | `triage.js`, `router.js` |
 | `publish` | Capability coverage for all 149 categories (including DOM integrity and idle animations), the **completion gate**, findings with fix guidance, the 25-section report | `capabilities.js`, `completionGate.js`, `report.js` |
 
 Stages share the remaining budget (`STAGE_SHARE`); scenarios share the
@@ -151,6 +151,38 @@ interactive elements, visible text, recent errors) and tools: `click`,
 flows, counters that do not update, edge-case input. Destructive labels are
 refused and writes are blocked by the browser layer.
 
+## JEV drives, the reasoner thinks
+
+AI journeys run with **JEV as the hands and the reasoning model as the brain**
+(`QASE_QA_DRIVER=jev`, the default; `jevDriver.js`, `explorer.js`):
+
+- **Brain, once per screen** (`purpose: 'screen'`): on the first screen and
+  whenever an action opens a new one (URL change, dialog, or four or more new
+  elements), and after at most 8 actions on the same screen, the reasoner gets
+  the marked screenshot, the observation and the RESULT of every action JEV
+  took since its last review. It reports the real defects it sees (they enter
+  triage like any explorer finding), and sets the screen's test goal, the
+  controls to focus on, the values to type and what each control should do.
+- **JEV, every action** (`purpose: 'action'`): one Decisions call per step with a
+  `choice` among options QASE built from the observed DOM — click a control,
+  type the brain's value (or a safe default for the field type; never a
+  password), choose a select option, press Escape on a pop-up, scroll, go back
+  — plus `review` (hand back to the brain) and `finish`. The same call asks a
+  `noul` question: did the previous action behave as a user would expect? A
+  probability under 0.3 sends the brain to look at once (JEV's chosen next
+  action waits and runs afterwards).
+- Options never include destructive controls, off-site links, covered
+  controls or password fields, and every option runs through the explorer's
+  own tool runner: write blocking, aimed presses, result diffs and loop
+  detection all apply.
+- JEV cannot write text, so it never invents values or URLs; the reasoner
+  never clicks.
+- If JEV is unavailable at the start, or stops answering mid-journey, the
+  reasoner drives the remaining steps and the report says so. If the
+  reasoner is unavailable, JEV tests without screen reviews (a limitation).
+- JEV budget: `QASE_QA_JEV_CALLS` (600) with `QASE_QA_JEV_TRIAGE_RESERVE` (30)
+  calls that actions never spend, so findings can always be verified.
+
 ## Models
 
 `models.js` wraps both models with timeouts, retries for 408/409/425/429/5xx,
@@ -219,14 +251,19 @@ are not defects, so:
 
 ## Triage rule
 
+Threshold `T` = `QASE_QA_JEV_THRESHOLD` (0.70), band `B` = `QASE_QA_JEV_BAND` (0.50):
+
 ```
-detector candidate:  score = 0.35 × detector confidence + 0.65 × verifier probability
-model candidate:     score = verifier probability   (unverified: 0.85 × own confidence)
-promote when score ≥ 0.5
+JEV probability ≥ T          → finding
+B ≤ JEV probability < T      → the brain gives a second opinion; finding only if it is ≥ T
+JEV probability < B          → dismissed
+JEV unavailable              → the brain verifies, same threshold
+no verifier                  → detector confidence (model issues: 0.85 × own) must reach T
 ```
 
-A verifier that is confident a candidate is a false positive can therefore
-dismiss even a high-confidence detector result. Model-sourced candidates take
+The verifier's probability decides: a high-confidence detector cannot outvote
+a JEV verdict that the defect is not real. Each finding records the
+probability that decided it (`score`) and the threshold. Model-sourced candidates take
 the verifier's severity; a detector's measured severity may drop one step, and
 rises one step only when the verifier rates it at least two steps higher. Dismissed candidates are listed in the report
 (`report.qaEngine.dismissed`) so nothing is silently dropped.
@@ -281,7 +318,10 @@ readable; continuing one starts the engine.
 | `QASE_QA_EXPLORE_STEPS` | 30 | Reasoner exploration steps |
 | `QASE_QA_VISUAL_SHOTS` | 8 | Screenshots sent for visual review |
 | `QASE_QA_REASONER_TOKENS` / `_CALLS` | 600000 / 80 | Reasoner caps |
-| `QASE_QA_JEV_CALLS` | 40 | JEV caps |
+| `QASE_QA_DRIVER` | jev | `jev`: JEV chooses every action, the reasoner reviews each screen; `reasoner`: the reasoner does both |
+| `QASE_QA_JEV_THRESHOLD` | 0.70 | JEV probability at which a candidate becomes a finding |
+| `QASE_QA_JEV_BAND` | 0.50 | JEV verdicts from here up to the threshold get the brain's second opinion |
+| `QASE_QA_JEV_CALLS` / `QASE_QA_JEV_TRIAGE_RESERVE` | 600 / 30 | JEV call cap, and calls kept for verification |
 | `QASE_QA_REASONER`, `QASE_QA_JEV` | true | Set `false` to disable a model |
 | `QASE_REASONER_MODEL`, `QASE_REASONER_BASE_URL`, `QASE_REASONER_VISION` | Opus / Drytis gateway / true | Reasoner endpoint |
 | `QASE_QA_MAX_ARTIFACTS` | 120 | Screenshots saved per run |

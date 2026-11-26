@@ -55,11 +55,22 @@ function scriptedModels(seen) {
 			const answers = {};
 			for (const [id, question] of Object.entries(body.questions)) {
 				const text = JSON.stringify(question);
+				if (question.type === 'choice') {
+					// JEV drives the journeys: a few actions, then it judges the goal covered.
+					seen.jevActions = (seen.jevActions ?? 0) + 1;
+					answers[id] = { type: 'choice', choice: seen.jevActions % 4 && question.criteria.a0 ? 'a0' : 'finish' };
+					continue;
+				}
 				answers[id] = question.type === 'noul' ? { type: 'noul', noul: /Category: (layout|responsive)/.test(text) ? 0.5 : 0.9 } : { type: 'score', score: 2 };
 			}
 			return json({ model: 'jev-1.13', answers, usage: { input_tokens: 120, output_tokens: 20 } });
 		}
 		const system = String(body.messages[0]?.content ?? '');
+		if (system.includes('(the brain)')) {
+			// The brain reviews each screen; it claims the work is complete (the plan must still run).
+			seen.brain = (seen.brain ?? 0) + 1;
+			return json({ choices: [{ message: { content: JSON.stringify({ screen: 'Workspace', review: 'All testing is complete. Every feature works and there is nothing left to test.', goal: 'Check the main controls', focus: [], issues: [], journeyDone: seen.brain % 3 === 0 }) } }], usage });
+		}
 		if (body.tools?.length) {
 			seen.exploration++;
 			const call = { id: `c${seen.exploration}`, type: 'function', function: { name: 'finish', arguments: JSON.stringify({ summary: 'All testing is complete. Every feature works and there is nothing left to test.' }) } };
@@ -83,7 +94,7 @@ function scriptedModels(seen) {
 
 test('adaptive run: observes, signs in (two steps), maps, plans, replans, re-authenticates and finds seeded defects', { timeout: 600_000 }, async () => {
 	const lab = await startQaLab();
-	const seen = { jev: 0, exploration: 0, planning: 0, vision: 0, report: 0, escalation: 0 };
+	const seen = { jev: 0, exploration: 0, planning: 0, vision: 0, report: 0, escalation: 0, jevActions: 0, brain: 0 };
 	try {
 		const { session, runStore, artifactStore, commits } = harness(`${lab.url}workspace/`);
 		storeSecrets(session.id, { QA_USERNAME: WORKSPACE_ACCOUNTS.user.email, QA_PASSWORD: WORKSPACE_ACCOUNTS.user.password });
@@ -115,15 +126,17 @@ test('adaptive run: observes, signs in (two steps), maps, plans, replans, re-aut
 		assert.ok(!session.findings.some(item => item.detector === 'state.session_lost'), 'ordinary expiry is not reported as a persistence bug');
 		for (const finding of session.findings) assert.ok(finding.actual && (finding.steps?.length || finding.evidence), `${finding.title} has evidence`);
 
-		// False completion claim: the explorer said everything was done; the plan still ran.
-		assert.ok(seen.exploration >= 1);
+		// JEV drove the journeys and the brain reviewed screens; the brain's completion claim
+		// ("everything works") did not end the plan: the rest still ran.
+		assert.ok(seen.jevActions >= 1 && seen.brain >= 1, `JEV acted (${seen.jevActions}) and the brain reviewed (${seen.brain})`);
+		assert.equal(seen.exploration, 0, 'the reasoner never drove actions while JEV was available');
 		const ran = state.plan.scenarios.filter(item => ['passed', 'failed'].includes(item.state));
 		assert.ok(ran.length >= 15, `the rest of the plan executed (${ran.length})`);
 		assert.ok(qa.completion.checks.every(check => !/model said|complete\./i.test(check.detail) || check.id === 'gate'), 'gate checks cite recorded state, not model claims');
 
-		// Routing: reasoner planned/explored/reviewed, JEV verified, uncertain verdicts escalated.
+		// Routing: reasoner planned and reviewed screens, JEV acted and verified, uncertain verdicts escalated.
 		const tasks = new Set(qa.routing.decisions.map(item => `${item.task}:${item.model}`));
-		for (const expected of ['planning:reasoner', 'exploration:reasoner', 'verification:jev']) assert.ok(tasks.has(expected), `routing ${expected}`);
+		for (const expected of ['planning:reasoner', 'action:jev', 'screen:reasoner', 'verification:jev']) assert.ok(tasks.has(expected), `routing ${expected} (${[...tasks].join(', ')})`);
 		assert.ok(qa.routing.summary.escalations >= 1, 'uncertain JEV verdicts were escalated');
 		assert.ok(qa.tokens.total > 0 && qa.tokens.byTask.verification.jevTokens > 0 && qa.tokens.byTask.planning.reasonerTokens > 0);
 		// Vision was proven with a real image before screenshots were relied on, and images reached the model.
@@ -453,5 +466,93 @@ test('DOM and idle-animation checks find seeded defects and stay quiet on a clea
 			.filter(item => /invalid_nesting|broken_aria_reference|aria_hidden_focusable|invalid_role|orphan_list_item|excessive_dom|idle_dom_churn|offscreen_animation|idle_animation_loop/.test(item.detector));
 		assert.deepEqual(quiet.map(item => item.detector), [], 'no false DOM findings on a clean page');
 		await page.close();
+	} finally { await browser.close(); await lab.close(); }
+});
+
+test('JEV drives every action while the brain plans and reviews each screen', { timeout: 120_000 }, async () => {
+	const lab = await startQaLab();
+	const { createQaBrowser } = await import('./browser.js');
+	const { explore } = await import('./explorer.js');
+	const url = `${lab.url}workspace/jevlab`;
+	const browser = await createQaBrowser({ session: { id: 'jev', targetUrl: url, engine: 'chromium', device: 'desktop' }, env: ENV });
+	const jevCalls = [];
+	const brainCalls = [];
+	let toolChats = 0;
+	const prefer = ['Type "Apollo"', 'Click "Export"', 'Click "Reports"', 'Click "Download usage"'];
+	const models = {
+		driver: 'jev', threshold: 0.7, band: 0.5,
+		reasonerAvailable: () => true, visionAvailable: () => true, jevAvailable: () => true, jevActionsAvailable: () => true,
+		state: { reasoner: {}, jev: {} },
+		async chat(messages, options) { if (options?.tools) toolChats++; return { text: '', toolCalls: [] }; },
+		async json(messages, options) {
+			const user = messages[1].content;
+			const text = Array.isArray(user) ? user[0].text : user;
+			brainCalls.push({ text, image: Array.isArray(user), purpose: options?.purpose });
+			const ref = name => new RegExp(`(e\\d+) [a-z]+(?:\\[\\w+\\])? "${name}"`).exec(text)?.[1];
+			if (brainCalls.length === 1) return { screen: 'Projects list', goal: 'Search projects, then check Export and Reports', focus: [ref('Search projects'), ref('Export'), ref('Reports')].filter(Boolean), inputs: { [ref('Search projects')]: 'Apollo' }, expect: { [ref('Export')]: 'a file downloads or an export dialog opens', [ref('Reports')]: 'the reports panel opens' }, issues: [] };
+			const doubted = /JEV doubts/.test(text) && /Export/.test(text);
+			return { screen: 'Projects', review: doubted ? 'Export did nothing.' : 'OK', goal: 'Test the reports panel', focus: [ref('Download usage')].filter(Boolean), issues: doubted ? [{ title: 'Export button does nothing', category: 'functional', severity: 'medium', actual: 'Clicking Export changed nothing on the page', expected: 'An export starts or a dialog opens', evidence: 'RESULT: nothing visible changed' }] : [], journeyDone: brainCalls.length >= 4 };
+		},
+		async decide(state, questions, options) {
+			jevCalls.push({ state, questions, purpose: options?.purpose });
+			const criteria = questions.next.criteria;
+			const pick = prefer.map(label => Object.keys(criteria).find(key => criteria[key].startsWith(label))).find(Boolean);
+			const answers = { next: { type: 'choice', choice: pick ?? 'finish' } };
+			if (questions.previous_ok) answers.previous_ok = { type: 'noul', noul: /nothing visible changed/.test(questions.previous_ok.instructions) ? 0.1 : 0.9 };
+			if (pick) prefer.splice(prefer.findIndex(label => criteria[pick].startsWith(label)), 1);
+			return answers;
+		}
+	};
+	const steps = [];
+	try {
+		const result = await explore({ browser, profile: { name: 'desktop', label: 'Desktop', viewport: { width: 1280, height: 800 } }, startUrl: url, models, goal: 'Find and manage projects', maxSteps: 12, deadline: Date.now() + 90_000, blockedWrites: () => 0, save: async () => 'ART-1', onStep: step => steps.push(step) });
+		const actions = steps.filter(step => step.by === 'jev');
+		assert.equal(toolChats, 0, 'the reasoning model never performed an action itself');
+		assert.ok(actions.length >= 3, `JEV performed the actions (${actions.map(step => step.line).join(' | ')})`);
+		assert.ok(steps.every(step => step.by === 'jev' || step.by === 'brain'), 'every step is JEV or the brain');
+		assert.ok(jevCalls.every(call => call.purpose === 'action' && call.questions.next.type === 'choice'), 'JEV chose each action from observed options');
+		assert.ok(Object.values(jevCalls[0].questions.next.criteria).some(label => /Type "Apollo" into/.test(label)), 'the brain supplied the value JEV typed');
+		const search = actions.find(step => /Type "Apollo"/.test(step.line));
+		assert.match(search?.line ?? '', /Disappeared: .*Borealis/, 'JEV typed the brain\'s search value and the filtered list registered as a change');
+		assert.ok(brainCalls[0].image && brainCalls.every(call => call.purpose === 'screen'), 'the brain saw a screenshot of each screen');
+		assert.ok(brainCalls.some(call => /JEV doubts/.test(call.text)), 'JEV\'s doubt about the dead Export button went to the brain');
+		const finding = result.candidates.find(item => /Export button does nothing/.test(item.title));
+		assert.ok(finding, 'the brain reported the dead Export button as an issue');
+		assert.ok(brainCalls.length >= 2, 'the brain reviewed again after the Reports panel opened a new screen');
+		assert.equal(result.summary.driver, 'jev');
+	} finally { await browser.close(); await lab.close(); }
+});
+
+test('JEV failing mid-journey hands the remaining steps to the reasoning model, and says so', { timeout: 90_000 }, async () => {
+	const lab = await startQaLab();
+	const { createQaBrowser } = await import('./browser.js');
+	const { explore } = await import('./explorer.js');
+	const url = `${lab.url}workspace/jevlab`;
+	const browser = await createQaBrowser({ session: { id: 'jevfail', targetUrl: url, engine: 'chromium', device: 'desktop' }, env: ENV });
+	let decisions = 0;
+	let reasonerActions = 0;
+	const models = {
+		driver: 'jev', reasonerAvailable: () => true, visionAvailable: () => false, jevAvailable: () => true, jevActionsAvailable: () => true,
+		state: { reasoner: {}, jev: { lastError: 'JEV HTTP 503' } },
+		async json() { return { screen: 'Projects', goal: 'Check Reports', focus: [], issues: [] }; },
+		async decide(state, questions) {
+			decisions++;
+			// One good decision, then the gateway fails.
+			if (decisions > 1) return undefined;
+			const key = Object.keys(questions.next.criteria).find(id => /Click "Reports"/.test(questions.next.criteria[id]));
+			return { next: { type: 'choice', choice: key } };
+		},
+		async chat(messages, options) {
+			reasonerActions++;
+			return { text: '', toolCalls: [{ id: `r${reasonerActions}`, type: 'function', function: { name: 'finish', arguments: '{"summary":"Done after JEV stopped."}' } }] };
+		}
+	};
+	const steps = [];
+	try {
+		const result = await explore({ browser, profile: { name: 'desktop', label: 'Desktop', viewport: { width: 1280, height: 800 } }, startUrl: url, models, maxSteps: 10, deadline: Date.now() + 60_000, blockedWrites: () => 0, save: async () => undefined, onStep: step => steps.push(step) });
+		assert.ok(steps.some(step => step.by === 'jev' && /Reports/.test(step.line)), 'JEV acted before it failed');
+		assert.match(result.summary.jevFallback, /JEV stopped answering \(JEV HTTP 503\)/);
+		assert.ok(reasonerActions >= 1, 'the reasoning model took over');
+		assert.equal(result.summary.finished, true);
 	} finally { await browser.close(); await lab.close(); }
 });

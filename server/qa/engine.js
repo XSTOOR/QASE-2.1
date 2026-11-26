@@ -736,29 +736,44 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			// Keep enough reasoning calls for visual review, verification and the report.
 			const reserve = 25;
 			const left = settings.reasoner.maxCalls - baseModels.state.reasoner.calls;
-			if (baseModels.state.reasoner.enabled && left <= reserve) {
+			// JEV drives the actions and the reasoner is the brain (QASE_QA_DRIVER=jev, the default).
+			const jevDrives = (settings.driver ?? 'jev') === 'jev' && Boolean(baseModels.jevActionsAvailable?.());
+			if ((settings.driver ?? 'jev') === 'jev' && !jevDrives && !state.jevDriverNoted) {
+				state.jevDriverNoted = true;
+				limitation('execute', `JEV could not drive the browser actions (${baseModels.state.jev.enabled ? baseModels.state.jev.lastError ?? 'JEV action budget reached' : 'no JEV key configured'}); the reasoning model drove them instead.`);
+			}
+			if (jevDrives) {
+				router.decide('action', { reason: `JEV chooses every action in "${scenario.goal}"; the brain (${baseModels.reasonerAvailable() ? 'reasoner' : 'unavailable'}) reviews each new screen.` });
+				if (!baseModels.reasonerAvailable() && !state.brainMissingNoted) {
+					state.brainMissingNoted = true;
+					limitation('execute', 'The reasoning model (the brain) was unavailable, so JEV tested without screen reviews: fewer visual issues can be found.', true);
+				}
+			} else if (baseModels.state.reasoner.enabled && left <= reserve) {
 				limitation('execute', `AI journey "${scenario.goal}" was not run: the reasoning-model call budget is nearly used (${baseModels.state.reasoner.calls}/${settings.reasoner.maxCalls}; raise QASE_QA_REASONER_CALLS for deeper runs).`, true);
 				return { tested: 0, inconclusive: `Reasoning-model call budget reached (${baseModels.state.reasoner.calls}/${settings.reasoner.maxCalls}).` };
 			}
-			const choice = router.decide('exploration');
-			if (choice.model !== 'reasoner') {
+			const choice = jevDrives ? { model: 'jev' } : router.decide('exploration');
+			if (choice.model !== 'reasoner' && !jevDrives) {
 				limitation('execute', baseModels.state.reasoner.enabled ? `AI journey "${scenario.goal}" was not run (reasoning model error: ${baseModels.state.reasoner.lastError ?? 'unknown'}).` : 'AI journeys were skipped: no reasoning model is configured.');
 				return { tested: 0, inconclusive: 'The reasoning model was unavailable for this journey.' };
 			}
 			const startUrl = scenario.start ? new URL(scenario.start, state.signedInUrl ?? session.targetUrl).href : state.signedInUrl ?? session.targetUrl;
 			const pendingJourneys = plan.scenarios.filter(item => item.unit === 'explore' && item.state === 'pending').length + 1;
-			const stepBudget = Math.max(8, Math.min(options.exploreSteps, Math.floor((left - reserve) / pendingJourneys)));
+			const jevLeft = settings.jev.maxCalls - (settings.jev.triageReserve ?? 0) - baseModels.state.jev.calls;
+			const stepBudget = Math.max(8, Math.min(options.exploreSteps, Math.floor((jevDrives ? jevLeft : left - reserve) / pendingJourneys)));
 			const result = await explore({ browser, profile: primary, startUrl: browser.inScope(startUrl) ? startUrl : session.targetUrl, models, knownIssues: state.candidates.map(item => item.title).slice(0, 40), maxSteps: stepBudget, deadline, signal,
 				blockedWrites: () => blocked.writes, save, signedIn: Boolean(state.signedIn), pages: pageList().map(pathOf), goal: scenario.goal,
 				exercised, untested: untestedAreas(),
 				focus: session.testCaseSnapshot?.title ?? session.messages?.find(message => message.role === 'user')?.text?.slice(0, 500),
 				onStep: step => {
 					state.coverage.exploration = (state.coverage.exploration ?? 0) + 1;
-					void progress(`AI tester: ${step.name}${step.args?.url ? ` ${pathOf(step.args.url)}` : ''} on ${pathOf(step.url)}`);
-					const [action, outcome] = String(step.line ?? step.name).replace(/^\d+\.\s*/, '').split(' → ');
+					// Who did it: JEV (an action), the brain (a screen review) or the reasoner explorer.
+					const actor = step.by === 'jev' ? 'JEV' : step.by === 'brain' ? 'Brain' : 'AI tester';
+					void progress(`${actor}: ${step.name === 'brain' ? 'reviewing the screen' : step.name}${step.args?.url ? ` ${pathOf(step.args.url)}` : ''} on ${pathOf(step.url)}`);
+					const [action, outcome] = String(step.line ?? step.name).replace(/^\d+\.\s*/, '').replace(/^Brain · /, '').split(' → ');
 					// The step shows what it pressed, what it expected, what happened, and its reasoning.
-					const detail = [(outcome ?? '').replace(/ @ .*$/, ''), step.thought ? `Reasoning: ${step.thought}` : ''].filter(Boolean).join('\n');
-					void activityLog.note(`AI tester · ${action.slice(0, 180)}`, redact(session.id, detail), { type: 'agent_step', toolName: `qa_explore_${step.name}`, scenarioId: scenario.id, status: /failed|no longer exists|Refused/.test(outcome ?? '') ? 'failed' : 'done' });
+					const detail = [(outcome ?? '').replace(/ @ .*$/, ''), step.thought ? `${step.by === 'brain' ? 'Review' : step.by === 'jev' ? 'Following' : 'Reasoning'}: ${step.thought}` : ''].filter(Boolean).join('\n');
+					void activityLog.note(`${actor} · ${action.slice(0, 180)}`, redact(session.id, detail), { type: 'agent_step', toolName: `qa_explore_${step.name}`, scenarioId: scenario.id, status: /failed|no longer exists|Refused/.test(outcome ?? '') ? 'failed' : 'done' });
 				} });
 			addCandidates(result.candidates);
 			// Pages the journey reached that the crawl never saw join the graph (and get audited).
@@ -772,6 +787,11 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			state.exercised = [...exercised].filter(Boolean).slice(-300);
 			state.coverage.explorationSummary = exploreSummaries.filter(Boolean).join(' ').slice(0, 1500);
 			const evidence = [`${result.summary.steps} step(s); ${result.summary.finished ? 'the model finished the journey' : 'stopped by its step/time limit'}${result.summary.loopWarnings ? `; ${result.summary.loopWarnings} loop warning(s)${result.summary.loopStopped ? ', ended for looping' : ''}` : ''}.`];
+			if (result.summary.driver === 'jev') evidence.push(`JEV chose every action (${result.summary.jevDecisions} decision${result.summary.jevDecisions === 1 ? '' : 's'}); the brain reviewed ${result.summary.brainReviews} screen${result.summary.brainReviews === 1 ? '' : 's'}.`);
+			if (result.summary.jevFallback) {
+				evidence.push(`JEV stopped mid-journey (${result.summary.jevFallback}); the reasoning model drove the remaining steps.`);
+				limitation('execute', `In "${scenario.goal}", JEV stopped driving (${result.summary.jevFallback}) and the reasoning model took over the remaining steps.`);
+			}
 			if (result.summary.summary) evidence.push(`Model summary (not used as completion evidence): ${result.summary.summary.slice(0, 300)}`);
 			if (!result.summary.steps) return { tested: 0, evidence, inconclusive: baseModels.reasonerAvailable() ? 'The journey ran out of time before its first step.' : `The reasoning model was unavailable (${baseModels.state.reasoner.lastError ?? `call budget ${baseModels.state.reasoner.calls}/${settings.reasoner.maxCalls} reached`}).` };
 			return { tested: result.summary.steps, evidence };
@@ -1065,7 +1085,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	let triaged = false;
 	router.decide('verification');
 	try {
-		result = await triage({ candidates: state.candidates, models, context: { target: session.targetUrl, pages: state.coverage.pages, viewports: state.coverage.viewports, blocked: blockedContext }, deadline: Date.now() + 240_000, onDecision: entry => router.record(entry), escalationBand: ESCALATION_BAND });
+		result = await triage({ candidates: state.candidates, models, context: { target: session.targetUrl, pages: state.coverage.pages, viewports: state.coverage.viewports, blocked: blockedContext }, deadline: Date.now() + 240_000, onDecision: entry => router.record(entry), threshold: models.threshold ?? 0.7, escalationBand: [models.band ?? ESCALATION_BAND[0], models.threshold ?? ESCALATION_BAND[1]] });
 		state.phases.triage = { status: 'done', detail: `${result.findings.length} confirmed of ${result.stats.merged}${result.stats.escalated ? `, ${result.stats.escalated} escalated` : ''}`, startedAt: state.phases.triage.startedAt, endedAt: Date.now() };
 		triaged = true;
 	} catch (error) {
@@ -1091,7 +1111,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	}
 	const verifier = result.stats.verifiedBy?.includes('jev') ? 'JEV' : result.stats.verifiedBy?.includes('reasoner') ? 'The reasoning model' : '';
 	await say(verifier
-		? `${verifier} checked ${plural(result.stats.merged ?? 0, 'possible issue')} (duplicates across pages and viewports merged): **${result.findings.length} confirmed**, ${result.dismissed.length} dismissed as false positives or test side-effects${result.stats.escalated ? `; ${result.stats.escalated} uncertain verdict(s) were escalated to the reasoning model` : ''}.`
+		? `${verifier} checked ${plural(result.stats.merged ?? 0, 'possible issue')} (duplicates across pages and viewports merged): **${result.findings.length} confirmed** at a ${Math.round((result.stats.threshold ?? 0.7) * 100)}% threshold, ${result.dismissed.length} dismissed as false positives, test side-effects or not certain enough${result.stats.escalated ? `; ${result.stats.escalated} verdict(s) between ${Math.round((result.stats.band ?? 0.5) * 100)}% and ${Math.round((result.stats.threshold ?? 0.7) * 100)}% got the brain's second opinion` : ''}.`
 		: `I grouped ${plural(result.stats.merged ?? 0, 'possible issue')} and kept the ${result.findings.length} backed by high-confidence automated checks (no model was available to verify the rest).`, { id: `qa-step-triage-${state.startedAt}` });
 
 	state.phase = 'publish';

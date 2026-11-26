@@ -197,3 +197,70 @@ test('prompt-injection rule: every agent prompt that reads website content treat
 		assert.match(fs.readFileSync(new URL(file, import.meta.url), 'utf8'), pattern, file);
 	}
 });
+
+test('JEV threshold: ≥0.70 is a finding, 0.50–0.70 goes to the brain, below 0.50 is dismissed', async () => {
+	const { triage } = await import('./triage.js');
+	const { candidate } = await import('./findings.js');
+	const make = (title, confidence = 0.9) => candidate({ source: 'detector', detector: `page.${title}`, category: 'functional', severity: 'medium', confidence, title, url: 'https://example.com/', viewport: 'desktop', actual: `${title} observed`, expected: 'works', data: { key: title } });
+	const items = [make('sure'), make('unsure-real'), make('unsure-fake'), make('unlikely')];
+	const jev = { sure: 0.82, 'unsure-real': 0.6, 'unsure-fake': 0.55, unlikely: 0.3 };
+	let brainSaw = [];
+	const models = {
+		jevAvailable: () => true, reasonerAvailable: () => true,
+		async decide(state, questions) {
+			const answers = {};
+			for (const [id, question] of Object.entries(questions)) {
+				const title = /Title: ([^\n]+)/.exec(question.instructions)[1];
+				answers[id] = question.type === 'noul' ? { type: 'noul', noul: jev[title] } : { type: 'score', score: 2 };
+			}
+			return answers;
+		},
+		async json(messages) {
+			const text = messages[1].content;
+			brainSaw = [...text.matchAll(/Title: ([^\n]+)/g)].map(match => match[1]);
+			return { results: brainSaw.map((title, index) => ({ index, probability: title === 'unsure-real' ? 0.8 : 0.6, severity: 'medium' })) };
+		}
+	};
+	const result = await triage({ candidates: items, models, context: { target: 'https://example.com/' }, threshold: 0.7, escalationBand: [0.5, 0.7] });
+	const titles = list => list.map(item => item.title).sort();
+	assert.deepEqual(titles(result.findings), ['sure', 'unsure-real']);
+	assert.deepEqual(titles(result.dismissed), ['unlikely', 'unsure-fake']);
+	assert.deepEqual(brainSaw.sort(), ['unsure-fake', 'unsure-real'], 'only the 0.50–0.70 band went to the brain');
+	assert.equal(result.findings.find(item => item.title === 'unsure-real').verification.by, 'reasoner');
+	assert.equal(result.stats.threshold, 0.7);
+	// A very confident detector no longer outvotes JEV: JEV's probability decides.
+	const lone = await triage({ candidates: [make('detector-sure', 0.99)], models: { ...models, async decide(state, questions) { return Object.fromEntries(Object.entries(questions).map(([id, q]) => [id, q.type === 'noul' ? { type: 'noul', noul: 0.45 } : { type: 'score', score: 2 }])); } }, context: { target: 'x' }, threshold: 0.7, escalationBand: [0.5, 0.7] });
+	assert.equal(lone.findings.length, 0);
+});
+
+test('JEV action options come from observed controls only, with the brain\'s values and focus first', async () => {
+	const { buildActionOptions, actionQuestions, defaultValueFor, isNewScreen } = await import('./jevDriver.js');
+	const observation = { url: 'https://app.test/projects', scroll: '0/900', elements: [
+		{ ref: 'e1', tag: 'a', name: 'Docs', href: 'https://other.test/docs', inView: true },
+		{ ref: 'e2', tag: 'button', name: 'Delete project', inView: true },
+		{ ref: 'e3', tag: 'button', name: 'Export', inView: true },
+		{ ref: 'e4', tag: 'input', type: 'email', name: 'Email', editable: true, placeholder: '', inView: true },
+		{ ref: 'e5', tag: 'input', type: 'password', name: 'Password', editable: true, placeholder: '', inView: true },
+		{ ref: 'e6', tag: 'select', name: 'Plan', options: ['Choose…', 'Pro', 'Team'], value: 'Choose…', inView: true },
+		{ ref: 'e7', tag: 'button', name: 'Covered', covered: true, inView: true },
+		{ ref: 'e8', tag: 'button', name: 'Reports', inView: false, fresh: true }
+	] };
+	const plan = { focus: ['e3'], inputs: { e4: 'not-an-email' }, expect: { e3: 'a CSV downloads' } };
+	const options = buildActionOptions(observation, { plan, origin: 'https://app.test', canGoBack: true });
+	const labels = options.map(option => option.label);
+	assert.match(labels[0], /^Click "Export".*\[focus\] — expect: a CSV downloads/, 'the brain\'s focus control is first');
+	assert.ok(labels.some(label => /Type "not-an-email" into Email/.test(label)), 'the brain\'s value is typed');
+	assert.ok(labels.some(label => /Choose "Pro" in Plan/.test(label)));
+	assert.ok(!labels.some(label => /Delete project|Docs|Covered|Password/.test(label)), 'no destructive, off-site, covered or password actions');
+	assert.ok(labels.some(label => /^Scroll down/.test(label)) && labels.some(label => /^Go back/.test(label)));
+	assert.equal(defaultValueFor({ type: 'password', name: 'Password', placeholder: '' }), undefined);
+	const questions = actionQuestions({ options, journeyGoal: 'Manage projects', plan: { goal: 'Export a project' }, previous: { label: 'Click "Export"', expect: 'a CSV downloads', result: 'RESULT: nothing visible changed.' } });
+	assert.equal(questions.next.type, 'choice');
+	assert.ok(Object.keys(questions.next.criteria).length <= 30 && questions.next.criteria.review && questions.next.criteria.finish);
+	assert.equal(questions.previous_ok.type, 'noul');
+	assert.equal(isNewScreen('RESULT: URL changed to https://app.test/x.'), true);
+	assert.equal(isNewScreen('RESULT: URL unchanged. Appeared: A | B.'), false);
+	// Already-done actions are not offered again.
+	const again = buildActionOptions(observation, { plan, origin: 'https://app.test', tried: new Set([options[0].key]) });
+	assert.ok(!again.some(option => option.key === options[0].key));
+});

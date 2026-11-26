@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "releaseId": "qase-2026-11-24-faster-agent-r12",
+  "releaseId": "qase-2026-11-27-jev-driver-r13",
   "files": [
     {
       "path": ".dockerignore",
@@ -8,7 +8,7 @@
     },
     {
       "path": ".env.example",
-      "sha256": "77d9929389610c2b85d5df092fc9980c972840f622630980aa9c97443d9bf5e4"
+      "sha256": "ac993a93a76bc3cbd0ffa8d7f46787234d0ee23d685c67aac443e7538956e416"
     },
     {
       "path": ".gitattributes",
@@ -88,7 +88,7 @@
     },
     {
       "path": "Dockerfile",
-      "sha256": "f896f368204d1fe85562c9fdd1c4d5e07cf176502c77e16ff1e34cef2353f4f3"
+      "sha256": "700dfb84c404f2e75803de35c46bc8edf0403855439382ffbd364dbcfc8f0244"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -176,7 +176,7 @@
     },
     {
       "path": "docs/QA-ENGINE.md",
-      "sha256": "5b6284b62b237979852bdf1cb54bb5102aefa5fed25b409ae84f28311ec92b10"
+      "sha256": "22fdfb964ca8cb69917283ca9a47320eb770fdd7749a8f257f4ff69cd0a73092"
     },
     {
       "path": "docs/smtp-password-reset-setup.md",
@@ -680,7 +680,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "a7e7bae0f1ae19b243f3fa2d17475b5b119b54546d28207811ca82528207c6fb"
+      "sha256": "27a1ab85251c5809541612ad6e30d5e39136ce8722facb581c99a090e051e4ff"
     },
     {
       "path": "public/renderHealth.js",
@@ -2160,11 +2160,11 @@
     },
     {
       "path": "server/qa/adaptive.integration.test.js",
-      "sha256": "1b55affbe4947d832e97f2ff7b2d680873227a46a782ca70cb9539bc348a30b7"
+      "sha256": "c9bf9eafa8d0bf4a115a0642f79baa164600b582a0872bc6209f10cb53a5d4fc"
     },
     {
       "path": "server/qa/adaptive.test.js",
-      "sha256": "132b76a2a6229df613af596cd27bb348838d2f193b96f59cc238da4b24e42694"
+      "sha256": "a9c41bf8d6fbadd426f1df197c2ce3ad591f0cee6f62dad818bf5cb281268c42"
     },
     {
       "path": "server/qa/appGraph.js",
@@ -2216,11 +2216,11 @@
     },
     {
       "path": "server/qa/engine.integration.test.js",
-      "sha256": "ab1b6654d1c54275cc2ac1d19be1025650e495a7242251393724dc034b38df9a"
+      "sha256": "b40411686d5518fe3acb1aeb4fcd6e80e5937be84bca5b8778b0bd4ebae6e018"
     },
     {
       "path": "server/qa/engine.js",
-      "sha256": "409e83490c560fafed8baf4c1efb4f5077e038b3d6e24059f1a57de9bb9e9c6a"
+      "sha256": "7ff8a0ebddef668bc558f2cd84b4f41c1790b12f03ba2f5e737551e542887d23"
     },
     {
       "path": "server/qa/executors.js",
@@ -2228,7 +2228,7 @@
     },
     {
       "path": "server/qa/explorer.js",
-      "sha256": "2c19ab3a7dcba7b36e1690a320f98d24a926076718510e9dc888ad27af089d75"
+      "sha256": "c0e770d6837ba2a15ef9cb6a4274e5b28a575975b805179c461c0a8e5826d0f5"
     },
     {
       "path": "server/qa/findings.js",
@@ -2240,15 +2240,19 @@
     },
     {
       "path": "server/qa/fixtureWorkspace.js",
-      "sha256": "4a06b7c8709f5259d4a163e8888c4b5efb35f66b18f724fb959d708c50c93d06"
+      "sha256": "c2bf6aae13e69809593d6ca1b174cef55c3722e18ed48b235e1fb3128cb58d59"
     },
     {
       "path": "server/qa/index.js",
       "sha256": "06a8d7c4764bf8cf40edc124b11f30f935228f256a4e2e73d4489e91ba8f2768"
     },
     {
+      "path": "server/qa/jevDriver.js",
+      "sha256": "6dae0f4cf05b05e04e3fdd3741fef458c5208d35969437c2434709d984386c76"
+    },
+    {
       "path": "server/qa/models.js",
-      "sha256": "4c88c4446a2a1c47bfa8e6cc718445a36ca39e7e77cb1b275ebd4daa48513eba"
+      "sha256": "ea8254d2dba555b8dc5cf292d8d1933264d704d0ad02de99e9c7cd319747be06"
     },
     {
       "path": "server/qa/overlays.js",
@@ -2264,11 +2268,11 @@
     },
     {
       "path": "server/qa/report.js",
-      "sha256": "8793b2ead01486e6cab59ced9f62613de902e98daba99a7a528afce919705184"
+      "sha256": "b175edbf73dfe0bb48b03844939c4be9acdb29f0db016f3c461a70a87814e6c6"
     },
     {
       "path": "server/qa/router.js",
-      "sha256": "1ebd4706d55899cd6167452faa53a540158c5ba8659ab65b7e4edf5aa0f64533"
+      "sha256": "f79e5c2ef4464b590e9d3fb606a799afbec90a716989017d38ea09af86620cbb"
     },
     {
       "path": "server/qa/signin.js",
@@ -2276,11 +2280,11 @@
     },
     {
       "path": "server/qa/triage.js",
-      "sha256": "9c37ecab6da265079a9c6a2c15ca755e3b488049398a4fa13aae6376d32cb08f"
+      "sha256": "0a5742e0b1b50baf7a1fb7ff7aa5a5ee99acb58b0d715fdd234bb96a4b6af945"
     },
     {
       "path": "server/qa/uiCrawl.js",
-      "sha256": "026520c50b2d347178bd7982ad10f5cb5d8d6cfca02026734c2fda54ef857def"
+      "sha256": "3753c502f285364c996d76e04208e9a03e2311b40ea22fa5ca770c18f2f804d9"
     },
     {
       "path": "server/qa/visualReview.js",

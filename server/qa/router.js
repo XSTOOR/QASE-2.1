@@ -3,15 +3,19 @@
  * an escalation rule; every routing decision is logged with its reason, the
  * model that actually answered and the tokens it cost.
  *
- *   reasoner (Opus-class): planning, exploration, investigation, visual review, report writing
- *   JEV:                   classification, verification, deduplication, prioritization
+ *   reasoner (Opus-class): the brain: planning, each screen's test goal and review,
+ *                          investigation, visual review, report writing
+ *   JEV:                   the hands: every browser action during exploration, plus
+ *                          classification, verification, deduplication, prioritization
  *   escalation:            a JEV verdict in the uncertain band goes to the reasoner
  *   deterministic:         used when no model is available; recorded as such
  */
 
 export const ROUTES = {
 	planning: { prefer: 'reasoner', fallback: 'deterministic', why: 'Needs open-ended reasoning over the application graph.' },
-	exploration: { prefer: 'reasoner', fallback: 'deterministic', why: 'Multi-step tool use in a live browser.' },
+	exploration: { prefer: 'reasoner', fallback: 'deterministic', why: 'Multi-step tool use in a live browser (used when JEV cannot drive the actions).' },
+	action: { prefer: 'jev', fallback: 'reasoner', why: 'JEV chooses each browser action from the controls QASE observed on the page.' },
+	screen: { prefer: 'reasoner', fallback: 'deterministic', why: 'The brain reads each new screen, reviews what the actions did and sets what to test next.' },
 	investigation: { prefer: 'reasoner', fallback: 'deterministic', why: 'Diagnosing an unexpected observation needs reasoning.' },
 	vision: { prefer: 'reasoner', fallback: 'deterministic', why: 'Screenshots need a multimodal model.' },
 	report: { prefer: 'reasoner', fallback: 'deterministic', why: 'Writing the conclusion and fix guidance.' },
@@ -21,9 +25,9 @@ export const ROUTES = {
 };
 
 /** JEV probabilities in this band are escalated to the reasoner. */
-export const ESCALATION_BAND = [0.35, 0.65];
+export const ESCALATION_BAND = [0.5, 0.7];
 
-const PURPOSE_TASK = { exploration: 'exploration', planning: 'planning', vision: 'vision', visual: 'vision', report: 'report', triage: 'verification', verification: 'verification', escalation: 'escalation', investigation: 'investigation', decision: 'verification' };
+const PURPOSE_TASK = { exploration: 'exploration', screen: 'screen', action: 'action', planning: 'planning', vision: 'vision', visual: 'vision', report: 'report', triage: 'verification', verification: 'verification', escalation: 'escalation', investigation: 'investigation', decision: 'verification' };
 
 export function createRouter({ models, log: saved }) {
 	const decisions = Array.isArray(saved?.decisions) ? saved.decisions : [];
@@ -58,6 +62,7 @@ export function createRouter({ models, log: saved }) {
 		state: models.state,
 		reasonerAvailable: models.reasonerAvailable,
 		jevAvailable: models.jevAvailable,
+		jevActionsAvailable: models.jevActionsAvailable,
 		visionAvailable: models.visionAvailable,
 		async chat(messages, options = {}) {
 			const task = PURPOSE_TASK[options.purpose] ?? 'investigation';
@@ -71,7 +76,7 @@ export function createRouter({ models, log: saved }) {
 			if (modality !== 'text') tokens[task].imageCalls = (tokens[task].imageCalls ?? 0) + 1;
 			// Exploration steps are many; log the first, then every tenth, plus failures.
 			const steps = tokens[task].reasonerCalls;
-			if (task !== 'exploration' || steps <= 1 || steps % 10 === 0 || !result) record({ task, model: result ? 'reasoner' : 'none', modelId: models.state.reasoner.model, modality, latencyMs, tools: Boolean(options.tools?.length), reason: ROUTES[task]?.why, outcome: result ? 'answered' : `failed: ${models.state.reasoner.lastError ?? 'unavailable'}`, tokens: cost.tokens, call: steps });
+			if (!['exploration', 'screen'].includes(task) || steps <= 1 || steps % 10 === 0 || !result) record({ task, model: result ? 'reasoner' : 'none', modelId: models.state.reasoner.model, modality, latencyMs, tools: Boolean(options.tools?.length), reason: ROUTES[task]?.why, outcome: result ? 'answered' : `failed: ${models.state.reasoner.lastError ?? 'unavailable'}`, tokens: cost.tokens, call: steps });
 			return result;
 		},
 		async json(messages, options = {}) {
@@ -81,10 +86,15 @@ export function createRouter({ models, log: saved }) {
 			return parseModelJson(result.text);
 		},
 		async decide(context, questions, options = {}) {
+			const task = options.purpose === 'action' ? 'action' : 'verification';
 			const before = snapshot();
+			const started = Date.now();
 			const result = await models.decide(context, questions, options);
-			const cost = account('verification', before);
-			record({ task: 'verification', model: result ? 'jev' : 'none', reason: ROUTES.verification.why, outcome: result ? `answered ${Object.keys(questions).length} questions` : `failed: ${models.state.jev.lastError ?? 'unavailable'}`, tokens: cost.tokens });
+			const cost = account(task, before);
+			tokens[task].latencyMs = (tokens[task].latencyMs ?? 0) + (Date.now() - started);
+			// Action decisions are many; log the first, then every tenth, plus failures.
+			const calls = tokens[task].jevCalls;
+			if (task !== 'action' || calls <= 1 || calls % 10 === 0 || !result) record({ task, model: result ? 'jev' : 'none', modelId: models.state.jev.model, latencyMs: Date.now() - started, reason: ROUTES[task].why, outcome: result ? `answered ${Object.keys(questions).length} questions` : `failed: ${models.state.jev.lastError ?? 'unavailable'}`, tokens: cost.tokens, ...(task === 'action' ? { call: calls } : {}) });
 			return result;
 		}
 	};

@@ -147,6 +147,20 @@ export async function workspaceHandler(request, response, path, url) {
 <button type="button" id="dead">Live chat</button></main>
 <script>q1.onclick = () => { const open = a1.hidden; a1.hidden = !open; q1.setAttribute('aria-expanded', String(open)); }; q2.onclick = () => { a2.style.display = a2.style.display === 'none' ? 'block' : 'none'; };</script></body></html>`);
 			return true;
+		case '/workspace/jevlab':
+			// For the JEV driver: a search that works, a dead "Export" button, and a
+			// "Reports" panel that opens a new screen.
+			html(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Projects</title></head><body><main><h1>Projects</h1>
+<label>Search projects <input id="q" type="search" placeholder="Search projects"></label>
+<ul id="list"><li>Apollo</li><li>Borealis</li><li>Cascade</li></ul>
+<button type="button" id="export">Export</button>
+<button type="button" id="reports">Reports</button>
+<section id="panel" hidden><h2>Reports</h2><p>Monthly usage report</p><p>Quarterly revenue report</p><p>Audit log report</p><button type="button">Download usage</button><button type="button">Download revenue</button></section>
+</main><script>
+q.addEventListener('input', () => { for (const li of list.children) li.hidden = !li.textContent.toLowerCase().includes(q.value.toLowerCase()); });
+reports.onclick = () => { panel.hidden = false; };
+</script></body></html>`);
+			return true;
 		case '/workspace/dom':
 			// Seeded DOM and idle-animation defects (each one is a real-world pattern).
 			html(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>DOM lab</title><style>

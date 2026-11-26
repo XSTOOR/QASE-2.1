@@ -98,6 +98,17 @@ export function screenSignature() {
 		// Disclosure state: an accordion/menu toggle reports open/closed even when its content is plain text.
 		if (el.hasAttribute('aria-expanded') && text) marks.add(`expanded:${text}=${el.getAttribute('aria-expanded')}`);
 	}
+	// List items and rows, however short: a search or filter shows and hides them
+	// ("Apollo", "Borealis") without any heading, control or long text changing.
+	let rows = 0;
+	for (const el of document.querySelectorAll('li, tr, [role=row], [role=option], [role=listitem], [role=treeitem]')) {
+		if (rows > 300 || marks.size > 900) break;
+		if (el.closest('[data-qase-ignore]') || !shown(el)) continue;
+		const text = clean(el.innerText).slice(0, 60);
+		if (!text) continue;
+		rows++;
+		marks.add(`item:${text}`);
+	}
 	// Revealed text: paragraphs, list items, cells and text-bearing blocks (accordion answers,
 	// tab panels, toasts) — the content a click often reveals without any new heading or control.
 	let blocks = 0;

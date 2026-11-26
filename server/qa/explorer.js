@@ -9,6 +9,8 @@
  * are refused here. Bounded by steps and time; a model failure ends only this
  * phase, never the run.
  */
+import { HARNESS_NOTE } from './triage.js';
+import { buildActionOptions, BRAIN_SYSTEM, normalizePlan, actionQuestions, actionState, isNewScreen } from './jevDriver.js';
 import { UNTRUSTED_CONTENT_RULE } from '../untrustedContent.js';
 import { candidate } from './findings.js';
 import { dismissOverlays, openOverlays } from './overlays.js';
@@ -73,6 +75,13 @@ export async function elementLabel(locator) {
 }
 
 /** Tags interactive elements and returns a compact observation. */
+const lastObservation = new WeakMap();
+
+/** The structured form of the latest observation of a page: its controls with their refs. */
+export function observedElements(page) {
+	return lastObservation.get(page) ?? { url: '', title: '', elements: [], text: '', scroll: '' };
+}
+
 export async function observe(page, log) {
 	const snapshot = await page.evaluate(() => {
 		// Refs are stable: an element keeps its ref across observations, so a ref the
@@ -120,16 +129,26 @@ export async function observe(page, log) {
 			seenKeys.push(key);
 			// Unnamed icon controls get their place on screen, to match the marks on the screenshot.
 			const where = !name && inView ? ` [no label · icon at x${Math.round(cx)},y${Math.round(cy)} · see its mark on the screenshot]` : '';
-			items.push({ rank: (fresh ? 0 : 10) + (covered ? 4 : 0) + (inView ? 0 : 2), line: `${fresh ? 'NEW ' : ''}${id} ${element.tagName.toLowerCase()}${element.type && element.tagName === 'INPUT' ? `[${element.type}]` : ''}${element.getAttribute('role') ? `(${element.getAttribute('role')})` : ''} "${name}"${where}${element.tagName === 'A' ? ` → ${element.getAttribute('href')?.slice(0, 80)}` : ''}${element.disabled ? ' [disabled]' : ''}${element.getAttribute('aria-expanded') ? ` [expanded=${element.getAttribute('aria-expanded')}]` : ''}${element.checked ? ' [checked]' : ''}${'value' in element && element.value && element.tagName !== 'BUTTON' ? ` value="${String(element.value).slice(0, 40)}"` : ''}${inView ? '' : ' (off-screen)'}${covered ? ' (covered)' : ''}` });
+			const tag = element.tagName.toLowerCase();
+			const role = element.getAttribute('role') ?? '';
+			const editable = (tag === 'input' && !['checkbox', 'radio', 'submit', 'button', 'reset', 'file', 'image', 'range', 'color'].includes(element.type)) || tag === 'textarea' || element.isContentEditable;
+			const meta = { ref: id, tag, type: tag === 'input' ? element.type : '', role, name, fresh, inView, covered: Boolean(covered), disabled: Boolean(element.disabled || element.getAttribute('aria-disabled') === 'true'),
+				editable, href: tag === 'a' ? (element.getAttribute('href') ?? '').slice(0, 200) : '', expanded: element.getAttribute('aria-expanded') ?? '',
+				value: 'value' in element && tag !== 'button' ? String(element.value ?? '').slice(0, 40) : '',
+				options: tag === 'select' ? [...element.options].map(option => option.label || option.text).filter(Boolean).slice(0, 12) : [],
+				placeholder: element.getAttribute('placeholder') ?? '', required: Boolean(element.required) };
+			items.push({ meta, rank: (fresh ? 0 : 10) + (covered ? 4 : 0) + (inView ? 0 : 2), line: `${fresh ? 'NEW ' : ''}${id} ${element.tagName.toLowerCase()}${element.type && element.tagName === 'INPUT' ? `[${element.type}]` : ''}${element.getAttribute('role') ? `(${element.getAttribute('role')})` : ''} "${name}"${where}${element.tagName === 'A' ? ` → ${element.getAttribute('href')?.slice(0, 80)}` : ''}${element.disabled ? ' [disabled]' : ''}${element.getAttribute('aria-expanded') ? ` [expanded=${element.getAttribute('aria-expanded')}]` : ''}${element.checked ? ' [checked]' : ''}${'value' in element && element.value && element.tagName !== 'BUTTON' ? ` value="${String(element.value).slice(0, 40)}"` : ''}${inView ? '' : ' (off-screen)'}${covered ? ' (covered)' : ''}` });
 		}
 		const text = (document.body?.innerText ?? '').replace(/\n{2,}/g, '\n').slice(0, 2500);
 		window.__qasePrevKeys = seenKeys;
 		window.__qaseNextRef = next;
 		const ranked = items.map((item, index) => ({ ...item, index })).sort((a, b) => a.rank - b.rank || a.index - b.index);
-		const shown = ranked.slice(0, 140).sort((a, b) => a.rank - b.rank || a.index - b.index).map(item => item.line);
+		const top = ranked.slice(0, 140).sort((a, b) => a.rank - b.rank || a.index - b.index);
+		const shown = top.map(item => item.line);
 		if (ranked.length > 140) shown.push(`(${ranked.length - 140} more controls further down or covered — scroll to reach them)`);
-		return { url: location.href, title: document.title, items: shown, text, scroll: `${Math.round(scrollY)}/${document.documentElement.scrollHeight - innerHeight}` };
-	}).catch(() => ({ url: page.url(), title: '', items: [], text: '(page could not be read)' }));
+		return { url: location.href, title: document.title, items: shown, elements: top.map(item => item.meta), text, scroll: `${Math.round(scrollY)}/${document.documentElement.scrollHeight - innerHeight}` };
+	}).catch(() => ({ url: page.url(), title: '', items: [], elements: [], text: '(page could not be read)' }));
+	lastObservation.set(page, { url: snapshot.url, title: snapshot.title, elements: snapshot.elements ?? [], text: snapshot.text, scroll: snapshot.scroll });
 	const overlays = (await openOverlays(page)).filter(item => item.modal);
 	const errors = [...(log.pageErrors ?? []).slice(-3).map(error => `JS error: ${error.message}`), ...(log.console ?? []).filter(item => item.type === 'error').slice(-3).map(item => `console: ${item.text}`)];
 	return `URL: ${snapshot.url}\nTitle: ${snapshot.title}\nScroll: ${snapshot.scroll}\n${overlays.length ? `Open pop-up(s): ${overlays.map(item => `"${item.text.slice(0, 80)}"${item.close ? ` (close with "${item.close}")` : ''}`).join('; ')}\n` : ''}${errors.length ? `Recent errors:\n${errors.join('\n')}\n` : ''}Interactive elements:\n${snapshot.items.join('\n')}\n\nVisible text:\n${snapshot.text}`;
@@ -148,7 +167,8 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 	const signatures = new Map();
 	let samePageSteps = 0;
 	let lastUrl;
-	if (!models.reasonerAvailable()) return { candidates: out, summary: { ...summary, skipped: 'reasoner unavailable' } };
+	const jevDrives = models.driver === 'jev' && Boolean(models.jevActionsAvailable?.());
+	if (!models.reasonerAvailable() && !jevDrives) return { candidates: out, summary: { ...summary, skipped: 'reasoner and JEV unavailable' } };
 	const { page, log } = await browser.openPage(profile);
 	browser.setActivePage(page);
 	const trail = [];
@@ -157,6 +177,13 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 	const offsiteBlocked = () => browser.blocked?.().offsite_navigation ?? 0;
 	try {
 		await browser.goto(page, startUrl, log).catch(() => {});
+		// JEV drives every action and the reasoner is the brain; if JEV fails or runs out of
+		// budget mid-journey, the reasoner takes over the remaining steps (and the report says so).
+		if (jevDrives) {
+			const driven = await driveWithJev();
+			if (!driven.fallback || !models.reasonerAvailable()) return { candidates: out, summary: { ...summary, visited: [...summary.visited] } };
+			summary.jevFallback = driven.reason;
+		}
 		const messages = [
 			{ role: 'system', content: `${SYSTEM}\n${UNTRUSTED_CONTENT_RULE}` },
 			{ role: 'user', content: `Site under test: ${startUrl}\nViewport: ${profile.label}\nSession: ${signedIn ? 'signed in with the owner\'s test account (read-only: writes are still blocked)' : 'not signed in'}\n${goal ? `Journey to test now (from the test plan): ${goal}\n` : ''}${untested.length ? `Feature areas mapped but not yet exercised in this run (cover the ones that belong to this journey):\n${untested.slice(0, 25).map(item => `- ${item}`).join('\n')}\n` : ''}${focus ? `Owner's focus: ${focus}\n` : ''}${pages.length ? `Pages already found by the crawler: ${pages.slice(0, 25).join(', ')}\n` : ''}Already reported by automated checks (do not repeat): ${knownIssues.slice(0, 40).join('; ') || 'none'}\n\nCurrent page:\n${await observe(page, log)}` }
@@ -235,6 +262,130 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 		await page.close().catch(() => {});
 	}
 	return { candidates: out, summary: { ...summary, visited: [...summary.visited] } };
+
+	async function driveWithJev() {
+		const PER_SCREEN = 8;
+		const origin = new URL(startUrl).origin;
+		const journeyGoal = goal || 'Explore the main features of this page like a real user and find real defects.';
+		const history = [];
+		const sinceReview = [];
+		const tried = new Map(); // page (without hash) → keys of actions already done there
+		let plan = { goal: journeyGoal, focus: [], inputs: {}, expect: {}, review: '' };
+		let needBrain = true;
+		let actionsOnScreen = 0;
+		let idleReviews = 0;
+		let previous;
+		let pending;
+		let lastText = await observe(page, log);
+		summary.driver = 'jev';
+		summary.brainReviews = 0;
+		summary.jevDecisions = 0;
+		const pageKey = () => page.url().split('#')[0];
+		const triedHere = () => { if (!tried.has(pageKey())) tried.set(pageKey(), new Set()); return tried.get(pageKey()); };
+		while (summary.steps < maxSteps && Date.now() < deadline) {
+			signal?.throwIfAborted();
+			if (!models.jevActionsAvailable()) return { fallback: true, reason: models.state.jev.lastError ? `JEV stopped answering (${models.state.jev.lastError})` : 'JEV action budget reached' };
+			if (needBrain && models.reasonerAvailable()) {
+				const observation = observedElements(page);
+				const shot = models.visionAvailable() ? await (browser.markedScreenshot ? browser.markedScreenshot(page) : page.screenshot({ type: 'jpeg', quality: 55 })).catch(() => undefined) : undefined;
+				const doubts = sinceReview.filter(item => Number.isFinite(item.ok) && item.ok < 0.5);
+				const brief = `Site under test: ${startUrl}\nViewport: ${profile.label}\nSession: ${signedIn ? 'signed in with the owner\'s test account (writes are still blocked)' : 'not signed in'}\nJourney goal: ${journeyGoal}\n${untested.length ? `Mapped features not yet exercised: ${untested.slice(0, 20).join('; ')}\n` : ''}${focus ? `Owner's focus: ${focus}\n` : ''}Already reported by automated checks (do not repeat): ${knownIssues.slice(0, 30).join('; ') || 'none'}\n\n${sinceReview.length ? `Actions JEV took since your last review:\n${sinceReview.map((item, index) => `${index + 1}. ${item.label}${item.expect ? ` — expected: ${item.expect}` : ''}\n   ${item.result}${Number.isFinite(item.ok) ? `\n   JEV: ${Math.round(item.ok * 100)}% sure it behaved as expected` : ''}`).join('\n')}\n${doubts.length ? `JEV doubts ${doubts.length} of these worked: check them on the screenshot and report the real defects.\n` : ''}\n` : 'First look at this screen.\n\n'}Current page:\n${lastText.replace(/^RESULT:[^\n]*\n/, '')}`.slice(0, 14000);
+				const reply = await models.json([
+					{ role: 'system', content: `${BRAIN_SYSTEM}\n${UNTRUSTED_CONTENT_RULE}` },
+					{ role: 'user', content: shot ? [{ type: 'text', text: brief }, { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${shot.toString('base64')}` } }] : brief }
+				], { maxTokens: 2000, signal, purpose: 'screen' });
+				summary.brainReviews++;
+				if (reply) {
+					plan = { ...normalizePlan(reply, observation) };
+					plan.goal ||= journeyGoal;
+					for (const issue of plan.issues) {
+						await runTool('report_issue', { title: issue.title, category: issue.category, severity: issue.severity, actual: issue.actual, expected: issue.expected, evidence: [issue.evidence, issue.ref ? `element ${issue.ref}` : ''].filter(Boolean).join('; ') });
+					}
+					const line = `Brain · ${plan.screen || 'screen'} — next: ${plan.goal}${plan.issues.length ? ` (${plan.issues.length} issue${plan.issues.length === 1 ? '' : 's'} reported)` : ''}`;
+					summary.trail.push(line);
+					onStep({ name: 'brain', by: 'brain', args: {}, url: page.url(), line, thought: plan.review });
+					if (plan.journeyDone) { summary.finished = true; summary.summary = plan.doneReason || plan.review || 'The brain judged the journey goal covered.'; break; }
+				}
+				sinceReview.length = 0;
+				needBrain = false;
+				actionsOnScreen = 0;
+			}
+			const observation = observedElements(page);
+			const options = buildActionOptions(observation, { plan, tried: triedHere(), origin, popupOpen: /^Open pop-up\(s\):/m.test(lastText), canGoBack: history.length > 0 });
+			// A choice held back while the brain reviewed runs now, if its control still exists.
+			if (pending && !(pending.ref ? observation.elements.some(element => element.ref === pending.ref) : true)) pending = undefined;
+			if (!options.length && !pending) {
+				if (idleReviews >= 1 || !models.reasonerAvailable()) { summary.finished = true; summary.summary ||= 'No untested controls remained for this journey.'; break; }
+				idleReviews++; needBrain = true; continue;
+			}
+			let answers;
+			if (pending) answers = { next: { type: 'choice', choice: 'pending' } };
+			else {
+				answers = await models.decide(actionState({ site: startUrl, journeyGoal, plan, observation, history, harness: HARNESS_NOTE }), actionQuestions({ options, journeyGoal, plan, previous }), { signal, purpose: 'action' });
+				summary.jevDecisions++;
+			}
+			if (!answers) return { fallback: true, reason: `JEV stopped answering (${models.state.jev.lastError ?? 'no answer'})` };
+			let doubted = false;
+			if (previous && Number.isFinite(answers.previous_ok?.noul)) {
+				previous.ok = answers.previous_ok.noul;
+				// A doubt goes to the brain at once: it checks the screenshot and reports what is real.
+				if (previous.ok < 0.3 && models.reasonerAvailable()) { needBrain = true; doubted = true; }
+			}
+			previous = undefined;
+			const choice = String(answers.next?.choice ?? '');
+			if (choice === 'finish') { summary.finished = true; summary.summary = `JEV judged the journey goal covered after ${summary.steps} actions.`; break; }
+			const option = pending ?? (/^a\d+$/.test(choice) ? options[Number(choice.slice(1))] : undefined);
+			pending = undefined;
+			if (!option) {
+				if (idleReviews >= 2 || !models.reasonerAvailable()) { summary.finished = true; summary.summary ||= 'JEV handed back with nothing left to test on this screen.'; break; }
+				idleReviews++; needBrain = true; continue;
+			}
+			if (doubted) {
+				// JEV doubted the last action: the brain looks first, then JEV's chosen
+				// action runs (if the control is still there) without asking again.
+				pending = option;
+				continue;
+			}
+			idleReviews = 0;
+			triedHere().add(option.key);
+			summary.steps++;
+			let result;
+			try { result = await runTool(option.tool, option.args); }
+			catch (error) { result = `Error: ${String(error.message).split('\n')[0].slice(0, 200)}`; }
+			const text = String(result);
+			lastText = text;
+			const first = (text.split('\n').find(line => line.startsWith('RESULT:')) ?? text.split('\n').find(Boolean) ?? '').slice(0, 300);
+			const step = { label: option.label, expect: option.args.expect, result: first };
+			history.push(step);
+			sinceReview.push(step);
+			previous = step;
+			const line = `${summary.steps}. ${option.label} → ${first.slice(0, 160)} @ ${page.url().replace(/^https?:\/\/[^/]+/, '')}`;
+			summary.trail.push(line);
+			onStep({ name: option.tool, by: 'jev', args: option.args, url: page.url(), line, thought: plan.goal ? `Goal: ${plan.goal}` : '' });
+			const loop = detectLoop(option.tool, option.args, page.url());
+			if (loop) {
+				summary.loopWarnings++;
+				if (summary.loopWarnings >= 3) { summary.loopStopped = true; break; }
+				needBrain = true;
+			}
+			actionsOnScreen++;
+			if (isNewScreen(text) || actionsOnScreen >= PER_SCREEN) needBrain = true;
+		}
+		// The brain reviews the last actions before the journey ends, so their outcome is judged.
+		if (sinceReview.length && models.reasonerAvailable() && Date.now() < deadline) {
+			const shot = models.visionAvailable() ? await (browser.markedScreenshot ? browser.markedScreenshot(page) : page.screenshot({ type: 'jpeg', quality: 55 })).catch(() => undefined) : undefined;
+			const brief = `Final review of this journey (${journeyGoal}). Actions JEV took since your last review:\n${sinceReview.map((item, index) => `${index + 1}. ${item.label}${item.expect ? ` — expected: ${item.expect}` : ''}\n   ${item.result}${Number.isFinite(item.ok) ? ` (JEV: ${Math.round(item.ok * 100)}% sure it worked)` : ''}`).join('\n')}\n\nCurrent page:\n${lastText.replace(/^RESULT:[^\n]*\n/, '')}`.slice(0, 12000);
+			const reply = await models.json([
+				{ role: 'system', content: `${BRAIN_SYSTEM}\n${UNTRUSTED_CONTENT_RULE}` },
+				{ role: 'user', content: shot ? [{ type: 'text', text: brief }, { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${shot.toString('base64')}` } }] : brief }
+			], { maxTokens: 1500, signal, purpose: 'screen' });
+			summary.brainReviews++;
+			for (const issue of normalizePlan(reply, observedElements(page)).issues) {
+				await runTool('report_issue', { title: issue.title, category: issue.category, severity: issue.severity, actual: issue.actual, expected: issue.expected, evidence: issue.evidence });
+			}
+		}
+		return { fallback: false };
+	}
 
 	function detectLoop(name, args, url) {
 		if (['look', 'report_issue'].includes(name)) return undefined;

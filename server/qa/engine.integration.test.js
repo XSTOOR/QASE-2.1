@@ -33,13 +33,17 @@ const json = body => new Response(JSON.stringify(body), { status: 200, headers: 
 
 /** A scripted reasoner + JEV at the HTTP boundary. */
 function simulatedModels() {
-	const seen = { exploration: 0, vision: 0, report: 0, jev: 0 };
+	const seen = { exploration: 0, vision: 0, report: 0, jev: 0, jevActions: 0, brain: 0 };
 	const fetchImpl = async (url, init) => {
 		const body = JSON.parse(init.body);
 		if (String(url).includes('/decisions')) {
 			seen.jev++;
 			const answers = {};
-			for (const [id, question] of Object.entries(body.questions)) answers[id] = question.type === 'noul' ? { type: 'noul', noul: 0.9 } : { type: 'score', score: 2 };
+			for (const [id, question] of Object.entries(body.questions)) {
+				// JEV chooses the journey's actions: the first option, then it judges the goal covered.
+				if (question.type === 'choice') { seen.jevActions++; answers[id] = { type: 'choice', choice: seen.jevActions % 3 && question.criteria.a0 ? 'a0' : 'finish' }; continue; }
+				answers[id] = question.type === 'noul' ? { type: 'noul', noul: 0.9 } : { type: 'score', score: 2 };
+			}
 			return json({ model: 'jev-1.13', answers, usage: { input_tokens: 100, output_tokens: 20 } });
 		}
 		const usage = { prompt_tokens: 200, completion_tokens: 50 };
@@ -49,6 +53,12 @@ function simulatedModels() {
 			const image = firstContent.find(part => part.type === 'image_url')?.image_url?.url ?? '';
 			const real = /^data:image\/jpeg;base64,\/9j\//.test(image) && image.length > 4000;
 			return json({ choices: [{ message: { content: real ? '{"digit":"7","background":"red"}' : '{"digit":"?","background":"?"}' } }], usage: { prompt_tokens: 900, completion_tokens: 10 } });
+		}
+		if (String(body.messages[0]?.content ?? '').includes('(the brain)')) {
+			// The brain sees the first screen, reports what is wrong on it, then lets JEV work.
+			seen.brain++;
+			const issues = seen.brain === 1 ? [{ title: 'Price shows $undefined after loading', severity: 'high', category: 'functional', expected: 'A real price', actual: 'The price reads $undefined per month', evidence: 'Visible on the home page' }] : [];
+			return json({ choices: [{ message: { content: JSON.stringify({ screen: 'Home', review: 'Checked the home page journey.', goal: 'Check the home page controls', focus: [], issues, journeyDone: seen.brain >= 3 }) } }], usage });
 		}
 		if (body.tools?.length) {
 			seen.exploration++;
@@ -82,7 +92,8 @@ test('engine completes a full run with reasoner and JEV, finding seeded defects 
 			assert.ok(detectors.has(expected), `expected a finding from ${expected}`);
 		}
 		assert.ok(models.seen.jev > 0, 'JEV verified candidates');
-		assert.ok(models.seen.exploration >= 2, 'the reasoner explored');
+		assert.ok(models.seen.jevActions >= 1 && models.seen.brain >= 1, 'JEV chose the actions and the brain reviewed the screens');
+		assert.equal(models.seen.exploration, 0, 'the reasoner did not drive actions while JEV could');
 		assert.ok(session.findings.every(item => item.fix), 'every finding carries fix guidance for its prompt');
 		assert.ok(session.findings.every(item => item.evidence?.includes('Verified by')));
 		assert.equal(session.hybrid.version, 2);

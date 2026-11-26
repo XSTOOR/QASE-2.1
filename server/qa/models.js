@@ -47,9 +47,24 @@ export function qaModelSettings(env = process.env, config = safeConfig()) {
 			baseUrl: env.QASE_JEV_BASE_URL || JEV_ENDPOINT,
 			apiKey: jevKey,
 			timeoutMs: positive(env.QASE_JEV_TIMEOUT_MS, 45000, 120000),
-			maxCalls: positive(env.QASE_QA_JEV_CALLS, 40, 200)
-		}
+			// JEV drives every exploration action, so the budget covers actions plus triage.
+			maxCalls: positive(env.QASE_QA_JEV_CALLS, 600, 3000),
+			// Calls kept back for verifying findings: actions never spend these.
+			triageReserve: positive(env.QASE_QA_JEV_TRIAGE_RESERVE, 30, 200)
+		},
+		// Exploration driver: JEV chooses actions and the reasoner is the brain (default),
+		// or the reasoner does everything ('reasoner').
+		driver: env.QASE_QA_DRIVER === 'reasoner' ? 'reasoner' : 'jev',
+		// A candidate issue becomes a finding when its verified probability reaches the
+		// threshold; JEV verdicts in [band, threshold) get the brain's second opinion.
+		threshold: unit(env.QASE_QA_JEV_THRESHOLD, 0.7),
+		band: unit(env.QASE_QA_JEV_BAND, 0.5)
 	};
+}
+
+function unit(value, fallback) {
+	const number = Number(value);
+	return value !== undefined && value !== '' && Number.isFinite(number) && number > 0 && number < 1 ? number : fallback;
 }
 
 const sleep = (ms, signal) => new Promise((resolve, reject) => {
@@ -96,6 +111,8 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 		state.reasoner.calls < settings.reasoner.maxCalls &&
 		state.reasoner.inputTokens + state.reasoner.outputTokens < settings.reasoner.maxTokens;
 	const jevAvailable = () => settings.jev.enabled && circuit.jev < 3 && state.jev.calls < settings.jev.maxCalls;
+	// Exploration actions stop before the triage reserve, so findings can always be verified.
+	const jevActionsAvailable = () => jevAvailable() && state.jev.calls < settings.jev.maxCalls - (settings.jev.triageReserve ?? 0);
 
 	async function reasonerRequest(body, signal) {
 		const response = await fetchImpl(`${settings.reasoner.baseUrl}/chat/completions`, {
@@ -158,6 +175,10 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 		jevModel: settings.jev.model,
 		reasonerAvailable,
 		jevAvailable,
+		jevActionsAvailable,
+		driver: settings.driver ?? 'jev',
+		threshold: settings.threshold ?? 0.7,
+		band: settings.band ?? 0.5,
 		// Vision is used only after the run's self-check proved the model reads images (visionOk).
 		visionAvailable: () => reasonerAvailable() && settings.reasoner.vision && state.reasoner.visionOk !== false,
 
@@ -199,7 +220,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 		},
 
 		/** JEV decisions; returns an answers object or undefined. */
-		async decide(context, questions, { signal } = {}) {
+		async decide(context, questions, { signal, purpose } = {}) {
 			for (let attempt = 0; attempt < 2 && jevAvailable(); attempt++) {
 				signal?.throwIfAborted();
 				state.jev.calls++;
@@ -209,7 +230,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 					return answers;
 				} catch (error) {
 					if (signal?.aborted) throw signal.reason;
-					recordFailure('jev', error, 'decision', attempt);
+					recordFailure('jev', error, purpose ?? 'decision', attempt);
 					if (!retryable(error)) return undefined;
 					await sleep(2000, signal);
 				}
