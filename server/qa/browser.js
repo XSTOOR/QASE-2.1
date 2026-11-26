@@ -22,6 +22,7 @@ import { userAgentFor } from '../deviceRuntimeProfiles.js';
 import { resolveRunRuntime } from '../runRuntime.js';
 import { OBSERVER_SCRIPT } from './detectors/pageAudit.js';
 import { createBrowserPolicy } from '../browserPolicy.js';
+import { createCdpConnectionManager } from './cdp/connectionManager.js';
 
 /**
  * The agent cursor: a pointer drawn inside the page (closed shadow root,
@@ -144,7 +145,7 @@ export function runtimePlan(session, dependencies) {
 	return resolveRunRuntime({ environment: session.environmentSnapshot, engine: session.engine ?? 'chromium', permissionScenario: session.permissionScenario }, dependencies);
 }
 
-export async function createQaBrowser({ session, allowWrites = false, publishFrame, onBlocked, env = process.env, headless = env.QASE_HEADLESS !== 'false' } = {}) {
+export async function createQaBrowser({ session, allowWrites = false, publishFrame, onBlocked, runId, logger, env = process.env, headless = env.QASE_HEADLESS !== 'false' } = {}) {
 	// One plan for every mode: the engine follows the selected browser, an
 	// unrunnable selection is refused, a branded binary or device farm is used
 	// when available (server/runRuntime.js).
@@ -163,6 +164,10 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 			browser = await engine.type.launch({ headless, ...engine.launch });
 		}
 	} else browser = await engine.type.launch({ headless, ...engine.launch });
+	// DOM Engine (Phase 2): one CDP connection manager per run-browser, attached
+	// to the existing Chromium pages. Non-Chromium engines and remote
+	// (connectOverCDP) farms report `unsupported` instead of ever throwing.
+	const cdp = createCdpConnectionManager({ browser, engineId: engine.id, plan, runId, logger });
 	const origins = allowedOrigins(session.targetUrl, env);
 	const showCursor = env.QASE_AGENT_CURSOR !== 'false';
 	// The existing browser policy keeps private-network (SSRF) protection and
@@ -231,6 +236,8 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		if (plan.permissions.length) await created.grantPermissions(plan.permissions).catch(() => {});
 		if (profile.hasTouch && !plan.remote) touchContexts.add(created);
 		contextKeys.set(created, key);
+		// Every context this run creates becomes CDP-ownable (session isolation).
+		cdp.registerContext(created);
 		await created.addInitScript(OBSERVER_SCRIPT);
 		if (showCursor) await created.addInitScript(CURSOR_SCRIPT);
 		if (sessionSnapshot && !anonymous) await created.addInitScript(RESTORE_SESSION_STORAGE, sessionSnapshot);
@@ -558,6 +565,8 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 
 	async function close() {
 		stopFrames();
+		// DOM Engine: release every CDP session before the browser goes away.
+		await cdp.cleanupAll().catch(() => {});
 		for (const ctx of contexts.values()) await ctx.close().catch(() => {});
 		contexts.clear();
 		await browser.close().catch(() => {});
@@ -621,6 +630,8 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		blocked: () => ({ ...blockedCounts }),
 		recentBlocked: (sinceTs = 0) => recentBlocked.filter(event => event.ts >= sinceTs),
 		setActivePage: page => { activePage = page; },
+		/** DOM Engine (Phase 2): the per-run CDP connection manager. */
+		cdp,
 		close
 	};
 }

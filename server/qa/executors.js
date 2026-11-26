@@ -186,8 +186,12 @@ async function slowNetwork(ctx, scenario) {
 	}
 	if (ctx.browser.engine === 'chromium' && timeLeft(ctx)) {
 		await withPage(ctx, 'about:blank', { isolated: true }, async page => {
-			const cdp = await page.context().newCDPSession(page);
-			await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 400, downloadThroughput: 64 * 1024, uploadThroughput: 32 * 1024 });
+			// DOM Engine (Phase 2): throttling goes through the run's CDP manager —
+			// structured errors, bounded timeouts, logged, and isolated per run.
+			const cdp = ctx.browser.cdp;
+			await cdp.createSession(page).catch(() => {});
+			const throttled = await cdp.sendCommand(page, 'Network.emulateNetworkConditions', { offline: false, latency: 400, downloadThroughput: 64 * 1024, uploadThroughput: 32 * 1024 }, { timeoutMs: 4500 }).catch(() => undefined);
+			if (!throttled || throttled.unsupported) { evidence.push('Network throttling was unavailable in this browser build.'); return; }
 			const started = Date.now();
 			await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
 			const ms = Date.now() - started;
@@ -247,8 +251,13 @@ async function memory(ctx, scenario) {
 	const candidates = [];
 	const evidence = [];
 	await withPage(ctx, url, {}, async (page, log) => {
-		const cdp = await page.context().newCDPSession(page);
-		const sample = async () => { await cdp.send('HeapProfiler.collectGarbage').catch(() => {}); return (await cdp.send('Runtime.getHeapUsage').catch(() => ({ usedSize: 0 }))).usedSize; };
+		// DOM Engine (Phase 2): heap sampling through the run's CDP manager.
+		const cdp = ctx.browser.cdp;
+		await cdp.createSession(page).catch(() => {});
+		const sample = async () => {
+			await cdp.sendCommand(page, 'HeapProfiler.collectGarbage', {}, { timeoutMs: 4500 }).catch(() => {});
+			return (await cdp.sendCommand(page, 'Runtime.getHeapUsage', {}, { timeoutMs: 4500 }).catch(() => ({ usedSize: 0 }))).usedSize;
+		};
 		const samples = [await sample()];
 		const toggles = await page.locator('[aria-expanded], details > summary').count().catch(() => 0);
 		for (let i = 0; i < 6 && timeLeft(ctx); i++) {
@@ -256,6 +265,8 @@ async function memory(ctx, scenario) {
 			else await ctx.browser.goto(page, url, log, { quietMs: 300 }).catch(() => {});
 			samples.push(await sample());
 		}
+		// Release the CDP session when the executor's work ends.
+		await cdp.cleanupSession(page, { reason: 'memory executor done' }).catch(() => {});
 		const mb = samples.map(value => Math.round(value / 1048576 * 10) / 10);
 		evidence.push(`${pathOf(url)} heap after GC across ${samples.length} cycles (${toggles ? 'toggling controls' : 'reloading'}): ${mb.join(' → ')} MB.`);
 		const growth = mb.at(-1) - mb[0];

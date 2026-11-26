@@ -205,6 +205,10 @@ export function createApplication(options = {}) {
 	if (publicApi !== undefined && typeof publicApi?.mount !== 'function') {
 		throw new TypeError('Public API must provide mount(app).');
 	}
+	const adminApi = options.adminApi;
+	if (adminApi !== undefined && typeof adminApi?.mount !== 'function') {
+		throw new TypeError('Admin API must provide mount(app).');
+	}
 	const drytisDelivery = options.drytisDelivery;
 	if (drytisDelivery !== undefined) {
 		const hasTarget = drytisDelivery.ticketsTarget !== undefined || drytisDelivery.founderHandoffTarget !== undefined;
@@ -359,6 +363,13 @@ export function createApplication(options = {}) {
 	// instance. The in-process boundary rejects cross-origin browser API calls
 	// and attributes work to the trusted instance owner.
 	access.mount(app);
+	// Admin control plane (#21519): /api/admin/* carries its own
+	// admin-session-cookie + CSRF authentication boundary (a separate plane,
+	// like the Drytis/public surfaces) — mounted after express.json so its
+	// routes can parse JSON bodies, but before the /api user auth gate so the
+	// user-session middleware never sees these routes (and vice versa: the
+	// admin cookie grants nothing on normal /api routes).
+	adminApi?.mount(app);
 	const authService = services.auth;
 	const authRequired = options.authRequired ?? (Boolean(authService)
 		&& String(environment.QASE_AUTH_REQUIRED ?? 'true').toLowerCase() !== 'false');

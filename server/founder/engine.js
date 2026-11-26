@@ -229,7 +229,11 @@ export async function runFounderEngine({ session, runStore, record, signal, env 
 
 	try {
 		await runStore.setStatus(session, 'running', 'Reviewing the product');
-		browser = await createQaBrowser({ session, allowWrites: false, env, publishFrame: frame => { try { runStore.publish?.(session, 'frame', { frame }); } catch { /* live view is best effort */ } } });
+		browser = await createQaBrowser({
+		session, allowWrites: false, env, runId: session.id,
+		logger: { info: (event, fields) => console.info(JSON.stringify({ event, run: session.id, ...fields })) },
+		publishFrame: frame => { try { runStore.publish?.(session, 'frame', { frame }); } catch { /* live view is best effort */ } }
+	});
 		if (record) record.bridge = { getLastFrame: () => browser?.getLastFrame(), stopFrames: () => browser?.stopFrames() };
 		fetchImpl = browser.guardedFetch(probeFetch);
 		if (!await browser.policyAllows(session.targetUrl, true)) throw Object.assign(new Error('The target is blocked by the browser safety policy (private or reserved network address).'), { policyBlocked: true });
