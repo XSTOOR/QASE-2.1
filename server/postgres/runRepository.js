@@ -1695,6 +1695,71 @@ export function createPostgresRunRepository({
 		});
 	}
 
+	/**
+	 * Dynamic DOM, SPA and Animation Testing Engine (migration 048): batched
+	 * event history rows scoped to organization/project/run, insert-only per
+	 * event id. Additive only.
+	 */
+	async function persistDynamicEvents({ runId, payload }) {
+		const events = Array.isArray(payload?.events) ? payload.events : [];
+		if (!events.length) return { inserted: 0, skipped: true, reason: 'no event records' };
+		return transaction(async client => {
+			let count = 0;
+			const BATCH = 500;
+			for (let start = 0; start < events.length; start += BATCH) {
+				const batch = events.slice(start, start + BATCH);
+				const values = [];
+				const params = [tenant.organizationId, tenant.projectId, runId];
+				let placeholder = 4;
+				for (const event of batch) {
+					values.push(`($1,$2,$3,
+						$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++},
+						$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++},
+						$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++},
+						$${placeholder++},$${placeholder++}::jsonb,$${placeholder++}::jsonb,$${placeholder++})`);
+					params.push(event.eventId, event.sequence ?? 0, event.pageUrl ?? '',
+						event.testStep ?? null, event.dynamicClass, event.severity ?? null,
+						event.priority ?? null, event.source, event.eventStatus ?? 'completed',
+						event.dynamicVersion ?? '1.0.0', event.snapshotRef ?? null, event.evidenceRef ?? null,
+						event.animationId ?? null, event.animationType ?? null, event.animationState ?? null,
+						event.elementFingerprint ?? null, event.observedAt ?? new Date().toISOString(),
+						JSON.stringify(event.noiseRulesApplied ?? []), JSON.stringify(event.details ?? {}),
+						String(event.reason ?? '').slice(0, 2000));
+				}
+				const result = await client.query(`INSERT INTO qa_dynamic_events
+					(id, organization_id, project_id, run_id, event_id, sequence_number, page_url, test_step,
+					 dynamic_class, severity, priority, source, event_status, dynamic_version, snapshot_ref, evidence_ref,
+					 animation_id, animation_type, animation_state, element_fingerprint, observed_at,
+					 noise_rules_applied, details, reason)
+					VALUES ${values.join(',').replace(/,?\),\(/g, '),(')}
+					ON CONFLICT (organization_id, project_id, run_id, event_id) DO NOTHING`,
+					params);
+				count += result.rowCount ?? 0;
+			}
+			return { inserted: count };
+		});
+	}
+
+	async function listDynamicEvents({ runId, limit = 200 } = {}) {
+		return transaction(async client => {
+			const result = await client.query(`SELECT event_id, sequence_number, page_url, test_step, dynamic_class,
+				severity, priority, source, event_status, animation_id, animation_state, element_fingerprint,
+				noise_rules_applied, details, reason, observed_at
+				FROM qa_dynamic_events
+				WHERE organization_id = $1 AND project_id = $2 AND run_id = $3
+				ORDER BY sequence_number ASC
+				LIMIT $4`,
+				[tenant.organizationId, tenant.projectId, runId, boundedInteger(limit, 200, 1, 2000, 'limit')]);
+			return (result.rows ?? []).map(row => ({
+				eventId: row.event_id, sequence: row.sequence_number, pageUrl: row.page_url, testStep: row.test_step,
+				dynamicClass: row.dynamic_class, severity: row.severity, priority: row.priority, source: row.source,
+				eventStatus: row.event_status, animationId: row.animation_id, animationState: row.animation_state,
+				elementFingerprint: row.element_fingerprint, noiseRulesApplied: row.noise_rules_applied ?? [],
+				details: row.details ?? {}, reason: row.reason, observedAt: epoch(row.observed_at),
+			}));
+		});
+	}
+
 	return {
 		bootstrapTenant,
 		loadAll,
@@ -1718,6 +1783,8 @@ export function createPostgresRunRepository({
 		listDomSnapshots,
 		persistDomDiff,
 		listDomDiffs,
+		persistDynamicEvents,
+		listDynamicEvents,
 		get pool() {
 			return pool;
 		}

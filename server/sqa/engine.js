@@ -36,6 +36,7 @@ import { createComplianceAgent, sqaModelSettings } from './agent.js';
 import { browsingTools, recordProductTool, selectFrameworksTool, defineRequirementsTool, recordResultTool, finishTool, renumber } from './tools.js';
 import { collectEvidence } from './evidence.js';
 import { attachFunctionalMonitor, functionalEnabled } from '../functional/functionalBridge.js';
+import { attachDynamicMonitor, dynamicEnabled } from '../dynamic/dynamicBridge.js';
 import { PRODUCT_CATEGORIES, EVIDENCE_KINDS, EVIDENCE_FIX, baselineFrameworks, baselineRequirements, fallbackRequirementsFor } from './catalog.js';
 import { buildSqaReport, requirementFindings } from './report.js';
 
@@ -199,6 +200,9 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 	// SQA is read-only (allowWrites: false) — the functional cycle is bounded
 	// to safe read-only interactions; no form submissions ever.
 	let functionalBridge = null;
+	// Dynamic DOM/SPA/animation monitor (Phase 8): opt-in only, default OFF.
+	// Fully passive — no interactions at all, read-only observation.
+	let dynamicBridge = null;
 
 	try {
 		await runStore.setStatus(session, 'running', 'Assessing compliance');
@@ -212,6 +216,10 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 			session, runStore, browser, env,
 			authorization: {}, // SQA mode never authorizes form submissions.
 			options: { maxScenarios: 20 },
+		});
+		dynamicBridge = attachDynamicMonitor({
+			enabled: dynamicEnabled(env, 'sqa'),
+			session, runStore, browser, env,
 		});
 		if (record) record.bridge = { getLastFrame: () => browser?.getLastFrame(), stopFrames: () => browser?.stopFrames() };
 		fetchImpl = browser.guardedFetch(probeFetch);
@@ -302,6 +310,23 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 				}
 			} catch (error) {
 				console.warn('[sqa-engine] functional cycle failed:', error?.message);
+			}
+		}
+
+		// Dynamic DOM/SPA/animation cycle (Phase 8): opt-in only, fully
+		// passive on the start page. Fire-and-guarded — never changes this
+		// assessment's outcomes.
+		if (dynamicBridge && !stopped()) {
+			try {
+				const opened = await browser.openPage(primary);
+				try {
+					await browser.goto(opened.page, session.targetUrl, opened.log, { quietMs: 1200 }).catch(() => {});
+					await dynamicBridge.captureDynamic({ page: opened.page, url: session.targetUrl }).catch(() => {});
+				} finally {
+					await opened.page?.close().catch(() => {});
+				}
+			} catch (error) {
+				console.warn('[sqa-engine] dynamic cycle failed:', error?.message);
 			}
 		}
 		await say(`The site is up (HTTP ${state.mainResponse.status}). I read ${plural(pageDossier.length, 'key page')}: ${pageDossier.slice(0, 8).map(page => `\`${pathOf(page.url)}\``).join(', ')}.${state.loginWall ? ' The start page is a sign-in screen.' : ''}`, { id: `sqa-open-${state.startedAt}` });
@@ -433,6 +458,7 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 		if (session.pendingQuestion?.kind === 'qa_credentials') { session.pendingQuestion = undefined; try { await runStore.commit(session, 'question', { question: null }); } catch { /* best effort */ } }
 		await browse?.close?.().catch?.(() => {});
 		await functionalBridge?.dispose().catch(() => {});
+		await dynamicBridge?.dispose().catch(() => {});
 		await browser?.close().catch(() => {});
 	}
 

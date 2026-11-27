@@ -32,6 +32,7 @@ import { randomUUID } from 'node:crypto';
 import { createArtifactStore } from '../artifactStore.js';
 import { redact } from '../secrets.js';
 import { attachFunctionalMonitor, functionalEnabled } from '../functional/functionalBridge.js';
+import { attachDynamicMonitor, dynamicEnabled } from '../dynamic/dynamicBridge.js';
 import { createQaBrowser, primaryProfile, VIEWPORTS } from '../qa/browser.js';
 import { qaModelSettings } from '../qa/models.js';
 import { normalizeUrl } from '../qa/crawl.js';
@@ -230,6 +231,9 @@ export async function runFounderEngine({ session, runStore, record, signal, env 
 	// Functional interaction monitor (Phase 7): opt-in only, default OFF.
 	// Founder mode is read-only (allowWrites: false); safe interactions only.
 	let functionalBridge = null;
+	// Dynamic DOM/SPA/animation monitor (Phase 8): opt-in only, default OFF.
+	// Fully passive — no interactions at all, read-only observation.
+	let dynamicBridge = null;
 
 	try {
 		await runStore.setStatus(session, 'running', 'Reviewing the product');
@@ -243,6 +247,10 @@ export async function runFounderEngine({ session, runStore, record, signal, env 
 			session, runStore, browser, env,
 			authorization: {}, // Founder mode never authorizes form submissions.
 			options: { maxScenarios: 20 },
+		});
+		dynamicBridge = attachDynamicMonitor({
+			enabled: dynamicEnabled(env, 'founder'),
+			session, runStore, browser, env,
 		});
 		if (record) record.bridge = { getLastFrame: () => browser?.getLastFrame(), stopFrames: () => browser?.stopFrames() };
 		fetchImpl = browser.guardedFetch(probeFetch);
@@ -331,6 +339,23 @@ export async function runFounderEngine({ session, runStore, record, signal, env 
 				}
 			} catch (error) {
 				console.warn('[founder-engine] functional cycle failed:', error?.message);
+			}
+		}
+
+		// Dynamic DOM/SPA/animation cycle (Phase 8): opt-in only, fully
+		// passive on the start page. Fire-and-guarded — never changes this
+		// review's outcomes.
+		if (dynamicBridge && !stopped()) {
+			try {
+				const opened = await browser.openPage(primary);
+				try {
+					await browser.goto(opened.page, session.targetUrl, opened.log, { quietMs: 1200 }).catch(() => {});
+					await dynamicBridge.captureDynamic({ page: opened.page, url: session.targetUrl }).catch(() => {});
+				} finally {
+					await opened.page?.close().catch(() => {});
+				}
+			} catch (error) {
+				console.warn('[founder-engine] dynamic cycle failed:', error?.message);
 			}
 		}
 		await say(`The site is up. I read ${plural(pageDossier.length, 'key page')}: ${pageDossier.slice(0, 8).map(page => `\`${pathOf(page.url)}\``).join(', ')}.${state.loginWall ? ' The start page is a sign-in screen.' : ''}`, { id: `founder-open-${state.startedAt}` });
@@ -489,6 +514,7 @@ export async function runFounderEngine({ session, runStore, record, signal, env 
 		if (['qa_credentials', 'founder_brief'].includes(session.pendingQuestion?.kind)) { session.pendingQuestion = undefined; try { await runStore.commit(session, 'question', { question: null }); } catch { /* best effort */ } }
 		await browse?.close?.().catch?.(() => {});
 		await functionalBridge?.dispose().catch(() => {});
+		await dynamicBridge?.dispose().catch(() => {});
 		await browser?.close().catch(() => {});
 	}
 
