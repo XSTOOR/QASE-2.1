@@ -35,6 +35,7 @@ import { applyUsage } from '../usageCapture.js';
 import { createComplianceAgent, sqaModelSettings } from './agent.js';
 import { browsingTools, recordProductTool, selectFrameworksTool, defineRequirementsTool, recordResultTool, finishTool, renumber } from './tools.js';
 import { collectEvidence } from './evidence.js';
+import { attachFunctionalMonitor, functionalEnabled } from '../functional/functionalBridge.js';
 import { PRODUCT_CATEGORIES, EVIDENCE_KINDS, EVIDENCE_FIX, baselineFrameworks, baselineRequirements, fallbackRequirementsFor } from './catalog.js';
 import { buildSqaReport, requirementFindings } from './report.js';
 
@@ -194,14 +195,24 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 	let cookies = [];
 	const primary = primaryProfile(session);
 	const pageDossier = [];
+	// Functional interaction monitor (Phase 7): opt-in only, default OFF.
+	// SQA is read-only (allowWrites: false) — the functional cycle is bounded
+	// to safe read-only interactions; no form submissions ever.
+	let functionalBridge = null;
 
 	try {
 		await runStore.setStatus(session, 'running', 'Assessing compliance');
 		browser = await createQaBrowser({
-		session, allowWrites: false, env, runId: session.id,
-		logger: { info: (event, fields) => console.info(JSON.stringify({ event, run: session.id, ...fields })) },
-		publishFrame: frame => { try { runStore.publish?.(session, 'frame', { frame }); } catch { /* live view is best effort */ } }
-	});
+			session, allowWrites: false, env, runId: session.id,
+			logger: { info: (event, fields) => console.info(JSON.stringify({ event, run: session.id, ...fields })) },
+			publishFrame: frame => { try { runStore.publish?.(session, 'frame', { frame }); } catch { /* live view is best effort */ } }
+		});
+		functionalBridge = attachFunctionalMonitor({
+			enabled: functionalEnabled(env, 'sqa'),
+			session, runStore, browser, env,
+			authorization: {}, // SQA mode never authorizes form submissions.
+			options: { maxScenarios: 20 },
+		});
 		if (record) record.bridge = { getLastFrame: () => browser?.getLastFrame(), stopFrames: () => browser?.stopFrames() };
 		fetchImpl = browser.guardedFetch(probeFetch);
 		if (!await browser.policyAllows(session.targetUrl, true)) throw Object.assign(new Error('The target is blocked by the browser safety policy (private or reserved network address).'), { policyBlocked: true });
@@ -276,6 +287,23 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 		});
 		if (!state.mainResponse) throw Object.assign(new Error('target_unreachable'), { expected: true });
 		mainResponse ??= state.mainResponse;
+
+		// Functional interaction cycle (Phase 7): opt-in only, read-only
+		// bounded interactions on the start page. Fire-and-guarded — never
+		// changes this assessment's outcomes.
+		if (functionalBridge && !stopped()) {
+			try {
+				const opened = await browser.openPage(primary);
+				try {
+					await browser.goto(opened.page, session.targetUrl, opened.log, { quietMs: 1200 }).catch(() => {});
+					await functionalBridge.captureFunctional({ page: opened.page, url: session.targetUrl }).catch(() => {});
+				} finally {
+					await opened.page?.close().catch(() => {});
+				}
+			} catch (error) {
+				console.warn('[sqa-engine] functional cycle failed:', error?.message);
+			}
+		}
 		await say(`The site is up (HTTP ${state.mainResponse.status}). I read ${plural(pageDossier.length, 'key page')}: ${pageDossier.slice(0, 8).map(page => `\`${pathOf(page.url)}\``).join(', ')}.${state.loginWall ? ' The start page is a sign-in screen.' : ''}`, { id: `sqa-open-${state.startedAt}` });
 
 		// 2. Sign-in when there is a wall (or an account was supplied).
@@ -404,6 +432,7 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 		if (record) record.qaAnswer = undefined;
 		if (session.pendingQuestion?.kind === 'qa_credentials') { session.pendingQuestion = undefined; try { await runStore.commit(session, 'question', { question: null }); } catch { /* best effort */ } }
 		await browse?.close?.().catch?.(() => {});
+		await functionalBridge?.dispose().catch(() => {});
 		await browser?.close().catch(() => {});
 	}
 

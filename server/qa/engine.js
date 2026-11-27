@@ -51,6 +51,7 @@ import { createRouter, ESCALATION_BAND } from './router.js';
 import { evaluateCompletion } from './completionGate.js';
 import { EXECUTORS } from './executors.js';
 import { attachSnapshotMonitor } from '../dom/snapshotBridge.js';
+import { attachFunctionalMonitor } from '../functional/functionalBridge.js';
 import { dismissOverlays } from './overlays.js';
 import { discoverViews, routeTemplate } from './uiCrawl.js';
 
@@ -124,7 +125,11 @@ export function engineOptions(env = process.env) {
 		// DOM Snapshot & Change Detection Engine (Phase 4): opt-in, default OFF.
 		// When true the snapshot monitor observes the run (read-only) without
 		// altering any workflow, outcome, or finding.
-		domSnapshots: env.QASE_QA_DOM_SNAPSHOTS === 'true'
+		domSnapshots: env.QASE_QA_DOM_SNAPSHOTS === 'true',
+		// DOM Functional & Interaction Testing Engine (Phase 7): opt-in,
+		// default OFF. Same contract as domSnapshots — additive observation
+		// of the run; never alters workflows, outcomes, or findings.
+		functionalTests: env.QASE_QA_FUNCTIONAL_TESTS === 'true'
 	};
 }
 
@@ -853,6 +858,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	// observations and never change run outcomes. Null when disabled.
 	// Declared before the try so the finally teardown is safe on every path.
 	let snapshotBridge = null;
+	// Functional interaction monitor (Phase 7): opt-in only; runs a full
+	// functional cycle against the run's pages after discovery. Same
+	// fire-and-guarded contract as the snapshot monitor.
+	let functionalBridge = null;
 	try {
 		await runStore.setStatus(session, 'running', 'Testing the site');
 		browser = await createQaBrowser({
@@ -874,6 +883,11 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			enabled: options.domSnapshots === true,
 			session, runStore, browser, env,
 			policy: { captureTriggers: ['initial', 'after-navigation', 'after-action', 'checkpoint'] },
+		});
+		functionalBridge = attachFunctionalMonitor({
+			enabled: options.functionalTests === true,
+			session, runStore, browser, env,
+			options: { maxScenarios: positive(env.QASE_QA_FUNCTIONAL_MAX_SCENARIOS, 40, 300) },
 		});
 		if (!await browser.policyAllows(session.targetUrl, true)) throw Object.assign(new Error('The target is blocked by the browser safety policy (private or reserved network address). Allow it with QASE_BROWSER_ALLOWED_PRIVATE_HOSTS for an authorized internal target.'), { policyBlocked: true });
 		browser.startFrames();
@@ -1008,6 +1022,27 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			if (!model.graph.auth.detected) model.setAuth({ detected: false });
 		}
 
+		// Functional interaction cycle (Phase 7): opt-in only. Runs after
+		// discovery on the start URL (or signed-in URL). Fire-and-guarded —
+		// the report it produces is observation-only and never changes this
+		// run's outcomes or findings.
+		if (functionalBridge && !stopped()) {
+			const functionalTarget = state.signedInUrl ?? session.targetUrl;
+			let functionalPage;
+			try {
+				functionalPage = await openPage(functionalTarget, { noReauth: true });
+				await functionalBridge.captureFunctional({ page: functionalPage.page, url: functionalTarget }).catch(() => {});
+				const functionalStats = functionalBridge.stats();
+				if (functionalStats.steps > 0) {
+					await activityLog.note('Functional interaction cycle completed', `${functionalStats.steps} interaction steps executed; ${functionalStats.findings} verified-defect candidates.`, { type: 'functional', toolName: 'qa_functional' });
+				}
+			} catch (error) {
+				console.warn('[qa-engine] functional cycle failed:', error?.message);
+			} finally {
+				await functionalPage?.page?.close().catch(() => {});
+			}
+		}
+
 		// Stage D. Plan from observation: graph × capability registry, plus reasoner journeys.
 		await stage('plan', async () => {
 			if (plan.scenarios.length) return `${plan.scenarios.length} scenarios (resumed plan)`;
@@ -1072,6 +1107,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			try { await runStore.commit(session, 'question', { question: null }); } catch { /* best effort */ }
 		}
 		await snapshotBridge?.dispose().catch(() => {});
+		await functionalBridge?.dispose().catch(() => {});
 		await browser?.close().catch(() => {});
 	}
 

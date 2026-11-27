@@ -36,8 +36,13 @@ test('test attributes then aria-label then name are the stable strategies', () =
 
 test('short text works for links/buttons; quotes and long text do not', () => {
 	const text = buildCssSelector(record({ tagName: 'a', attributes: { href: '#x' }, text: 'Docs' }), ctx);
-	assert.equal(text.strategy, 'text');
-	assert.equal(text.selector, 'a:has-text("Docs")');
+	// CSS has no text-matching selector that querySelectorAll can parse; text
+	// candidates use a positional CSS path (queryable) and XPath carries the
+	// text match. Playwright's :has-text is actor-only, never stored.
+	assert.equal(text.strategy, 'path');
+	assert.equal(text.textMatch, 'Docs');
+	assert.ok(!text.selector.includes(':has-text'), 'stored CSS stays document-queryable');
+	assert.equal(buildXPath(record({ tagName: 'a', text: 'Docs' }), ctx).selector, '//a[normalize-space(text())="Docs"]');
 	assert.equal(buildCssSelector(record({ text: 'x'.repeat(60) }), ctx).strategy, 'path');
 	assert.equal(buildCssSelector(record({ tagName: 'button', text: `we"ird` }), ctx).strategy, 'path');
 });
