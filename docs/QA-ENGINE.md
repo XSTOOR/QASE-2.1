@@ -343,7 +343,9 @@ readable; continuing one starts the engine.
 | `QASE_REASONER_MODEL`, `QASE_REASONER_BASE_URL`, `QASE_REASONER_VISION` | Opus / Drytis gateway / true | Reasoner endpoint |
 | `QASE_QA_MAX_ARTIFACTS` | 120 | Screenshots saved per run |
 | `QASE_QA_JOURNEYS` | 3 | User journeys the reasoner may plan |
-| `QASE_QA_MAX_SCENARIOS` | 80 | Upper bound on planned scenarios (all revisions) |
+| `QASE_QA_MAX_SCENARIOS` | 200 (80 with `QASE_QA_ORDER=unit`) | Upper bound on planned scenarios (all revisions) |
+| `QASE_QA_ORDER` | `page` | `page`: a quick links-only map, then each page is tested completely (audit, its own menus/tabs/panels, a journey on it, forms, menus, search, viewports, keyboard, idle DOM) most important first, before the next; new pages join the queue; site-wide checks and cross-page journeys run once at the end. `unit`: the previous order (full map with UI walk, then each kind of check across all pages) |
+| `QASE_QA_PAGE_SHARE` | 0.7 | Share of the execute time spent page by page (0.3–0.9); the rest is kept for site-wide checks and cross-page journeys |
 | `QASE_QA_MAX_REAUTH` | 3 | Re-authentications after session expiry per run |
 
 ## Testing it

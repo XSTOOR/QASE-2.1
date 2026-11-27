@@ -211,7 +211,8 @@ test('a single-page app that keeps its session in sessionStorage is signed into 
 	} finally { await lab.close(); }
 });
 
-test('a button-navigated app behind a welcome tour is walked screen by screen, tabs and dialogs included', { timeout: 300_000 }, async () => {
+// Page by page, every screen found by clicking also gets its own complete test, so the run is longer.
+test('a button-navigated app behind a welcome tour is walked screen by screen, tabs and dialogs included', { timeout: 540_000 }, async () => {
 	const lab = await startQaLab();
 	try {
 		const { session, runStore, artifactStore } = harness(`${lab.url}workspace/rail/`);
@@ -299,10 +300,11 @@ test('vision self-check: a model that cannot read images gets no screenshots, an
 
 test('generalization: different apps get different plans, and nothing unobserved is planned', { timeout: 300_000 }, async () => {
 	const lab = await startQaLab();
-	const planFor = async path => {
+	// Stops once the plan exists, or (page-by-page) once a predicate on the running plan holds.
+	const planFor = async (path, until = hybrid => hybrid?.phases?.plan?.status === 'done') => {
 		const { session, runStore, artifactStore } = harness(`${lab.url}${path}`);
 		const controller = new AbortController();
-		const timer = setInterval(() => { if (session.hybrid?.phases?.plan?.status === 'done') controller.abort(); }, 100);
+		const timer = setInterval(() => { if (until(session.hybrid)) controller.abort(); }, 100);
 		await runQaEngine({ session, runStore, record: {}, signal: controller.signal, env: { ...ENV, QASE_QA_MAX_MINUTES: '4', QASE_QA_MAX_PAGES: '6' }, settings: qaModelSettings({}, {}), artifactStore });
 		clearInterval(timer);
 		const units = new Set(session.hybrid.plan.scenarios.map(item => item.unit));
@@ -312,7 +314,9 @@ test('generalization: different apps get different plans, and nothing unobserved
 	try {
 		const statics = await planFor('workspace/static');
 		const shop = await planFor('workspace/shop');
-		const rail = await planFor('workspace/rail/');
+		// Page by page, the rail's link-less screens are found by walking the first page's UI,
+		// then queued for their own complete test.
+		const rail = await planFor('workspace/rail/', hybrid => (hybrid?.plan?.scenarios ?? []).some(item => item.unit === 'ui_map' && !['pending', 'running'].includes(item.state)) && (hybrid?.plan?.scenarios ?? []).some(item => item.phase === 'page' && item.page?.includes('/workspace/rail/projects')));
 		// Negative control: a static page has no search, forms, media, sign-in or roles, so none are planned.
 		for (const unit of ['search', 'forms', 'media', 'authz', 'roles', 'websocket', 'pwa', 'explore']) assert.ok(!statics.units.has(unit), `static page: no ${unit} scenario`);
 		for (const id of ['search', 'form_validation', 'media_captions', 'payments', 'login']) assert.equal(statics.matrix[id], 'not_applicable', `static page: ${id} not applicable`);
@@ -322,6 +326,7 @@ test('generalization: different apps get different plans, and nothing unobserved
 		assert.ok(Object.keys(shop.graph.pages).some(url => url.endsWith('/workspace/shop/checkout')));
 		// The rail app is mapped by clicking; its plan targets the screens found that way.
 		assert.ok(rail.graph.views.length >= 3 && rail.scenarios.some(item => item.targets.some(url => url.includes('/workspace/rail/projects'))));
+		assert.ok(rail.scenarios.some(item => item.unit === 'page_audit' && item.page?.includes('/workspace/rail/projects')), 'the screen found by clicking gets its own page test');
 		// Materially different plans.
 		const signature = plan => [...plan.units].sort().join(',');
 		assert.notEqual(signature(statics), signature(shop));

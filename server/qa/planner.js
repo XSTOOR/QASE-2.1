@@ -16,7 +16,7 @@ const MULTI_PAGE = new Set(['dom_idle', 'viewports', 'keyboard', 'history', 'per
 export const TERMINAL = new Set(SCENARIO_STATES.filter(state => !['pending', 'running'].includes(state)));
 
 const UNIT_TITLES = {
-	page_audit: 'Page audit', dom_idle: 'DOM stability and idle animations',
+	page_audit: 'Page audit', ui_map: 'Map its menus, tabs and panels', dom_idle: 'DOM stability and idle animations',
 	viewports: 'Responsive layout on other viewports', interactions: 'Menus, toggles, dialogs and their animations', hover: 'Hover submenus',
 	reduced_motion: 'Reduced-motion preference', forms: 'Form validation (never submitted)', security_origin: 'Headers, cookies, CORS and exposed files',
 	injection: 'XSS and SQL-error probes', redirects: 'Open-redirect probes', links: 'Link check', explore: 'User journey', visual: 'AI visual review',
@@ -51,6 +51,57 @@ const capabilitiesFor = unit => CAPABILITIES.filter(item => item.units.includes(
 const pathOf = url => { try { const parsed = new URL(url); return `${parsed.pathname}${parsed.search}` || '/'; } catch { return url; } };
 
 /** What scenarios the graph calls for right now. Deterministic for a given graph. */
+/**
+ * Page-by-page plan (QASE_QA_ORDER=page, the default): every page is tested
+ * completely before the next, most important first: audit, map its own menus,
+ * tabs and panels, a journey focused on it, then the checks that apply to it
+ * (forms, menus, search, media; viewports, keyboard, idle DOM, hover and dark
+ * mode on the key pages). Checks about the whole site (headers, links,
+ * injection, performance, SEO, storage, offline…) run once at the end, then
+ * cross-page journeys and the visual review.
+ */
+const PAGE_ORDER = { page_audit: 0, ui_map: 1, explore: 2, forms: 3, interactions: 4, search: 5, media: 6, websocket: 7, viewports: 8, keyboard: 9, dom_idle: 10, hover: 11, reduced_motion: 12, dark_mode: 13 };
+
+export function scenariosByPage({ graph: model, start, signedInUrl, signedIn, options }) {
+	const graph = model.graph;
+	const ranked = model.ranked(start, signedInUrl).filter(url => !graph.pages[url]?.login && (graph.pages[url]?.status ?? 200) < 400);
+	// Pages already in the plan keep their place (and their checks); new ones queue behind them by importance.
+	const planned = (options.plannedPages ?? []).filter(url => graph.pages[url]);
+	const pages = [...planned, ...ranked.filter(url => !planned.includes(url))].slice(0, Math.max(options.maxPages, planned.length));
+	const key = new Set(pages.slice(0, options.secondaryPages));
+	const site = scenariosFromGraph({ graph: model, start, signedInUrl, signedIn, options })
+		.filter(item => !['page_audit', 'interactions', 'forms', 'search', 'media', 'websocket', 'viewports', 'keyboard', 'dom_idle', 'hover', 'reduced_motion', 'dark_mode', 'visual'].includes(item.unit))
+		.map(item => ({ ...item, phase: 'site' }));
+	const out = [];
+	pages.forEach((url, rank) => {
+		const page = graph.pages[url] ?? {};
+		const features = page.features ?? {};
+		const path = pathOf(url);
+		const add = (unit, extra = {}) => out.push({
+			id: `${unit}:${path}`, unit, title: `${UNIT_TITLES[unit] ?? unit} — ${path}`, targets: [url], capabilities: capabilitiesFor(unit),
+			priority: PRIORITY[unit] ?? 5, sideEffects: false, ...describe(unit, [url]), phase: 'page', page: url, pageRank: rank, order: PAGE_ORDER[unit] ?? 20, ...extra
+		});
+		add('page_audit');
+		add('ui_map');
+		// A journey needs a model to drive it and something on the page to use.
+		const interactive = ['forms', 'menus', 'search', 'filter', 'sort', 'pagination', 'tabs', 'dialogs', 'accordion', 'carousel', 'upload', 'table', 'draggable', 'dates', 'checkout'].some(name => (features[name] ?? 0) > 0);
+		if (options.journeysAvailable !== false && interactive) add('explore', { id: `explore:page:${path}`, title: `Journey — everything on ${path}`, goal: `Test everything on ${path}${page.heading ? ` ("${String(page.heading).slice(0, 60)}")` : ''} like a real user`, start: url, pageJourney: true });
+		if ((features.forms ?? 0) > 0) add('forms');
+		if ((features.menus ?? 0) > 0 || rank === 0) add('interactions');
+		if ((features.search ?? 0) > 0 || (features.pagination ?? 0) > 0 || (features.sort ?? 0) > 0) add('search');
+		if ((features.media ?? 0) > 0) add('media');
+		if ((features.websocket ?? 0) > 0) add('websocket');
+		if (key.has(url)) {
+			add('viewports');
+			if (rank < 3) add('keyboard');
+			if (rank < 3) add('dom_idle');
+			if (rank === 0) { add('hover'); add('reduced_motion'); }
+			if (rank < 2) add('dark_mode');
+		}
+	});
+	return [...out, ...site, ...scenariosFromGraph({ graph: model, start, signedInUrl, signedIn, options }).filter(item => item.unit === 'visual').map(item => ({ ...item, phase: 'site' }))];
+}
+
 export function scenariosFromGraph({ graph: model, start, signedInUrl, signedIn, options }) {
 	const graph = model.graph;
 	const ranked = model.ranked(start, signedInUrl);
@@ -149,7 +200,8 @@ export function revisePlan(plan, derived, { trigger, journeys = [] } = {}) {
 		// The same unit on the same site-level scope is already planned: do not duplicate.
 		if (!scenario.targets.length && same.some(item => !item.targets.length)) continue;
 		// Multi-page units are extended with the pages they have not covered yet, never repeated.
-		if (MULTI_PAGE.has(scenario.unit) && same.length) {
+		// (Page-by-page scenarios already have one page each.)
+		if (MULTI_PAGE.has(scenario.unit) && same.length && !scenario.page) {
 			const covered = new Set(same.flatMap(item => item.targets));
 			const fresh = scenario.targets.filter(url => !covered.has(url));
 			if (!fresh.length) continue;
@@ -163,7 +215,7 @@ export function revisePlan(plan, derived, { trigger, journeys = [] } = {}) {
 	for (const journey of journeys) {
 		const id = `explore:${journey.goal.slice(0, 60)}`;
 		if (known.has(id) || plan.scenarios.some(item => item.id === id)) continue;
-		plan.scenarios.push({ id, unit: 'explore', title: `Journey — ${journey.goal}`, goal: journey.goal, feature: journey.why ?? journey.goal, objective: journey.goal, expected: ['Each step of the journey behaves as a user would expect'], evidenceRequired: ['step trail with what each action changed', 'screenshots of new screens'], completion: 'The model reached the goal, or its step/time budget ended (recorded)', start: journey.start, why: journey.why, targets: [], capabilities: capabilitiesFor('explore'), priority: journey.priority ?? 2, sideEffects: false, state: 'pending', origin: journey.origin ?? 'reasoner', revision });
+		plan.scenarios.push({ ...(journey.phase ? { phase: journey.phase } : {}), id, unit: 'explore', title: `Journey — ${journey.goal}`, goal: journey.goal, feature: journey.why ?? journey.goal, objective: journey.goal, expected: ['Each step of the journey behaves as a user would expect'], evidenceRequired: ['step trail with what each action changed', 'screenshots of new screens'], completion: 'The model reached the goal, or its step/time budget ended (recorded)', start: journey.start, why: journey.why, targets: [], capabilities: capabilitiesFor('explore'), priority: journey.priority ?? 2, sideEffects: false, state: 'pending', origin: journey.origin ?? 'reasoner', revision });
 		added.push(id);
 	}
 	if (!added.length) return undefined;
@@ -173,10 +225,20 @@ export function revisePlan(plan, derived, { trigger, journeys = [] } = {}) {
 	return entry;
 }
 
-/** Next scenario to run: highest priority, then plan order. Visual review always runs last. */
+/**
+ * Next scenario to run. Page-by-page plans finish the current page first, then
+ * take the most important page not yet tested; site-wide checks follow, and the
+ * visual review is always last. Other plans: highest priority, then plan order.
+ */
 export function nextScenario(plan) {
 	const pending = plan.scenarios.filter(item => item.state === 'pending');
 	if (!pending.length) return undefined;
+	const pagePending = pending.filter(item => item.phase === 'page');
+	if (pagePending.length) {
+		const current = pagePending.filter(item => item.page === plan.currentPage);
+		const group = current.length ? current : pagePending.filter(item => item.pageRank === Math.min(...pagePending.map(other => other.pageRank)));
+		return group.reduce((best, item) => (item.order < best.order ? item : best), group[0]);
+	}
 	const nonVisual = pending.filter(item => item.unit !== 'visual');
 	const pool = nonVisual.length ? nonVisual : pending;
 	return pool.reduce((best, item) => (item.priority < best.priority ? item : best), pool[0]);

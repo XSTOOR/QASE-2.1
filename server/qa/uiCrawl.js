@@ -145,14 +145,18 @@ export function toggled(before, after) {
  * open(url) → { page, log } handles sign-in and pop-ups; prepare(page) clears
  * pop-ups; onView(view) receives { kind, url, from, label, heading, appeared }.
  */
-export async function discoverViews({ browser, open, prepare = async () => [], starts, inScope, deadline, maxScreens = 12, maxControls = 24, maxSubControls = 8, knownTemplates = new Set(), knownPopupTexts = [], onView = () => {}, progress = () => {}, stats = {} }) {
+export async function discoverViews({ browser, open, prepare = async () => [], starts, inScope, deadline, maxScreens = 12, maxControls = 24, maxSubControls = 8, knownTemplates = new Set(), knownPopupTexts = [], onView = () => {}, progress = () => {}, stats = {}, memory } = {}) {
 	const queue = starts.map(url => ({ url, depth: 0 }));
 	const templates = new Set(knownTemplates);
 	for (const item of starts) templates.add(routeTemplate(item));
 	const visitedBases = new Set();
 	const recorded = new Set(); // template|label: one view per control per screen
 	// The same control opening the same content (e.g. a sidebar present on every screen) is one feature.
-	const seenContent = new Set();
+	// memory (optional) carries what earlier walks saw, so a page-by-page run does not
+	// re-click the shared sidebar/header on every page or re-report the same panel.
+	const seenContent = memory ? (memory.seenContent ??= new Set()) : new Set();
+	const sharedChrome = memory ? (memory.chrome ??= new Set()) : new Set();
+	const CHROME_REGIONS = new Set(['rail', 'nav', 'top']);
 	const subLabels = new Set(); // controls already explored inside a panel
 	const novel = (label, items) => { const key = `${label}|${items.slice(0, 5).join('|')}`; if (seenContent.has(key)) return false; seenContent.add(key); return true; };
 	const views = [];
@@ -192,6 +196,7 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 			for (let round = 0; round < maxControls && Date.now() < deadline; round++) {
 				let controls = await page.evaluate(tagNavControls, maxControls).catch(() => []);
 				if (!round) for (const item of controls) initial.add(`${item.label}|${item.region}`);
+				if (sharedChrome.size) for (const item of controls) if (sharedChrome.has(`${item.label}|${item.region}`)) done.add(`${item.label}|${item.region}`);
 				let control = controls.find(item => !done.has(`${item.label}|${item.region}`) && !subLabels.has(item.label) && !DESTRUCTIVE.test(item.label));
 				// Controls from the original screen were hidden by an earlier click (e.g. another tab is
 				// selected): restore the screen once, then continue with what is left.
@@ -205,6 +210,7 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 				}
 				if (!control) break;
 				done.add(`${control.label}|${control.region}`);
+				if (memory && CHROME_REGIONS.has(control.region)) sharedChrome.add(`${control.label}|${control.region}`);
 				await progress(`Exploring "${control.label}" on ${new URL(baseUrl).pathname}`);
 				const before = await page.evaluate(screenSignature).catch(() => undefined);
 				const target = page.locator(`[data-qase-nav="${control.index}"]`).first();
