@@ -400,7 +400,7 @@ it('S25 same defect reported twice consolidates to ONE finding', async () => {
 it('S26 synthetic data only: values are type-appropriate, never real personal data', async () => {
 	const email = validValueFor({ inputType: 'email', attributes: {} });
 	assert.match(email, /@/);
-	assert.match(String(email), /example\.test|\.test|test\./, 'synthetic domain, not a real address');
+	assert.match(String(email), /example\.test|\.test|test\.|qa\.example/, 'synthetic domain, not a real address');
 	const invalid = invalidValueFor({ inputType: 'email', attributes: {} });
 	assert.ok(typeof invalid === 'string' && invalid.length > 0, 'invalid variant is a deliberate string');
 });

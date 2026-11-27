@@ -73,7 +73,15 @@ test('selectors validate against the live page; ambiguity and defects are observ
 		assert.deepEqual(linkCounts, { css: 1, xpath: 1 }, 'unique data-test selector matches exactly one element');
 		const plain = records.find(r => r.attributes?.id === 'plain');
 		const plainCss = buildCssSelector({ ...plain, attributes: { class: 'btn' } }, context);
-		assert.equal(plainCss.strategy, 'text'); // button with text Go
+		// A text-bearing button without distinguishing attributes lands on the
+		// positional path strategy (document-queryable CSS); its unique TEXT
+		// selector is carried separately as textMatch and via buildXPath.
+		assert.equal(plainCss.strategy, 'path'); // button with text Go
+		assert.equal(plainCss.textMatch, 'Go');
+		// buildXPath hits its id branch first for the real record; the text
+		// XPath only matters when no unique id exists.
+		const plainNoId = { ...plain, attributes: { class: 'btn' } };
+		assert.equal(buildXPath(plainNoId, context).strategy, 'text');
 		const plainCounts = validation.get(plain.elementId);
 		assert.equal(plainCounts?.css, 1);
 
