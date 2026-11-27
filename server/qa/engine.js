@@ -50,6 +50,7 @@ import { capabilityCoverage, summarizeCoverage, CAPABILITY_COUNT } from './capab
 import { createRouter, ESCALATION_BAND } from './router.js';
 import { evaluateCompletion } from './completionGate.js';
 import { EXECUTORS } from './executors.js';
+import { attachSnapshotMonitor } from '../dom/snapshotBridge.js';
 import { dismissOverlays } from './overlays.js';
 import { discoverViews, routeTemplate } from './uiCrawl.js';
 
@@ -119,7 +120,11 @@ export function engineOptions(env = process.env) {
 		maxReauth: positive(env.QASE_QA_MAX_REAUTH, 3, 10),
 		// How long the agent waits for the owner to answer the sign-in question.
 		credentialWaitMs: positive(env.QASE_QA_CREDENTIAL_WAIT_MINUTES, 10, 120) * 60_000,
-		askForCredentials: env.QASE_QA_ASK_CREDENTIALS !== 'false'
+		askForCredentials: env.QASE_QA_ASK_CREDENTIALS !== 'false',
+		// DOM Snapshot & Change Detection Engine (Phase 4): opt-in, default OFF.
+		// When true the snapshot monitor observes the run (read-only) without
+		// altering any workflow, outcome, or finding.
+		domSnapshots: env.QASE_QA_DOM_SNAPSHOTS === 'true'
 	};
 }
 
@@ -424,6 +429,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				state.overlaysDismissed.push(item);
 				void say(`A pop-up was covering the app (${item}); I closed it so testing can continue.`, { id: `qa-overlay-${state.overlaysDismissed.length}-${state.startedAt}` });
 			}
+		}
+		// DOM snapshot navigation checkpoint (Phase 4, read-only observation).
+		if (snapshotBridge && url && url !== 'about:blank' && !page.isClosed()) {
+			await snapshotBridge.captureAfterNavigation({ page, url }).catch(() => {});
 		}
 		return { page, log };
 	}
@@ -755,6 +764,8 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				onStep: step => {
 					state.coverage.exploration = (state.coverage.exploration ?? 0) + 1;
 					void progress(`AI tester: ${step.name}${step.args?.url ? ` ${pathOf(step.args.url)}` : ''} on ${pathOf(step.url)}`);
+					// DOM snapshot after-action checkpoint (Phase 4, read-only; never blocks or fails the step).
+					if (snapshotBridge) void snapshotBridge.captureAfterStep(step).catch(() => {});
 					const [action, outcome] = String(step.line ?? step.name).replace(/^\d+\.\s*/, '').split(' → ');
 					// The step shows what it pressed, what it expected, what happened, and its reasoning.
 					const detail = [(outcome ?? '').replace(/ @ .*$/, ''), step.thought ? `Reasoning: ${step.thought}` : ''].filter(Boolean).join('\n');
@@ -838,6 +849,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		}
 	}
 
+	// DOM snapshot monitor (Phase 4): opt-in only; captures are read-only
+	// observations and never change run outcomes. Null when disabled.
+	// Declared before the try so the finally teardown is safe on every path.
+	let snapshotBridge = null;
 	try {
 		await runStore.setStatus(session, 'running', 'Testing the site');
 		browser = await createQaBrowser({
@@ -851,6 +866,11 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		});
 		if (record) record.bridge = { getLastFrame: () => browser?.getLastFrame(), stopFrames: () => browser?.stopFrames() };
 		fetchImpl = browser.guardedFetch(fetchImpl);
+		snapshotBridge = attachSnapshotMonitor({
+			enabled: options.domSnapshots === true,
+			session, runStore, browser, env,
+			policy: { captureTriggers: ['initial', 'after-navigation', 'after-action', 'checkpoint'] },
+		});
 		if (!await browser.policyAllows(session.targetUrl, true)) throw Object.assign(new Error('The target is blocked by the browser safety policy (private or reserved network address). Allow it with QASE_BROWSER_ALLOWED_PRIVATE_HOSTS for an authorized internal target.'), { policyBlocked: true });
 		browser.startFrames();
 		session.runtimeFacts = { ...(session.runtimeFacts ?? {}), ...await browser.observeRuntime(primary) };
@@ -887,8 +907,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			let lastError;
 			while (attempt++ < 3 && !stopped()) {
 				try {
-					const { page, log } = await openPage(session.targetUrl, { noReauth: true });
-					mainResponse = log.mainResponse;
+				const { page, log } = await openPage(session.targetUrl, { noReauth: true });
+				// DOM snapshot baseline (Phase 4): captured once at run start, read-only.
+				if (snapshotBridge) await snapshotBridge.captureInitial({ page }).catch(() => {});
+				mainResponse = log.mainResponse;
 					cookies = await page.context().cookies();
 					const finalUrl = normalizeUrl(page.url(), session.targetUrl) ?? session.targetUrl;
 					const features = await observeFeatures(page);
@@ -1045,6 +1067,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			session.pendingQuestion = undefined;
 			try { await runStore.commit(session, 'question', { question: null }); } catch { /* best effort */ }
 		}
+		await snapshotBridge?.dispose().catch(() => {});
 		await browser?.close().catch(() => {});
 	}
 

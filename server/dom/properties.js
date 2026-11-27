@@ -18,10 +18,11 @@ export const REDACTED = '••••••••';
  * Redacts attribute maps: credential-shaped names lose their value, key
  * names survive. Pure, server-side — applied before storage.
  */
-export function redactAttributes(attributes = {}) {
+export function redactAttributes(attributes = {}, { inputType = '' } = {}) {
 	const output = {};
 	for (const [name, value] of Object.entries(attributes || {})) {
 		if (isSensitiveAttributeName(name)) output[name] = REDACTED;
+		else if (String(name).toLowerCase() === 'value' && valueMustBeRedacted({ inputType })) output[name] = REDACTED;
 		else output[name] = value;
 	}
 	return output;
