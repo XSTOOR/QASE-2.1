@@ -364,6 +364,36 @@ export function pageAudit(options = {}) {
 	if (duplicateIds.length) add({ kind: 'duplicate_ids', severity: 'low', confidence: 0.9, title: `${duplicateIds.length} duplicate element id${duplicateIds.length === 1 ? '' : 's'}`,
 		actual: `Repeated ids: ${duplicateIds.slice(0, 8).join(', ')}. Labels, aria references and scripts may target the wrong element.`, expected: 'Element ids are unique.', selector: `#${CSS.escape(duplicateIds[0])}`, key: 'duplicate_ids' });
 
+	// ---------- Phase 11 E (#21824): unexplained disabled control ----------
+	// A primary control that is disabled while nothing ASSOCIATED with it
+	// (same form/fieldset, or aria-describedby) explains what would enable it.
+	// Explanations must be associated: random prose elsewhere on the page does
+	// not help the user at the point of the disabled control.
+	const HINT_LIKE = '[role=alert],[aria-live],.error,.hint,.help,.message,small,[class*=error],[class*=hint],[class*=help],[class*=message],[class*=disabled]';
+	const EXPLAINS_DISABLED = /disabled|error|invalid|required|hint|help|incomplete|unavailable|locked|missing|wrong|fill|complete/i;
+	const unexplainedDisabled = [];
+	for (const element of document.querySelectorAll('button, input[type=submit], [role=button], [aria-disabled=true]')) {
+		if (unexplainedDisabled.length >= 6) break;
+		const disabled = element.disabled === true || element.getAttribute('aria-disabled') === 'true';
+		if (!disabled || !visible(element) || element.closest('[data-qase-ignore]')) continue;
+		const describedBy = element.getAttribute('aria-describedby');
+		if (describedBy && describedBy.split(/\s+/).some(id => document.getElementById(id)?.textContent?.trim())) continue;
+		if ((element.getAttribute('title') || '').trim()) continue;
+		const scope = element.closest('form, fieldset');
+		let explained = false;
+		if (scope) for (const hint of scope.querySelectorAll(HINT_LIKE)) {
+			if (hint === element || hint.contains(element)) continue;
+			const text = (hint.innerText || '').trim();
+			if (text && EXPLAINS_DISABLED.test(text)) { explained = true; break; }
+		}
+		if (!explained) unexplainedDisabled.push(element);
+	}
+	if (unexplainedDisabled.length) add({ kind: 'unexplained_disabled', severity: 'medium', confidence: 0.75,
+		title: `${unexplainedDisabled.length} primary control${unexplainedDisabled.length === 1 ? ' is' : 's are'} disabled with no explanation`,
+		actual: `Disabled with nothing associated telling the user what would enable them: ${unexplainedDisabled.slice(0, 4).map(element => `${cssPath(element)} "${label(element).slice(0, 30)}"`).join('; ')}.`,
+		expected: 'A disabled primary control explains what the user must do (error message, aria-describedby, or hint text in its form).', selector: cssPath(unexplainedDisabled[0]),
+		examples: unexplainedDisabled.map(cssPath), key: 'unexplained_disabled' });
+
 	// ---------- DOM structure ----------
 	// What the browser built from the markup: invalid nesting, references that
 	// point nowhere, focusable content hidden from assistive technology, roles

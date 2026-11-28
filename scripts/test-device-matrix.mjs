@@ -142,7 +142,12 @@ for (const combo of combos) {
 		if (!identity.ok) fail(combo, 'browser', identity.note);
 		if (facts.viewport?.width !== emulation.viewport.width) fail(combo, 'browser', `viewport width ${facts.viewport?.width}, expected ${emulation.viewport.width}`);
 		if (Math.abs((facts.devicePixelRatio ?? 0) - (emulation.deviceScaleFactor ?? 1)) > 0.01) fail(combo, 'browser', `pixel ratio ${facts.devicePixelRatio}, expected ${emulation.deviceScaleFactor ?? 1}`);
-		if (Boolean(emulation.hasTouch) !== (facts.maxTouchPoints > 0)) fail(combo, 'browser', `touch points ${facts.maxTouchPoints}, touch expected ${Boolean(emulation.hasTouch)}`);
+		// Touch: navigator.maxTouchPoints is 0 under Playwright emulation on WebKit
+		// and Firefox whatever hasTouch says, so the engine-honest cross-engine
+		// signals are the pointer media features (verified 2026-11-27).
+		const touchOn = facts.coarsePointer === true && facts.anyPointerCoarse === true
+			|| (facts.launchedEngineId === 'chromium' && facts.maxTouchPoints > 0);
+		if (Boolean(emulation.hasTouch) !== touchOn) fail(combo, 'browser', `touch signals ${JSON.stringify({ mtp: facts.maxTouchPoints, coarse: facts.coarsePointer, any: facts.anyPointerCoarse })}, touch expected ${Boolean(emulation.hasTouch)}`);
 
 		const { page, log } = await browser.openPage(profile);
 		await browser.goto(page, target, log, { quietMs: 200 });

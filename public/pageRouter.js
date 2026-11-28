@@ -7,6 +7,7 @@ export function routeHash(route = DEFAULT_PAGE_ROUTE) {
 	if (route?.name === 'new-run') return '#/runs/new';
 	if (route?.name === 'account') return '#/account';
 	if (route?.name === 'bugs') return '#/bugs';
+	if (route?.name === 'review-queue') return '#/review-queue';
 	if (route?.name === 'matrix-run' && MATRIX_ID_PATTERN.test(route.runId ?? '')) return `#/matrix-runs/${route.runId}`;
 	if (route?.name === 'run' && RUN_ID_PATTERN.test(route.runId ?? '')) return `#/runs/${route.runId.toLowerCase()}`;
 	if (route?.name === 'results' && RUN_ID_PATTERN.test(route.runId ?? '')) return `#/runs/${route.runId.toLowerCase()}/results`;
@@ -21,6 +22,7 @@ export function parsePageRoute(hash = '') {
 	if (/^#\/runs\/new\/?$/i.test(normalized)) return { name: 'new-run', canonical: '#/runs/new', valid: true };
 	if (/^#\/account\/?$/i.test(normalized)) return { name: 'account', canonical: '#/account', valid: true };
 	if (/^#\/bugs\/?$/i.test(normalized)) return { name: 'bugs', canonical: '#/bugs', valid: true };
+	if (/^#\/review-queue\/?$/i.test(normalized)) return { name: 'review-queue', canonical: '#/review-queue', valid: true };
 	const matrixMatch = normalized.match(/^#\/matrix-runs\/([^/]+)\/?$/i);
 	if (matrixMatch && MATRIX_ID_PATTERN.test(matrixMatch[1])) {
 		return { name: 'matrix-run', runId: matrixMatch[1], canonical: `#/matrix-runs/${matrixMatch[1]}`, valid: true };

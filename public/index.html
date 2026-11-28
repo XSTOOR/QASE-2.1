@@ -21,10 +21,11 @@
 <link rel="stylesheet" href="auth.css?v=20261109-1">
 <link rel="stylesheet" href="runStartup.css?v=20261016-1">
 <link rel="stylesheet" href="reportReadability.css?v=20261109-1">
-<link rel="stylesheet" href="qaEvidence.css?v=20261124-1">
-<link rel="stylesheet" href="qaConversation.css?v=20261124-1">
-<link rel="stylesheet" href="sqaCompliance.css?v=20261124-1">
-<link rel="stylesheet" href="fieldManual.css?v=20261124-1">
+<link rel="stylesheet" href="qaEvidence.css?v=20261127-1">
+<link rel="stylesheet" href="qaConversation.css?v=20261127-1">
+<link rel="stylesheet" href="sqaCompliance.css?v=20261127-1">
+<link rel="stylesheet" href="fieldManual.css?v=20261127-1">
+<link rel="stylesheet" href="findingReviewView.css?v=20261127-1">
 <link rel="icon" type="image/svg+xml" href="qase-mark.svg">
 </head>
 <body class="cli-theme studio-workspace" data-has-run="false">
@@ -253,6 +254,9 @@
       </button>
       <button class="sidebar-foot-btn" id="sidebar-open-bugs" type="button" title="Bugs">
         <span class="sidebar-control-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 8a4 4 0 0 1 8 0v1H8z"/><rect x="7" y="9" width="10" height="11" rx="5"/><path d="M12 13v7M3 13h4M17 13h4M4 7l3 2M20 7l-3 2M4 20l3-2M20 20l-3-2"/></svg></span><span class="sidebar-control-label">Bugs</span><span class="sidebar-foot-count" id="sidebar-bugs-count"></span>
+      </button>
+      <button class="sidebar-foot-btn" id="sidebar-open-review-queue" type="button" title="Finding review queue">
+        <span class="sidebar-control-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></span><span class="sidebar-control-label">Review</span><span class="sidebar-foot-count" id="review-queue-nav-count" hidden></span>
       </button>
       <button class="sidebar-foot-btn" id="sidebar-open-settings" type="button" title="Settings">
         <span class="sidebar-control-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg></span><span class="sidebar-control-label">Settings</span>
@@ -660,6 +664,78 @@
     <small>New findings appear here as the QA agent files them</small>
   </div>
 </section>
+
+<!-- ── Finding review queue (Phase 11 D) ────────────────────────── -->
+<section class="review-queue-view" id="review-queue-view" hidden aria-labelledby="review-queue-title">
+  <header class="bugs-head">
+    <p class="eyebrow">[ phase 11 · review ]</p>
+    <h2 id="review-queue-title">Finding review queue</h2>
+    <p class="subtle" id="review-queue-subtitle">Verified observations awaiting human review before they become bugs.</p>
+    <div class="head-actions">
+      <button class="btn btn-ghost" id="review-queue-refresh" type="button">Refresh</button>
+      <button class="btn" id="review-queue-close" type="button">Back to runs</button>
+    </div>
+  </header>
+  <div class="review-queue-toolbar" role="search">
+    <div class="bugs-filter-group" id="review-queue-category-filter" aria-label="Filter by category"></div>
+    <div class="bugs-filter-group" id="review-queue-severity-filter" aria-label="Filter by severity"></div>
+    <div class="bugs-filter-group" id="review-queue-confidence-filter" aria-label="Filter by confidence class"></div>
+    <div class="bugs-filter-group" id="review-queue-run-filter" aria-label="Filter by run"></div>
+  </div>
+  <p class="review-queue-count" id="review-queue-count" role="status" aria-live="polite">Loading…</p>
+  <div class="review-queue-list" id="review-queue-list"></div>
+  <div class="bugs-empty" id="review-queue-empty" hidden>
+    <span class="bugs-empty-glyph" aria-hidden="true">✓</span>
+    <span>Nothing pending review</span>
+    <small>Findings classified as potential defects land here for a human decision</small>
+  </div>
+</section>
+
+<!-- Finding detail dialog (Phase 11 D) -->
+<dialog class="modal review-detail-modal" id="review-detail-dialog" aria-labelledby="review-detail-dialog-title">
+  <div class="modal-inner">
+    <header class="modal-head">
+      <h2 id="review-detail-dialog-title">Finding detail</h2>
+    </header>
+    <div class="modal-body review-detail-body" id="review-detail-body"></div>
+    <footer class="modal-foot" id="review-detail-actions"></footer>
+  </div>
+</dialog>
+
+<!-- Confirm-as-bug dialog (Phase 11 D) -->
+<dialog class="modal" id="review-confirm-dialog" aria-labelledby="review-confirm-title">
+  <form class="modal-inner" method="dialog" id="review-confirm-form">
+    <header class="modal-head">
+      <h2 id="review-confirm-title">Confirm as bug</h2>
+    </header>
+    <div class="modal-body">
+      <p class="review-queue-readout" id="review-confirm-meta"></p>
+      <label class="field">
+        <span>Bug title</span>
+        <input id="review-confirm-input-title" type="text" maxlength="300" required autocomplete="off">
+      </label>
+      <label class="field">
+        <span>Severity</span>
+        <select id="review-confirm-input-severity">
+          <option value="low">low</option>
+          <option value="medium">medium</option>
+          <option value="high">high</option>
+          <option value="critical">critical</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>Review note (optional)</span>
+        <textarea id="review-confirm-input-reason" rows="3" maxlength="1000" placeholder="Why this is a real defect…"></textarea>
+      </label>
+      <p class="review-detail-error" id="review-confirm-error" role="alert" hidden></p>
+    </div>
+    <footer class="modal-foot">
+      <button class="btn btn-primary" type="submit">Create bug</button>
+      <button class="btn btn-ghost" type="button" id="review-confirm-cancel">Cancel</button>
+    </footer>
+  </form>
+</dialog>
+
 
   </section>
 </div>
@@ -1721,6 +1797,6 @@
   </div>
 </dialog>
 <script src="entry.js?v=20261014-6" type="module"></script>
-<script src="app.js?v=20261124-1" type="module"></script>
+<script src="app.js?v=20261127-1" type="module"></script>
 </body>
 </html>

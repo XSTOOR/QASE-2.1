@@ -1,0 +1,328 @@
+/**
+ * Phase 11 · D (#21823): review queue view styles.
+ * Reuses the bugs-view grid/table conventions (bugsView.css) — only new
+ * section-scoped classes live here; tokens and component classes (btn,
+ * bugs-chip, sev) come from the existing design system.
+ */
+
+.review-queue-view {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+	padding: 18px clamp(16px, 4vw, 40px) 40px;
+	max-width: 1180px;
+	margin: 0 auto;
+}
+
+.review-queue-toolbar {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 12px;
+	align-items: center;
+}
+
+.review-queue-group {
+	margin: 0;
+}
+
+.review-queue-group-title {
+	margin: 0 0 6px;
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--text-muted);
+}
+
+.review-queue-row {
+	display: grid;
+	grid-template-columns: 76px 1fr auto auto;
+	gap: 10px;
+	align-items: start;
+	padding: 12px 14px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--panel);
+}
+
+.review-queue-row:hover {
+	border-color: var(--border-strong);
+}
+
+.review-queue-row[data-sev="critical"] {
+	border-left: 3px solid var(--danger);
+}
+
+.review-queue-row[data-sev="high"] {
+	border-left: 3px solid var(--warning);
+}
+
+.review-queue-row[data-sev="medium"] {
+	border-left: 3px solid var(--warning-soft);
+	border-left-color: rgba(232, 181, 95, 0.6);
+}
+
+.review-queue-row[data-sev="low"],
+.review-queue-row[data-sev="info"] {
+	border-left: 3px solid var(--border-strong);
+}
+
+.review-queue-row-main {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.review-queue-row-title {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	align-items: baseline;
+}
+
+.review-queue-title {
+	font-size: 14px;
+	font-weight: 600;
+	color: var(--text);
+	background: none;
+	border: 0;
+	padding: 0;
+	text-align: left;
+	cursor: pointer;
+}
+
+.review-queue-title:hover {
+	text-decoration: underline;
+}
+
+.review-queue-row-meta {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 12px;
+	font-size: 12px;
+	color: var(--text-muted);
+}
+
+.review-queue-run-link {
+	background: none;
+	border: 0;
+	padding: 0;
+	color: var(--accent);
+	cursor: pointer;
+	font-size: 12px;
+	text-decoration: underline;
+	text-decoration-style: dotted;
+}
+
+.review-queue-hints {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.review-queue-row-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	justify-content: flex-end;
+	max-width: 320px;
+}
+
+.review-queue-count {
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--text-muted);
+}
+
+/* Detail drawer (dialog-based, reuses .modal system classes). */
+.review-detail-grid {
+	display: grid;
+	grid-template-columns: 130px 1fr;
+	gap: 6px 14px;
+	margin: 12px 0;
+}
+
+.review-detail-grid dt {
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--text-muted);
+}
+
+.review-detail-grid dd {
+	margin: 0;
+	font-size: 13px;
+	color: var(--text);
+	word-break: break-word;
+	white-space: pre-wrap;
+}
+
+.review-detail-section {
+	margin: 14px 0 0;
+	border-top: 1px solid var(--border);
+	padding-top: 12px;
+}
+
+.review-detail-section > h3 {
+	margin: 0 0 8px;
+	font-size: 12px;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--text-muted);
+}
+
+.review-detail-copy {
+	font-size: 11px;
+	margin-left: 8px;
+	padding: 2px 8px;
+}
+
+.review-detail-ref {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	align-items: baseline;
+	font-size: 12.5px;
+	margin: 2px 0;
+}
+
+.review-detail-ref-id {
+	font-family: var(--mono, monospace);
+	color: var(--text);
+}
+
+.review-detail-ref-text {
+	color: var(--text-muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	max-width: 46ch;
+}
+
+.review-detail-hint {
+	font-size: 12.5px;
+	color: var(--text-muted);
+	margin: 4px 0;
+}
+
+.review-detail-error {
+	font-size: 12.5px;
+	color: #f5a1a5;
+	margin: 8px 0 0;
+}
+
+.review-detail-occ {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	align-items: baseline;
+	font-size: 12.5px;
+	margin: 2px 0;
+}
+
+.review-detail-history {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.review-detail-history li {
+	font-size: 12.5px;
+	color: var(--text-muted);
+	border-left: 2px solid var(--border);
+	padding-left: 10px;
+}
+
+.review-detail-history b {
+	color: var(--text);
+}
+
+.review-queue-readout {
+	font-size: 12px;
+	color: var(--text-muted);
+}
+
+/* Run-findings flow additions (renderFinding extension, app.js). */
+.finding-evidence-refs {
+	list-style: none;
+	margin: 4px 0 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	font-size: 12.5px;
+	color: var(--text-muted);
+}
+
+.finding-evidence-refs strong {
+	color: var(--text);
+	font-weight: 600;
+	margin-right: 4px;
+}
+
+.review-badge {
+	display: inline-flex;
+	align-items: center;
+	min-height: 21px;
+	padding: 0 8px;
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	background: var(--accent-softer);
+	color: var(--accent);
+	font-size: 10px;
+	font-weight: 700;
+	letter-spacing: 0.05em;
+}
+
+.review-badge[data-class="verified_defect"] {
+	background: var(--danger-soft);
+	color: #f5a1a5;
+	border-color: rgba(239, 121, 127, 0.3);
+}
+
+.review-badge[data-class="potential_defect"] {
+	background: var(--warning-soft);
+	color: #edc47a;
+	border-color: rgba(232, 181, 95, 0.3);
+}
+
+.review-badge[data-class="environment_issue"] {
+	background: var(--info-soft);
+	color: #9bd0f0;
+	border-color: rgba(105, 184, 235, 0.25);
+}
+
+.review-badge[data-class="expected_behavior"],
+.review-badge[data-class="informational"] {
+	background: rgba(255, 255, 255, 0.04);
+	color: var(--text-muted);
+}
+
+.review-badge[data-dedupe="confirmed_duplicate"] {
+	background: var(--danger-soft);
+	color: #f5a1a5;
+}
+
+.review-badge[data-dedupe="potential_duplicate"] {
+	background: var(--warning-soft);
+	color: #edc47a;
+}
+
+.review-badge[data-dedupe="new"] {
+	background: var(--accent-softer);
+	color: var(--accent);
+}
+
+@media (max-width: 760px) {
+	.review-queue-row {
+		grid-template-columns: 1fr;
+	}
+
+	.review-queue-row-actions {
+		max-width: none;
+		justify-content: flex-start;
+	}
+}

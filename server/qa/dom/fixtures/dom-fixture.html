@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<title>DOM Engine fixture</title>
+</head>
+<body>
+	<header>
+		<h1 id="headline">Fixture page</h1>
+		<nav>
+			<a href="#a">Link A</a>
+			<a href="#b">Link B</a>
+			<button id="menu-toggle" aria-expanded="false">Menu</button>
+		</nav>
+	</header>
+	<main>
+		<p class="to-remove">This paragraph is removed by the mutation test.</p>
+		<p>Static content for structural stability.</p>
+		<form>
+			<label for="email">Email</label>
+			<input id="email" type="email" name="email" value="jane.doe@example.com">
+			<label for="pw">Password</label>
+			<input id="pw" type="password" name="password" value="secret-password-hunter2">
+			<button type="submit">Sign in</button>
+		</form>
+		<ul>
+			<li>Item one</li>
+			<li>Item two</li>
+			<li>Item three</li>
+		</ul>
+	</main>
+	<footer><p>Footer text</p></footer>
+	<div id="css-fixture">
+		<button id="tiny-target" style="width:12px;height:12px;padding:0;margin:0;border:0;min-width:0;min-height:0;appearance:none">T</button>
+		<div id="offscreen-overflow" style="width:2000px;height:4px"></div>
+	</div>
+</body>
+</html>

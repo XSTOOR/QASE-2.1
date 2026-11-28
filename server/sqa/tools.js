@@ -23,6 +23,7 @@ const hostOf = url => { try { return new URL(url).host.replace(/^www\./, ''); } 
 /** Tools that read and interact with the product under test. */
 export function browsingTools({ browser, profile, state, onVisit = () => {}, prefix = 'sqa' }) {
 	let page, log;
+	let a11yProbeEngine = null; // one engine per browsing session (Req 14: signature store remembers probed pages)
 	const ensure = async () => {
 		if (page && !page.isClosed()) return;
 		({ page, log } = await browser.openPage(profile));
@@ -68,7 +69,50 @@ export function browsingTools({ browser, profile, state, onVisit = () => {}, pre
 			const focus = await page.evaluate(() => { const element = document.activeElement; if (!element || element === document.body) return 'nothing focused'; const r = element.getBoundingClientRect(); const s = getComputedStyle(element); return `${element.tagName.toLowerCase()} "${(element.getAttribute('aria-label') || element.innerText || element.value || '').trim().slice(0, 50)}" focus outline: ${s.outlineStyle !== 'none' && s.outlineWidth !== '0px' ? 'visible' : s.boxShadow !== 'none' ? 'box-shadow' : 'none'}, on screen: ${r.bottom > 0 && r.top < innerHeight}`; }).catch(() => 'unknown');
 			const result = await after();
 			return { ...result, focused: focus };
-		})
+		}),
+		// Phase 6 (Req 11): read-only accessibility probe. SQA-only (never
+		// exposed under the founder prefix). Runs the same a11y engine the QA
+		// run mode uses (no duplicate browser instance — reuses this page)
+		// and returns a COMPACT per-finding summary; the full audit record is
+		// intended for the QA run report, not the compliance transcript.
+		...(prefix === 'sqa' ? [
+		tool(`${prefix}_a11y_probe`, `Run an accessibility audit on the current page (WCAG-mapped, axe + custom checks; read-only). Returns per-finding rows: rule, classification (verified_violation / potential_violation / best_practice / informational / inconclusive), severity, element, and the related WCAG success criteria. This is measured evidence — cite finding ids in sqa_record_result. Skips pages whose content is unchanged since a prior probe in this run.`,
+			{}, [], async () => {
+				await ensure();
+				const { createAccessibilityEngine } = await import('../qa/accessibility/engine.js');
+				const engine = a11yProbeEngine ??= createAccessibilityEngine({
+					cdp: browser.cdp ?? null,
+					// Probe scans are scoped to this browsing session (rescan
+					// control per Req 14) — the QA run mode, not the probe,
+					// owns the canonical project/run association (Req 11).
+					projectId: 'sqa-probe',
+					runId: state.targetUrl ? String(state.targetUrl).slice(0, 100) : '',
+					env: process.env
+				});
+				const url = page.url().split('#')[0];
+				const scan = await engine.scan(page, { url, stepId: `probe-${state.visited.length}` });
+				if (scan.status === 'skipped') {
+					return { success: true, skipped: true, reason: scan.reason, status: scan.status };
+				}
+				const rows = (scan.findings ?? []).slice(0, 40).map(f => ({
+					id: f.detector,
+					rule: f.rule,
+					classification: f.classification,
+					severity: f.severity,
+					title: text(f.title, 160),
+					element: f.element ? `${f.element.tag}${f.element.cssSelector ? ` (${text(f.element.cssSelector, 80)})` : ''}${f.element.accessibleName ? ` name: "${text(f.element.accessibleName, 60)}"` : ''}` : 'element not mapped',
+					wcag: (f.wcag ?? []).map(c => `${c.version} ${c.sc} (${c.level})`)
+				}));
+				return {
+					success: true,
+					status: scan.status,
+					reason: scan.reason,
+					page: url,
+					counts: scan.report?.violations ?? {},
+					wcagCriteria: scan.report?.wcagCriteria?.map(c => `${c.version} ${c.sc}`) ?? [],
+					findings: rows
+				};
+			})] : [])
 	];
 	return { tools, close: async () => { await page?.close().catch(() => {}); } };
 }

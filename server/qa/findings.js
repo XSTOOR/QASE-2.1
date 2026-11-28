@@ -7,6 +7,8 @@
  * prompts and the dashboard stay simple.
  */
 import { createHash, randomUUID } from 'node:crypto';
+import { elementDetail } from './correlation.js';
+import { redactText, redactUrl } from './redact.js';
 
 export const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'];
 export const CATEGORIES = ['functional', 'navigation', 'forms', 'layout', 'visual', 'animation', 'responsive', 'accessibility', 'performance', 'console', 'network', 'content', 'security', 'seo', 'dom'];
@@ -35,22 +37,56 @@ export function candidate(input) {
 		category,
 		severity,
 		confidence,
-		title: text(input.title, 240),
-		url: text(input.url, 2000),
+		title: text(redactText(input.title), 240),
+		url: text(redactUrl(input.url), 2000),
 		viewport: text(input.viewport, 60) || undefined,
-		selector: text(input.selector, 500) || undefined,
-		expected: text(input.expected, 1500),
-		actual: text(input.actual, 2500),
-		evidence: text(input.evidence, 4000) || undefined,
-		steps: Array.isArray(input.steps) ? input.steps.map(step => text(step, 400)).filter(Boolean).slice(0, 12) : [],
+		selector: text(redactText(input.selector), 500) || undefined,
+		expected: text(redactText(input.expected), 1500),
+		actual: text(redactText(input.actual), 2500),
+		evidence: text(redactText(input.evidence), 4000) || undefined,
+		steps: Array.isArray(input.steps) ? input.steps.map(step => text(redactText(step), 400)).filter(Boolean).slice(0, 12) : [],
 		fix: text(input.fix, 2500) || undefined,
-		artifactId: input.artifactId,
-		data: input.data && typeof input.data === 'object' ? input.data : undefined,
-		ts: Date.now()
-	};
-	result.fingerprint = input.fingerprint ?? fingerprint(result);
-	return result;
-}
+			artifactId: input.artifactId,
+			data: input.data && typeof input.data === 'object' ? input.data : undefined,
+			ts: Date.now()
+		};
+		// Phase 11 (#21820): structured evidence, element detail and cross-engine
+		// correlation — all optional, additive, and capped. A finding created
+		// without them is exactly the legacy shape and flows unchanged.
+		const evidenceRefs = Array.isArray(input.evidenceRefs)
+			? input.evidenceRefs.filter(ref => ref && typeof ref === 'object' && typeof ref.id === 'string' && ref.id).slice(0, 40)
+				.map(ref => ({
+					type: text(ref.type, 32) || 'artifact',
+					id: text(ref.id, 64),
+					ref: text(ref.ref, 500) || undefined,
+					ts: Number.isFinite(ref.ts) ? ref.ts : undefined,
+					matchedOn: Array.isArray(ref.matchedOn) ? ref.matchedOn.map(key => text(key, 32)).filter(Boolean).slice(0, 4) : undefined
+				}))
+			: undefined;
+		if (evidenceRefs?.length) result.evidenceRefs = evidenceRefs;
+		if (input.element && typeof input.element === 'object') {
+			const element = elementDetail(input.element);
+			if (element) result.element = element;
+		}
+		if (input.correlation && typeof input.correlation === 'object') {
+			const correlation = {
+				clusterId: text(input.correlation.clusterId, 64) || undefined,
+				signals: Number.isFinite(input.correlation.signals) ? input.correlation.signals : undefined
+			};
+			if (input.correlation.rootCause && typeof input.correlation.rootCause === 'object') {
+				const confidence = Math.max(0, Math.min(1, Number.isFinite(input.correlation.rootCause.confidence) ? input.correlation.rootCause.confidence : 0.5));
+				correlation.rootCause = {
+					type: text(input.correlation.rootCause.type, 32) || 'mixed',
+					confidence,
+					hint: text(input.correlation.rootCause.hint, 300) || undefined,
+					evidenceRefIds: Array.isArray(input.correlation.rootCause.evidenceRefIds) ? input.correlation.rootCause.evidenceRefIds.map(id => text(id, 64)).filter(Boolean).slice(0, 20) : []
+				};
+			}
+			if (correlation.clusterId || correlation.rootCause) result.correlation = correlation;
+		}
+		result.fingerprint = input.fingerprint ?? fingerprint(result);
+		return result;
+	}
 
 /** Same defect across viewports or repeated pages collapses to one key. */
 export function fingerprint(item) {

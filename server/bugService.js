@@ -61,7 +61,12 @@ export function normalizeBugInput(input = {}) {
 		category: text(input.category),
 		expected: text(input.expected),
 		actual: text(input.actual),
-		steps
+		steps,
+		// Phase 11 B (#21821): optional finding fingerprint for cross-run
+		// duplicate matching (a bug created FROM a finding carries the
+		// finding's key so later runs recognize it). Additive: absent on
+		// hand-created bugs, matching falls back to text/selector.
+		fingerprint: text(input.fingerprint)
 	};
 }
 
@@ -87,6 +92,9 @@ function rowToBug(row) {
 		expected: row.expected ?? null,
 		actual: row.actual ?? null,
 		steps: row.steps ?? [],
+		// Phase 11 B (#21821): finding fingerprint when the bug was created
+		// from a QASE finding (cross-run dedupe key).
+		fingerprint: row.fingerprint ?? null,
 		environmentId: row.environment_id ?? row.environmentId ?? null,
 		environmentSnapshot: row.environment_snapshot ?? row.environmentSnapshot ?? null,
 		executionLevel: row.execution_level ?? row.executionLevel ?? null,
@@ -187,7 +195,12 @@ export function createLocalBugBackend(options = {}) {
 				category: patch.category !== undefined ? patch.category : record.category,
 				expected: patch.expected !== undefined ? patch.expected : record.expected,
 				actual: patch.actual !== undefined ? patch.actual : record.actual,
-				steps: patch.steps !== undefined ? patch.steps : record.steps
+				steps: patch.steps !== undefined ? patch.steps : record.steps,
+				// Phase 11 B (#21821): the finding fingerprint is part of the
+				// record, not the editable payload — preserve it on update
+				// (the dedupe key must survive status changes; a PATCH that
+				// never mentions fingerprint cannot erase it).
+				fingerprint: patch.fingerprint !== undefined ? patch.fingerprint : record.fingerprint
 			});
 			Object.assign(record, merged);
 			record.updatedAt = new Date().toISOString();

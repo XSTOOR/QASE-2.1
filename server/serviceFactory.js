@@ -8,6 +8,9 @@ import { createRedisEventTransport } from './redisEvents.js';
 import { createPostgresExecutionQueue } from './postgres/executionQueue.js';
 import { createDistributedApiAgent } from './distributedExecution.js';
 import { createDistributedSecrets } from './distributedSecrets.js';
+// Admin control plane Phase 6: AI policy guard enforces org model
+// restrictions + token quotas at the gateway scoping point (inWorkspace).
+import { createAiManagementStore, createAiPolicyGuard } from './admin/aiManagement.js';
 import { createLocalAuthService, createPostgresAuthService } from './auth.js';
 import { createEnvironmentService, createLocalEnvironmentBackend } from './environmentService.js';
 import { registerCatalogProvider } from './catalogProviderRegistry.js';
@@ -136,7 +139,10 @@ export async function createConfiguredApplicationServices(options = {}) {
 		const deviceRuntime = options.createDeviceRuntimeManager?.() ?? createDeviceRuntimeManager({
 			providers: runtimeProviders
 		});
-		const services = (options.createLocalServices ?? createLocalApplicationServices)({ tenantContext, deviceRuntime });
+		// Phase 6: dual-backend AI policy store (local JSON) + enforcement guard.
+		const aiManagement = options.createAiManagementStore?.() ?? createAiManagementStore({ environment: process.env, logger: options.logger });
+		const aiPolicyGuard = createAiPolicyGuard({ runsProvider: () => services?.runs, environment: process.env, logger: options.logger, store: aiManagement });
+		const services = (options.createLocalServices ?? createLocalApplicationServices)({ tenantContext, deviceRuntime, aiPolicyGuard, aiManagement });
 		services.tenantContext = tenantContext;
 		await services.auth?.load?.();
 		await services.runs.load();
@@ -163,6 +169,20 @@ export async function createConfiguredApplicationServices(options = {}) {
 			options.createLocalBugBackend?.() ?? createLocalBugBackend(),
 			{ environments: services.environments, runs: services.runs, tenantContext }
 		);
+		// Phase 11 B (#21821): expose the (read-only, tenant-scoped) bug list to
+		// the QA dedupe engine via the run-store handle. qa/index.js calls
+		// runStore.priorBugs(session); failures degrade to no bug matches.
+		if (services.runs && typeof services.runs.priorBugs !== 'function') {
+			services.runs.priorBugs = async () => {
+				try { return await services.bugs.list({ limit: 100 }); } catch { return []; }
+			};
+		}
+		// Phase 12 T8: tenant-scoped bug SERVICE handle for verified-finding
+		// filing (qa/index.js opts in via QASE_FILE_DOM_BUGS). Absent hook →
+		// filing stays off; nothing else changes.
+		if (services.runs && typeof services.runs.fileBugs !== 'function') {
+			services.runs.fileBugs = async () => services.bugs;
+		}
 		// Phase 21: device runtime manager with the three honest providers.
 		services.deviceRuntime = deviceRuntime;
 		// #14633 (NI02 Phase 1): server-side matrix runs — orchestrator hooks
@@ -224,12 +244,17 @@ export async function createConfiguredApplicationServices(options = {}) {
 		const deviceRuntime = options.createDeviceRuntimeManager?.() ?? createDeviceRuntimeManager({
 			providers: runtimeProviders
 		});
+		// Phase 6: postgres-backed AI policy store (migrations 049/050) +
+		// enforcement guard; quota consumption reads the real run repository.
+		const aiManagement = options.createAiManagementStore?.() ?? createAiManagementStore({ environment: process.env, logger: options.logger, pool });
+		const aiPolicyGuard = createAiPolicyGuard({ runsProvider: () => services?.runs, environment: process.env, logger: options.logger, store: aiManagement });
 		services = (options.createPostgresServices ?? createPostgresApplicationServices)({
 			repository,
 			tenantContext,
 			deviceRuntime,
 			 eventTransport,
 			auth,
+			aiPolicyGuard,
 			hydrateAll: executionMode !== 'distributed',
 			recoverActiveRuns: executionMode === 'distributed' ? false : recoverPostgresRunsOnStartup(environment)
 		});
@@ -258,6 +283,16 @@ export async function createConfiguredApplicationServices(options = {}) {
 			(options.createBugRepository ?? createPostgresBugRepository)(pool, { tenantContext }),
 			{ environments: services.environments, runs: services.runs, tenantContext }
 		);
+		// Phase 11 B (#21821): same read-only priorBugs hook on the postgres path.
+		if (services.runs && typeof services.runs.priorBugs !== 'function') {
+			services.runs.priorBugs = async () => {
+				try { return await services.bugs.list({ limit: 100 }); } catch { return []; }
+			};
+		}
+		// Phase 12 T8: same tenant-scoped bug service handle, postgres path.
+		if (services.runs && typeof services.runs.fileBugs !== 'function') {
+			services.runs.fileBugs = async () => services.bugs;
+		}
 		// #14633 (NI02 Phase 1): matrix runs over the postgres backend.
 		// Created BEFORE coverage so the coverage service can bind its list.
 		services.matrix = createMatrixService(

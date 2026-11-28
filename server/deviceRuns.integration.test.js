@@ -61,7 +61,13 @@ function assertDeviceRun(session, environment) {
 	assert.equal(facts.launchedEngineId, engineForEnvironment(environment), 'the engine of the selected browser ran');
 	assert.match(facts.userAgent ?? '', UA_PLATFORM[environment.platform], 'the site saw the device\'s own user agent');
 	assert.equal(facts.viewport?.width, emulation.viewport.width, 'the device viewport was applied');
-	assert.equal(facts.maxTouchPoints > 0, Boolean(emulation.hasTouch), 'touch matches the device');
+	// Touch: navigator.maxTouchPoints is 0 under Playwright emulation on WebKit
+	// and Firefox whatever hasTouch says, so the engine-honest cross-engine
+	// signals are the pointer media features, which follow hasTouch on all
+	// three engines (verified 2026-11-27). Chromium still reports mtp > 0.
+	const touchOn = facts.coarsePointer === true && facts.anyPointerCoarse === true
+		|| (facts.launchedEngineId === 'chromium' && facts.maxTouchPoints > 0);
+	assert.equal(touchOn, Boolean(emulation.hasTouch), `touch matches the device (facts: ${JSON.stringify({ mtp: facts.maxTouchPoints, coarse: facts.coarsePointer, any: facts.anyPointerCoarse })})`);
 	const limitations = JSON.stringify(session.hybrid?.limitations ?? session.sqa?.limitations ?? session.founder?.limitations ?? []);
 	assert.doesNotMatch(limitations, /does not fully match/, 'the browser that ran matches the selection');
 	assert.ok(session.messages.some(message => String(message.text ?? '').includes(environment.browser)), 'the conversation names the selected browser');

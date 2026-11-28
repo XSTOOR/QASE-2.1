@@ -216,6 +216,8 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 			agent = createComplianceAgent({
 				session, model, rootDir,
 				tools: [...browse.tools, recordProductTool(state), selectFrameworksTool(state), defineRequirementsTool(state), recordResultTool(state), finishTool(state)],
+				// Phase 6: the sqa_a11y_probe tool (measured accessibility
+				// evidence) is available in the test stage only.
 				onUsage: usage => { state.models.reasoner.calls++; void flushUsage({ ...usage, model: model.model }); },
 				onPart: part => { if (part.type === 'reasoning' || part.type === 'chat_text') void progress(String(part.content).replace(/\s+/g, ' ').slice(-150)); },
 				onWebResult: (name, input, result) => {
@@ -380,7 +382,7 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 				const evidenceList = state.evidence.map(item => `${item.id} [${item.status}] ${item.title}: ${item.detail}`).join('\n').slice(0, 9000);
 				await agent.runStage({
 					signal, deadline, maxToolCalls: Math.min(90, open().length * 4 + 10), finish: 'sqa_record_result', nudges: 1,
-					isDone: () => open().length === 0, tools: ['sqa_open', 'sqa_click', 'sqa_type', 'sqa_scroll', 'sqa_press', 'web_fetch', 'sqa_record_result'],
+					isDone: () => open().length === 0, tools: ['sqa_open', 'sqa_click', 'sqa_type', 'sqa_scroll', 'sqa_press', 'sqa_a11y_probe', 'web_fetch', 'sqa_record_result'],
 					task: `Step 4: test the open requirements on ${session.targetUrl} and record every one with sqa_record_result.\nWork like an auditor: open the relevant page (privacy policy, sign-up, consent banner, footer, help, course pages…), check exactly what the requirement says, and record pass / fail / partial with what you observed and the page. For requirements that need internal documents, record needs_documents. If a requirement turns out not to apply, record not_applicable and say why. Form submissions are blocked by the host, so judge forms by their content, labels, notices and client-side behaviour.\nProduct: ${product.subcategory || product.category} — ${product.summary}\nMeasured evidence you can cite (ids):\n${evidenceList}\n\nOpen requirements:\n${open().map(item => `${item.id} [${item.method}] ${state.frameworks.find(entry => entry.id === item.frameworkId)?.name} ${item.clause}: ${item.title} — check: ${item.check}`).join('\n')}`
 				});
 			}

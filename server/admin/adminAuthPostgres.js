@@ -8,7 +8,7 @@ import { generateTotpSecret, newRecoveryCode, normalizeRecoveryCode, otpauthUri,
  * JSON backend (createAdminAuthService in adminAuth.js): load, login,
  * noteLoginFailure, verifyMfa, authenticate, logout, listSessions,
  * revokeSession, revokeAllSessions, enrollMfa, activateMfa,
- * recoveryCodeStatus, provision, listAdmins, setStatus, consumeAdminAttempt,
+ * recoveryCodeStatus, provision, listAdmins, setStatus,
  * check.
  *
  * Schema: migrations 046 (qase_admins, qase_admin_sessions,
@@ -22,9 +22,13 @@ import { generateTotpSecret, newRecoveryCode, normalizeRecoveryCode, otpauthUri,
 
 const ADMIN_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const PROVISIONAL_TTL_MS = 5 * 60 * 1000;
-const MFA_ATTEMPTS_MAX = 5;
+// Lockout thresholds deliberately match the LOCAL backend exactly
+// (adminAuth.js) — the dual-backend contract is behavioral parity.
+const MFA_ATTEMPTS_MAX = 3;
 const MFA_LOCKOUT_MS = 15 * 60 * 1000;
-const LOGIN_ATTEMPTS_MAX = 8;
+const RECOVERY_ATTEMPTS_MAX = 5;
+const RECOVERY_LOCKOUT_MS = 15 * 60 * 1000;
+const LOGIN_ATTEMPTS_MAX = 5;
 const LOGIN_LOCKOUT_MS = 15 * 60 * 1000;
 
 function assertAdminRole(role) {
@@ -58,6 +62,10 @@ function rowToAdmin(row) {
 		passwordHash: row.password_hash,
 		role: row.role,
 		status: row.status,
+		loginAttempts: Number(row.login_attempts ?? 0),
+		loginAttemptAt: row.login_attempt_at === null || row.login_attempt_at === undefined
+			? null
+			: Number(row.login_attempt_at),
 		createdAt: Date.parse(row.created_at),
 		updatedAt: Date.parse(row.updated_at),
 		lastLoginAt: row.last_login_at ? Date.parse(row.last_login_at) : null,
@@ -65,13 +73,15 @@ function rowToAdmin(row) {
 			? null
 			: {
 				secret: row.mfa_totp_secret,
-				confirmedAt: row.mfa_enrolled ? Date.parse(row.mfa_enrolled_at) : null,
+				confirmedAt: row.mfa_enrolled ? 1 : null,
 				attempts: Number(row.mfa_attempts ?? 0),
 				attemptsAt: Number(row.mfa_attempts_at ?? 0)
 			},
+		recoveryAttempts: Number(row.recovery_attempts ?? 0),
+		recoveryAttemptsAt: Number(row.recovery_attempts_at ?? 0),
 		recoveryCodes: (row.mfa_recovery_codes ?? []).map(code => ({
 			codeHash: code.codeHash,
-			usedAt: code.usedAt ? Date.parse(code.usedAt) : undefined
+			usedAt: code.used_at ? Date.parse(code.used_at) : undefined
 		})),
 		sessions: []
 	};
@@ -119,28 +129,34 @@ export function createPostgresAdminAuthStore(options = {}) {
 	async function saveAdminAuthState(client, admin) {
 		await client.query(
 			`UPDATE qase_admins SET
-				mfa_totp_secret = $2,
-				mfa_enrolled = $3,
-				mfa_attempts = $4,
-				mfa_attempts_at = $5,
-				mfa_recovery_codes = $6::jsonb,
-				login_attempts = $7,
-				locked_until = $8,
-				last_login_at = $9,
+				display_name = $2,
+				mfa_totp_secret = $3,
+				mfa_enrolled = $4,
+				mfa_attempts = $5,
+				mfa_attempts_at = $6,
+				recovery_attempts = $7,
+				recovery_attempts_at = $8,
+				mfa_recovery_codes = $9::jsonb,
+				login_attempts = $10,
+				login_attempt_at = $11,
+				last_login_at = $12,
 				updated_at = CURRENT_TIMESTAMP
 			WHERE id = $1`,
 			[
 				admin.id,
+				admin.displayName ?? null,
 				admin.mfa?.secret ?? null,
-				admin.mfa?.confirmedAt ? new Date(admin.mfa.confirmedAt) : null,
+				admin.mfa?.confirmedAt ? true : false,
 				admin.mfa?.attempts ?? 0,
-				admin.mfa?.attemptsAt ?? 0,
+				admin.mfa?.attemptsAt ?? null,
+				admin.recoveryAttempts ?? 0,
+				admin.recoveryAttemptsAt ?? null,
 				JSON.stringify((admin.recoveryCodes ?? []).map(code => ({
 					codeHash: code.codeHash,
-					usedAt: code.usedAt ? new Date(code.usedAt) : null
+					usedAt: code.usedAt ? new Date(code.usedAt).toISOString() : null
 				}))),
 				admin.loginAttempts ?? 0,
-				admin.lockedUntil ? new Date(admin.lockedUntil) : null,
+				admin.loginAttemptAt ?? null,
 				admin.lastLoginAt ? new Date(admin.lastLoginAt) : null
 			]
 		);
@@ -152,28 +168,20 @@ export function createPostgresAdminAuthStore(options = {}) {
 
 	async function login({ email, password }, meta = {}) {
 		const normalized = String(email ?? '').trim().toLowerCase();
-		const candidate = await withClient(async client => {
+		return withClient(async client => {
 			const admin = await findAdmin(client, normalized);
-			if (!admin) return { admin: undefined, fail: undefined };
-			if (admin.status !== 'active') {
-				return { error: new AuthError('This administrator account is suspended.', 'account_suspended', 403) };
+			const valid = await verifyPassword(password ?? '', admin?.passwordHash ?? DUMMY_PASSWORD_HASH);
+			const failure = new AuthError('Email or password is incorrect.', 'invalid_credentials', 401);
+			if (!admin || admin.status !== 'active' || !valid) throw failure;
+			// Lockout parity with the local backend: 5 failures within 15 minutes.
+			const locked = (admin.loginAttempts ?? 0) >= LOGIN_ATTEMPTS_MAX
+				&& typeof admin.loginAttemptAt === 'number'
+				&& admin.loginAttemptAt + LOGIN_LOCKOUT_MS > now();
+			if (locked) {
+				throw new AuthError('Too many incorrect attempts. Try again in 15 minutes.', 'too_many_attempts', 429);
 			}
-			if (admin.lockedUntil && admin.lockedUntil > now()) {
-				return { error: new AuthError('Too many failed sign-in attempts. Try again later.', 'too_many_attempts', 429) };
-			}
-			const valid = await verifyPassword(password ?? '', admin.passwordHash ?? DUMMY_PASSWORD_HASH);
-			if (!valid) {
-				admin.loginAttempts = (admin.loginAttempts ?? 0) + 1;
-				admin.loginAttemptAt = now();
-				if (admin.loginAttempts >= LOGIN_ATTEMPTS_MAX) {
-					admin.lockedUntil = now() + LOGIN_LOCKOUT_MS;
-					admin.loginAttempts = 0;
-				}
-				await saveAdminAuthState(client, admin);
-				return { fail: normalized };
-			}
+			admin.lastLoginAt = now();
 			admin.loginAttempts = 0;
-			admin.lockedUntil = null;
 			const provisionalToken = newToken();
 			await client.query(
 				`INSERT INTO qase_admin_mfa_provisional (id, admin_id, token_hash, expires_at)
@@ -181,16 +189,21 @@ export function createPostgresAdminAuthStore(options = {}) {
 				[randomUUID(), admin.id, sha256Hex(provisionalToken), new Date(now() + PROVISIONAL_TTL_MS)]
 			);
 			await saveAdminAuthState(client, admin);
-			return { provisionalToken, admin };
+			return { provisionalToken, requiresMfa: true, admin: publicAdmin(admin) };
 		});
-		if (candidate?.error) throw candidate.error;
-		return candidate;
 	}
 
+	/** Wrong-password attempt accounting (invoked by the API on login failure). */
 	async function noteLoginFailure(email) {
-		// The local backend counts failures inline; the postgres backend
-		// already recorded the attempt inside the login() transaction.
-		return { recorded: Boolean(email) };
+		const normalized = String(email ?? '').trim().toLowerCase();
+		if (!normalized) return;
+		await withClient(async client => {
+			const admin = await findAdmin(client, normalized);
+			if (!admin) return;
+			admin.loginAttempts = (admin.loginAttempts ?? 0) + 1;
+			admin.loginAttemptAt = now();
+			await saveAdminAuthState(client, admin);
+		});
 	}
 
 	async function verifyMfa(input, meta = {}) {
@@ -206,14 +219,21 @@ export function createPostgresAdminAuthStore(options = {}) {
 			);
 			const record = rows[0];
 			if (!record || record.consumed_at || Date.parse(record.expires_at) <= now()) {
-				return { error: new AuthError('This login session is invalid or has expired. Sign in again.', 'invalid_or_expired_login', 401) };
+				throw new AuthError('This login session is invalid or has expired. Sign in again.', 'invalid_or_expired_login', 401);
 			}
 			const admin = await findAdminById(client, record.admin_id);
 			if (!admin || admin.status !== 'active') {
-				return { error: new AuthError('This login session is invalid or has expired. Sign in again.', 'invalid_or_expired_login', 401) };
+				throw new AuthError('This login session is invalid or has expired. Sign in again.', 'invalid_or_expired_login', 401);
 			}
-			if (admin.lockedUntil && admin.lockedUntil > now()) {
-				return { error: new AuthError('Too many failed attempts. Try again later.', 'too_many_attempts', 429) };
+
+			// MFA lockout parity with the local backend: 3 wrong TOTP codes
+			// within 15 minutes locks the TOTP step (recovery codes remain
+			// usable under their own counter).
+			const mfaLocked = (admin.mfa?.attempts ?? 0) >= MFA_ATTEMPTS_MAX
+				&& typeof admin.mfa?.attemptsAt === 'number'
+				&& admin.mfa.attemptsAt + MFA_LOCKOUT_MS > now();
+			if (mfaLocked && !input?.recoveryCode) {
+				throw new AuthError('Too many incorrect codes. Try again in 15 minutes or use a recovery code.', 'too_many_attempts', 429);
 			}
 
 			const finish = async () => {
@@ -231,37 +251,50 @@ export function createPostgresAdminAuthStore(options = {}) {
 				return { token, csrf, admin: publicAdmin(admin), sessionId: null };
 			};
 
-			// Recovery-code path.
+			// Recovery-code path: usable during the TOTP lockout, guarded by
+			// its own 5-strike / 15-minute counter (local-backend parity).
 			if (input?.recoveryCode) {
 				const normalizedCode = normalizeRecoveryCode(String(input.recoveryCode));
-				const entry = (admin.recoveryCodes ?? []).find(code => code.usedAt === undefined && code.codeHash === sha256Hex(normalizedCode));
+				const codeInvalid = new AuthError('This recovery code is invalid or has already been used.', 'invalid_or_expired_code', 400);
+				if (!normalizedCode) throw codeInvalid;
+				const recoveryLocked = (admin.recoveryAttempts ?? 0) >= RECOVERY_ATTEMPTS_MAX
+					&& typeof admin.recoveryAttemptsAt === 'number'
+					&& admin.recoveryAttemptsAt + RECOVERY_LOCKOUT_MS > now();
+				if (recoveryLocked) {
+					throw new AuthError('Too many incorrect attempts. Try again in 15 minutes.', 'too_many_attempts', 429);
+				}
+				const entry = (admin.recoveryCodes ?? []).find(
+					code => code.usedAt === undefined && code.codeHash === sha256Hex(normalizedCode));
 				if (!entry) {
-					admin.mfa.attempts = (admin.mfa?.attempts ?? 0) + 1;
-					admin.mfa.attemptsAt = now();
+					admin.recoveryAttempts = (admin.recoveryAttempts ?? 0) + 1;
+					admin.recoveryAttemptsAt = now();
 					await saveAdminAuthState(client, admin);
-					return { error: new AuthError('This recovery code is invalid or already used.', 'invalid_or_expired_code', 400) };
+					throw codeInvalid;
 				}
 				entry.usedAt = now();
+				admin.recoveryAttempts = 0;
+				admin.recoveryAttemptsAt = 0;
+				admin.mfa ??= {};
+				admin.mfa.attempts = 0;
+				admin.mfa.attemptsAt = 0;
 				return finish();
 			}
 
 			// TOTP path.
 			if (!admin.mfa?.secret || !admin.mfa.confirmedAt) {
-				return { error: new AuthError('MFA is not enrolled for this account. Use a recovery code or re-provision.', 'mfa_not_enrolled', 400) };
+				throw new AuthError('MFA is not enrolled for this account. Use a recovery code or re-provision.', 'mfa_not_enrolled', 400);
 			}
 			const matched = verifyTotp(admin.mfa.secret, String(input?.code ?? ''), { now });
 			if (matched === undefined) {
 				admin.mfa.attempts = (admin.mfa?.attempts ?? 0) + 1;
 				admin.mfa.attemptsAt = now();
 				await saveAdminAuthState(client, admin);
-				return { error: new AuthError('This code is incorrect or has expired.', 'invalid_or_expired_code', 400) };
+				throw new AuthError('This code is incorrect or has expired.', 'invalid_or_expired_code', 400);
 			}
 			admin.mfa.attempts = 0;
 			admin.mfa.attemptsAt = 0;
 			return finish();
 		});
-		if (outcome?.error) throw outcome.error;
-		return outcome;
 	}
 
 	async function authenticate(token) {
@@ -460,11 +493,6 @@ export function createPostgresAdminAuthStore(options = {}) {
 		});
 	}
 
-	async function consumeAdminAttempt(email) {
-		// Login attempts are counted inside the login() transaction.
-		return { consumed: Boolean(email) };
-	}
-
 	async function check() {
 		const { rows } = await pool.query('SELECT count(*)::int AS count FROM qase_admins');
 		return { ready: true, backend: 'postgres', admins: rows[0]?.count ?? 0 };
@@ -475,7 +503,7 @@ export function createPostgresAdminAuthStore(options = {}) {
 		listSessions, revokeSession, revokeAllSessions,
 		enrollMfa, activateMfa, recoveryCodeStatus,
 		provision, listAdmins, setStatus,
-		consumeAdminAttempt, check
+		check
 	};
 }
 

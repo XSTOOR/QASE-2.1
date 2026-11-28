@@ -272,11 +272,12 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		return created;
 	}
 
-	/** Opens a page with observation hooks. Returns { page, log }. */
-	async function openPage(profile, options = {}) {
+	/** Opens a page with observation hooks. Returns { page, log }. `onLogClose` is called when the page closes so callers can harvest the log before it is discarded. */
+	async function openPage(profile, options = {}, onLogClose = options.onLogClose) {
+		delete options.onLogClose;
 		const ctx = await context(profile, options);
 		const page = await ctx.newPage();
-		const log = { console: [], pageErrors: [], failedRequests: [], responses: [], dialogs: [], websockets: [], mainResponse: undefined };
+		const log = { console: [], pageErrors: [], failedRequests: [], responses: [], dialogs: [], websockets: [], mainResponse: undefined, url: undefined };
 		// Requests in flight, for settle(): an action is done when what it started has finished.
 		const inflight = new Map();
 		pageRequests.set(page, inflight);
@@ -312,6 +313,9 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		});
 		activePage = page;
 		// Isolated pages own their context: closing the page closes it.
+		// Phase 11 (#21820): hand the finished log to the engine's evidence
+		// registry before it goes out of scope. Best effort, never blocks.
+		if (onLogClose) page.once('close', () => { try { onLogClose(log); } catch { /* best effort */ } });
 		if (options.isolated) page.once('close', () => { ctx.close().catch(() => {}); });
 		return { page, log };
 	}
@@ -319,6 +323,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	/** Navigates and waits for a settled render. Returns the main response or undefined. */
 	async function goto(page, url, log, { timeoutMs = 30000, quietMs } = {}) {
 		let response;
+		if (log) log.url = url;
 		try {
 			response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
 		} catch (error) {
@@ -585,14 +590,31 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 				// A device-width page, so a phone reports its screen width rather than
 				// the 980px layout viewport it gives pages without a viewport tag.
 				await page.setContent('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>runtime</title>').catch(() => {});
-				facts = await page.evaluate(() => ({
-					userAgent: navigator.userAgent,
-					viewport: { width: window.innerWidth, height: window.innerHeight },
-					devicePixelRatio: window.devicePixelRatio,
-					maxTouchPoints: navigator.maxTouchPoints,
-					platform: navigator.platform,
-					orientation: matchMedia('(orientation: landscape)').matches ? 'landscape' : 'portrait'
-				}));
+				// Branded Chromium-family builds (e.g. Opera GX) finish their internal
+				// device-capability init after the first content settles: evaluating
+				// immediately can read hasTouch as false even though the context
+				// requested it (verified 2026-11-27: fresh contexts misreport before
+				// a real navigation, and are correct after goto + settle). A real
+				// navigation plus a short settle makes the touch facts deterministic.
+				await page.goto('data:text/html,<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>runtime</title>', { waitUntil: 'domcontentloaded' }).catch(() => {});
+				await page.waitForTimeout(150).catch(() => {});
+			facts = await page.evaluate(() => ({
+				userAgent: navigator.userAgent,
+				viewport: { width: window.innerWidth, height: window.innerHeight },
+				devicePixelRatio: window.devicePixelRatio,
+				maxTouchPoints: navigator.maxTouchPoints,
+				// Engine-honest touch signal: navigator.maxTouchPoints is 0 under
+				// Playwright emulation on WebKit AND Firefox no matter what hasTouch
+				// says (verified 2026-11-27; the device-matrix tests then fail on
+				// every engine that is not Chromium). matchMedia('(pointer: coarse)')
+				// tracks hasTouch faithfully on all three engines, so it is the
+				// cross-engine touch fact; maxTouchPoints stays recorded (real
+				// hardware reports > 0) but is never the sole touch evidence.
+				coarsePointer: matchMedia('(pointer: coarse)').matches,
+				anyPointerCoarse: matchMedia('(any-pointer: coarse)').matches,
+				platform: navigator.platform,
+				orientation: matchMedia('(orientation: landscape)').matches ? 'landscape' : 'portrait'
+			}));
 			} finally { await page.close().catch(() => {}); }
 		} catch { /* facts stay empty; identity is then reported as not observable */ }
 		return {

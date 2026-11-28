@@ -2,6 +2,8 @@ import { spawnSync } from 'node:child_process';
 // Real-Chromium integration suites of the three stage engines.
 const files = [
 	'server/qa/engine.integration.test.js',
+	'server/qa/bugFiling.integration.test.js',
+	'server/qa/bugFilingDup.integration.test.js',
 	'server/sqa/sqa.integration.test.js',
 	'server/founder/founder.integration.test.js'
 ];

@@ -756,16 +756,32 @@ test('token usage round-trips on the run row and surfaces in list summaries', as
 		literalCount === 2,
 		`expected exactly 2 literal VALUES expressions (NULL, 0), found ${literalCount} — column/expr imbalance?`
 	);
-	// Param tail after cohort: createdAt(-12), updatedAt(-13), queued_at(-11,
-	// null without queuedAt), paused_at(-10), selected_tests, security_authorization,
-	// then the environment block, then matrix_run_id (trailing, null).
-	assert.equal(runInsert.params[runInsert.params.length - 1], null);          // matrix_run_id
-	assert.equal(runInsert.params[runInsert.params.length - 2], null);          // runtime_facts
-	assert.equal(runInsert.params[runInsert.params.length - 3], null);          // execution_provider_actual
-	assert.equal(runInsert.params[runInsert.params.length - 4], null);          // execution_level_actual
-	assert.equal(runInsert.params[runInsert.params.length - 11], null);         // queued_at
-	assert.equal(runInsert.params[runInsert.params.length - 10], null);         // paused_at
-	assert.equal(runInsert.params[runInsert.params.length - 12].getTime(), new Date(NOW).getTime()); // updated_at
+	// Param tail after cohort, mapped BY COLUMN NAME (parsed from the INSERT
+	// itself) so trailing columns — retried_from_run_id was added after
+	// matrix_run_id and shifted every position — can never break this again.
+	const namedParams = new Map();
+	for (const column of columnList.split(',').map(name => name.trim())) {
+		namedParams.set(column, null);
+	}
+	const tailColumns = (runInsert.text.match(/VALUES \(([\s\S]*?)\)\s*RETURNING/) ?? [])[1]?.split(',') ?? [];
+	// Column list and VALUES expressions correspond 1:1 (literals included).
+	for (let i = 0; i < tailColumns.length; i++) {
+		const expr = tailColumns[i].trim();
+		const column = [...namedParams.keys()][i];
+		if (expr.startsWith('$')) namedParams.set(column, runInsert.params[Number(expr.slice(1)) - 1]);
+	}
+	assert.equal(namedParams.get('matrix_run_id'), null, 'matrix_run_id param');
+	assert.equal(namedParams.get('retried_from_run_id'), null, 'retried_from_run_id param');
+	assert.equal(namedParams.get('runtime_facts'), null, 'runtime_facts param');
+	assert.equal(namedParams.get('execution_provider_actual'), null, 'execution_provider_actual param');
+	assert.equal(namedParams.get('execution_level_actual'), null, 'execution_level_actual param');
+	assert.equal(namedParams.get('queued_at'), null, 'queued_at param');
+	assert.equal(namedParams.get('paused_at'), null, 'paused_at param');
+	assert.equal(
+		namedParams.get('updated_at')?.getTime(),
+		new Date(NOW).getTime(),
+		'updated_at param'
+	);
 
 	// save: token_usage is updated on the run row (append-only usage rows stay untouched).
 	const saveStart = fake.calls.length;

@@ -216,7 +216,7 @@ async function regionVisible(page, selector) {
  * Tests the toggles on one page. `reload()` restores the base state.
  * Returns { candidates, tested, frames: [{label, bytes}] }.
  */
-export async function testInteractions(page, { url, viewport, browser, reload, save, limit = 8, deadline = Infinity }) {
+export async function testInteractions(page, { url, viewport, browser, reload, save, limit = 8, deadline = Infinity, onInteraction }) {
 	const out = [];
 	const filmstrips = [];
 	let tested = 0;
@@ -243,9 +243,13 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 			}
 			await page.waitForTimeout(1050);
 		});
-		const result = await inspect(page, trigger.id);
-		if (!clicked || !result) { await reload(); triggers = await findTriggers(page, limit); continue; }
-		tested++;
+			const result = await inspect(page, trigger.id);
+			if (!clicked || !result) { await reload(); triggers = await findTriggers(page, limit); continue; }
+			tested++;
+			// Phase 11 A (#21820): report the executed interaction (id, selector,
+			// timestamp) to the engine's evidence registry. Never blocks: a
+			// throwing handler is ignored.
+			try { onInteraction?.({ id: trigger.id, selector: trigger.selector, label: trigger.label, ts: Date.now() }); } catch { /* best effort */ }
 		// A control that tried to leave the site or submit data is a link or a submit button:
 		// what follows (spinners, "Failed to fetch") is caused by QASE's block, so it is not graded.
 		const blockedAfter = browser.blocked?.() ?? {};

@@ -32,15 +32,26 @@ function execText(level) {
 	return `exec: ${String(level).toLowerCase().replace(/_/g, '-')}`;
 }
 
-function matches(bug, { search, status, severity }) {
+function matches(bug, { search, status, severity, origin }) {
 	if (status && bug.status !== status) return false;
 	if (severity && bug.severity !== severity) return false;
+	// Phase 11 D: origin filter — 'finding' keeps bugs promoted from a
+	// reviewed finding (they carry the Phase 11 B dedupe fingerprint and a
+	// finding-typed evidence entry), 'manual' keeps hand-filed ones.
+	if (origin === 'finding' && !isFromFinding(bug)) return false;
+	if (origin === 'manual' && isFromFinding(bug)) return false;
 	if (search) {
 		const haystack = [bug.bugNumber, bug.title, bug.category, bug.environmentSnapshot?.device]
 			.filter(Boolean).join(' ').toLowerCase();
 		if (!haystack.includes(search.toLowerCase())) return false;
 	}
 	return true;
+}
+
+/** A bug promoted from a finding carries fingerprint and finding evidence. */
+function isFromFinding(bug) {
+	if (bug?.fingerprint) return true;
+	return Array.isArray(bug?.evidence) && bug.evidence.some(item => item?.type === 'finding');
 }
 
 export { matches as bugMatches };
@@ -52,7 +63,7 @@ export { matches as bugMatches };
 export function createBugView({ api, toast, openRun } = {}) {
 	/** @type {Array<any>} */
 	let bugs = [];
-	const filters = { search: '', status: '', severity: '' };
+	const filters = { search: '', status: '', severity: '', origin: '' };
 	const notify = toast ?? (() => {});
 
 	return {

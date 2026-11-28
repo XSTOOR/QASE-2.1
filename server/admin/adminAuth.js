@@ -4,7 +4,6 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { AuthError, normalizeEmail, validatePassword } from '../auth.js';
 import { verifyTotp, generateTotpSecret, otpauthUri, newRecoveryCode, normalizeRecoveryCode } from './mfa.js';
-import { createAdminThrottle } from './adminThrottle.js';
 
 /**
  * Admin identity service (#21519, Phase 1).
@@ -121,7 +120,6 @@ export function createAdminAuthService(options = {}) {
 	const now = options.now ?? (() => Date.now());
 	const file = options.file ?? ADMIN_FILE;
 	const environment = options.environment ?? process.env;
-	const consumeAdminAttempt = options.adminThrottle ?? createAdminThrottle({ now });
 	const state = { loaded: false, data: { version: 1, admins: [] }, lock: Promise.resolve() };
 
 	async function persist() {
@@ -486,6 +484,6 @@ export function createAdminAuthService(options = {}) {
 		listSessions, revokeSession, revokeAllSessions,
 		enrollMfa, activateMfa, recoveryCodeStatus,
 		provision, listAdmins, setStatus,
-		consumeAdminAttempt, check
+		check
 	};
 }

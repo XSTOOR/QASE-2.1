@@ -64,6 +64,15 @@ function safeErrorResponse(request, response, error, status = 400) {
 	if (error instanceof PublicInputError) {
 		return response.status(error.status).json({ error: error.message });
 	}
+	if (error?.code === 'run_admission_rejected') {
+		// Phase 7 quota admission: a 429 with the actionable quota detail —
+		// never a generic 500 for a deliberate governance rejection.
+		return response.status(error.status ?? 429).json({ error: error.message, quota: error.quota });
+	}
+	if (error?.code?.startsWith('QASE_REVIEW_')) {
+		// Phase 11 C (#21822): review-workflow errors carry their own status.
+		return response.status(error.status ?? 400).json({ error: error.message, code: error.code });
+	}
 	console.error(`[Qase server ${request.qaseRequestId ?? 'no-request-id'}] sanitized route error:`, error?.code ?? error?.message ?? String(error));
 	return response.status(500).json({ error: 'The request could not be completed. Try again.' });
 }
@@ -370,6 +379,30 @@ export function createApplication(options = {}) {
 	// user-session middleware never sees these routes (and vice versa: the
 	// admin cookie grants nothing on normal /api routes).
 	adminApi?.mount(app);
+	// ── Maintenance gate (#21589 Phase 7) ─────────────────────────────
+	// The maintenance flag (admin-managed, approval-gated) blocks the USER
+	// plane only — everything above this line (healthz/readyz/metrics,
+	// Drytis integration, public API, the admin plane itself) stays fully
+	// functional so monitoring, delivery and the turn-it-back-off path never
+	// depend on the gated user surface. Static HTML/SPA assets are allowed
+	// through; the plane is gated at its API boundary instead.
+	const maintenanceGate = options.maintenanceGate;
+	app.use((request, response, next) => {
+		if (!maintenanceGate) { next(); return; }
+		const healthPath = request.path === '/healthz' || request.path === '/readyz' || request.path === '/metrics';
+		const adminPlane = request.path === '/api/admin' || request.path.startsWith('/api/admin/');
+		const drytisPlane = request.path === '/internal' || request.path.startsWith('/internal/');
+		const publicPlane = request.path === '/api/public' || request.path.startsWith('/api/public/');
+		if (request.method === 'GET' || request.method === 'HEAD' || healthPath || adminPlane || drytisPlane || publicPlane) {
+			next(); return; // read traffic and control planes stay up
+		}
+		void (async () => {
+			let state;
+			try { state = await maintenanceGate.state(); } catch { next(); return; }
+			if (state?.on !== true) { next(); return; }
+			response.status(503).json({ error: state.message ?? 'QASE is undergoing maintenance. Please try again shortly.', maintenance: true });
+		})().catch(() => next());
+	});
 	const authService = services.auth;
 	const authRequired = options.authRequired ?? (Boolean(authService)
 		&& String(environment.QASE_AUTH_REQUIRED ?? 'true').toLowerCase() !== 'false');
@@ -1922,6 +1955,17 @@ export function createApplication(options = {}) {
 			const engine = await preflightQaRuntime({ environment, engine: request.body?.engine ?? 'chromium' });
 			const cohort = cohortFor(request.auth?.role).cohort;
 			const scopeSelection = normalizeQaScopeSelection(request.body?.scopeSelection);
+			// Phase 7 quota admission (#21589): reject BEFORE the session exists
+			// when the platform cap or the scope's concurrentRuns policy is full.
+			// Running runs are never touched — this is admission, not eviction.
+			const quotaAdmission = options.quotaAdmission;
+			if (quotaAdmission) {
+				await quotaAdmission.enforceRunAdmission({
+					userId: request.auth?.userId,
+					organizationId: services.tenantContext?.organizationId,
+					projectId: services.tenantContext?.projectId
+				});
+			}
 			const session = await services.runs.create(
 				engine === 'chromium' ? undefined : `QA — ${engine}`,
 				{
@@ -2078,15 +2122,21 @@ export function createApplication(options = {}) {
 		});
 	});
 
-	app.get('/api/findings', async (request, response) => {
+		app.get('/api/findings', async (request, response) => {
 		try {
 			const rawLimit = Number(request.query.limit);
+			// Phase 11 B (#21821): aggregate dedupe is ON by default (cross-run
+			// confirmed duplicates counted once). `dedupe=0|false|off` opts back
+			// into the legacy raw-row view for the per-run tools.
+			const dedupeParam = String(request.query.dedupe ?? '').toLowerCase();
+			const dedupe = ['0', 'false', 'off', 'no'].includes(dedupeParam) ? false : undefined;
 			const findings = await services.runs.aggregateFindings({
 				status: request.query.status,
 				severity: request.query.severity,
 				runId: request.query.run,
 				search: request.query.q,
 				source: request.query.source,
+				dedupe,
 				limit: Number.isSafeInteger(rawLimit) ? rawLimit : undefined
 			});
 			response.json({ findings, serverNow: Date.now() });
@@ -2116,6 +2166,162 @@ export function createApplication(options = {}) {
 			if (error?.code === 'QASE_FINDING_STATUS_INVALID') {
 				return response.status(400).json({ error: error.message });
 			}
+			safeErrorResponse(request, response, error);
+		}
+	});
+
+	// ---------------------------------------------------------------------------
+	// Phase 11 · C (#21822): finding review workflow — a Finding is an
+	// observation; a Bug is a human-confirmed defect. Review state rides the
+	// run record (session.findingReviews) via a checkpointed commit; the bug
+	// tracker's schema and lifecycle are untouched. Mutating actions are
+	// developer+ (viewers/pilots read-only), mirroring the requireOperator
+	// pattern. Ownership scoping identical to the findings PATCH above.
+	// ---------------------------------------------------------------------------
+	const requireDeveloperPlus = (request, response) => {
+		if (request.auth?.role && !['owner', 'admin', 'developer'].includes(request.auth.role)) {
+			response.status(403).json({ error: 'Finding review actions are limited to developers and above.' });
+			return false;
+		}
+		return true;
+	};
+
+	const findingReview = session => session?.mode === 'qa' || session?.mode === 'sqa' || session?.mode === 'founder'
+		? import('./qa/findingReview.js')
+		: Promise.reject(new Error('Review is only available for engine runs.'));
+
+	app.get('/api/sessions/:id/findings/:findingId', async (request, response) => {
+		const session = await requireSession(request, response);
+		if (!session) return;
+		try {
+			const { readReview } = await findingReview(session);
+			const finding = (session.findings ?? []).find(candidate => candidate.id === request.params.findingId);
+			if (!finding) {
+				return response.status(404).json({ error: 'That finding does not exist on this run.' });
+			}
+			// Detail view for the reviewer: finding + review state + the queue
+			// row shape (detection/dedupe surface via aggregate rows).
+			const aggregate = (await services.runs.aggregateFindings({ runId: session.id, limit: 500 }))
+				.find(row => row.id === request.params.findingId);
+			response.set('Cache-Control', 'no-store');
+			response.json({
+				finding: { ...finding, review: readReview(session, finding.id) ?? undefined, linkedBugNumber: readReview(session, finding.id)?.linkedBugNumber ?? finding.linkedBugNumber ?? null },
+				aggregate: aggregate ?? null,
+				session: { id: session.id, title: session.title, mode: session.mode, targetUrl: session.targetUrl, linkedTestCaseId: session.linkedTestCaseId ?? null, environmentId: session.environmentId ?? null }
+			});
+		} catch (error) {
+			safeErrorResponse(request, response, error);
+		}
+	});
+
+	app.post('/api/sessions/:id/findings/:findingId/review', async (request, response) => {
+		const session = await requireSession(request, response);
+		if (!session) return;
+		if (!requireDeveloperPlus(request, response)) return;
+		try {
+			const { applyReviewAction } = await findingReview(session);
+			const finding = (session.findings ?? []).find(candidate => candidate.id === request.params.findingId);
+			if (!finding) {
+				return response.status(404).json({ error: 'That finding does not exist on this run.' });
+			}
+			const input = request.body ?? {};
+			const action = String(input.action ?? '');
+			// For confirm: the linked test case (if any) is fetched read-only so
+			// the reproduction can label AI-inferred expectations.
+			let testCase = null;
+			if (action === 'confirm' && services.testCases && session.linkedTestCaseId) {
+				testCase = await services.testCases.get(session.linkedTestCaseId).catch(() => null);
+			}
+			const result = await applyReviewAction({
+				session,
+				finding,
+				action,
+				actor: { userId: request.auth?.userId ?? null, role: request.auth?.role ?? null },
+				input: { ...input, testCase },
+				hooks: {
+					createBug: services.bugs ? payload => services.bugs.create(payload) : undefined,
+					getBug: services.bugs ? bugNumber => services.bugs.get(bugNumber) : undefined,
+					linkOccurrence: services.runs.linkOccurrence
+				}
+			});
+			// Durable checkpoint: the review state must survive a restart once
+			// acknowledged (same contract as findings themselves).
+			await services.runs.commit(session, 'finding_review', { findingId: finding.id, action, state: result.review.state, bugNumber: result.bugNumber, checkpoint: true });
+			response.json({
+				ok: true,
+				review: result.review,
+				bugNumber: result.bugNumber,
+				bug: result.bug ?? null,
+				idempotent: result.idempotent
+			});
+		} catch (error) {
+			if (error?.code === 'QASE_BUG_INVALID') {
+				return response.status(422).json({ error: error.message, code: error.code });
+			}
+			safeErrorResponse(request, response, error);
+		}
+	});
+
+	app.get('/api/findings/review-queue', async (request, response) => {
+		try {
+			const rawLimit = Number(request.query.limit);
+			const { buildReviewQueue } = await import('./qa/findingReview.js');
+			// Owner-scoped cross-run aggregate (same scoping as GET /api/findings).
+			const rows = await services.runs.aggregateFindings({
+				ownerUserId: request.auth?.userId,
+				limit: 500
+			});
+			// The aggregate row does not carry the per-run review map — hydrate
+			// review state from each run's record (read-only).
+			const reviewByFinding = new Map();
+			for (const row of rows.slice(0, 500)) {
+				const ownerSession = services.runs.get ? await services.runs.get(row.runId).catch(() => null) : null;
+				const review = ownerSession?.findingReviews?.[row.id];
+				if (review) reviewByFinding.set(row.id, review);
+			}
+			const queue = buildReviewQueue(rows.map(row => ({ ...row, review: reviewByFinding.get(row.id) })), {
+				limit: Number.isSafeInteger(rawLimit) ? rawLimit : 100
+			});
+			response.set('Cache-Control', 'no-store');
+			response.json({ queue, total: queue.length, serverNow: Date.now() });
+		} catch (error) {
+			safeErrorResponse(request, response, error);
+		}
+	});
+
+	// Defense in depth: the only bug-creation path from a finding requires a
+	// prior confirmation review record. The review endpoint above is the real
+	// surface; this wrapper exists so programmatic callers cannot skip review.
+	app.post('/api/bugs/from-finding', async (request, response) => {
+		if (!services.bugs) {
+			return response.status(501).json({ error: 'Bug tracking is not available on this instance.' });
+		}
+		if (!requireDeveloperPlus(request, response)) return;
+		try {
+			const { runId, findingId } = request.body ?? {};
+			if (typeof runId !== 'string' || typeof findingId !== 'string') {
+				return response.status(400).json({ error: 'runId and findingId are required.' });
+			}
+			const session = await services.runs.get(runId);
+			if (!session) {
+				return response.status(404).json({ error: 'No such test run.' });
+			}
+			const finding = (session.findings ?? []).find(candidate => candidate.id === findingId);
+			if (!finding) {
+				return response.status(404).json({ error: 'That finding does not exist on this run.' });
+			}
+			const { readReview, FindingReviewError } = await import('./qa/findingReview.js');
+			const review = readReview(session, findingId);
+			if (review?.state !== 'confirmed' || !review?.linkedBugNumber) {
+				const error = new FindingReviewError('This finding has not been confirmed by review yet. Use the review endpoint first.', 'QASE_REVIEW_REQUIRED', 403);
+				throw error;
+			}
+			const bug = await services.bugs.get(review.linkedBugNumber).catch(() => null);
+			if (!bug) {
+				return response.status(404).json({ error: `The linked bug ${review.linkedBugNumber} no longer exists.` });
+			}
+			response.json({ ok: true, bugNumber: review.linkedBugNumber, bug });
+		} catch (error) {
 			safeErrorResponse(request, response, error);
 		}
 	});

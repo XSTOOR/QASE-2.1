@@ -31,7 +31,8 @@ export const HIGH_RISK_OPERATIONS = Object.freeze([
 	'admin.mfa.reset',
 	'admin.suspend_admin',
 	'ai.credentials.change',
-	'settings.high_risk_change'
+	'settings.high_risk_change',
+	'settings.maintenance.toggle'
 ]);
 
 export function isHighRiskOperation(operation) {

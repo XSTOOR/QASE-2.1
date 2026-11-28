@@ -24,7 +24,10 @@ const SECURITY_EVENT_SEVERITY = Object.freeze({
 	admin_suspended: 'warning',
 	admin_mfa_reset: 'critical',
 	admin_role_assigned: 'critical',
-	admin_recovery_code_used: 'warning'
+	admin_recovery_code_used: 'warning',
+	stuck_runs_detected: 'warning',
+	maintenance_enabled: 'critical',
+	maintenance_disabled: 'info'
 });
 
 export function createSecurityEvents(options = {}) {

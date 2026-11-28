@@ -149,14 +149,20 @@ test('authenticate maps a live session to the public admin shape', async () => {
 	assert.ok(!serialized.includes('t'.repeat(40)), 'raw token must not reach SQL');
 });
 
-test('login with unknown email runs the dummy-verification oracle path', async () => {
+test('login with unknown email throws invalid_credentials (oracle parity with local)', async () => {
 	const pool = new FakePool([{ rows: [] }]);
 	const store = createPostgresAdminAuthStore({ pool });
-	const outcome = await store.login({ email: 'ghost@example.com', password: 'whatever-long-password' });
-	assert.equal(outcome.admin, undefined);
-	// No provisional token issued, and BEGIN/COMMIT wrapped the attempt.
+	// Same contract as the local backend: 401 invalid_credentials, never a
+	// distinguishable "no such admin" response.
+	await assert.rejects(
+		() => store.login({ email: 'ghost@example.com', password: 'whatever-long-password' }),
+		error => error.code === 'invalid_credentials' && error.status === 401
+	);
+	// The attempt is wrapped in a transaction that rolls back (no write path
+	// for an unknown account) and the client is released.
 	assert.ok(pool.client.matched('BEGIN').length >= 1);
-	assert.ok(pool.client.matched('COMMIT').length >= 1);
+	assert.ok(pool.client.matched('ROLLBACK').length >= 1);
+	assert.equal(pool.client.released, true);
 });
 
 test('provision rejects requireMfaEnrollment=false with mfa_required', async () => {
@@ -243,4 +249,42 @@ test('unknown role is rejected at provisioning before any write', async () => {
 	assert.ok(pool.client.matched('BEGIN').length === 1);
 	assert.ok(pool.client.matched('ROLLBACK').length === 1);
 	assert.equal(pool.client.calls.filter(call => call.text.startsWith('INSERT')).length, 0);
+});
+
+test('noteLoginFailure persists the counter via the schema columns', async () => {
+	const pool = new FakePool([
+		{ rows: [adminRow({ login_attempts: 2 })] },   // SELECT FOR UPDATE
+		{ rows: [] }                                   // UPDATE
+	]);
+	const store = createPostgresAdminAuthStore({ pool });
+	await store.noteLoginFailure('admin@example.com');
+	const update = pool.client.calls.find(call => call.text.startsWith('UPDATE qase_admins SET'));
+	assert.ok(update, 'noteLoginFailure must persist the counter');
+	// Column list must exist in migration 047 + 052 (schema reconciliation).
+	for (const column of ['login_attempts', 'login_attempt_at', 'mfa_attempts', 'mfa_attempts_at',
+		'recovery_attempts', 'recovery_attempts_at', 'display_name']) {
+		assert.match(update.text, new RegExp(`\\b${column}\\b`), `UPDATE must write ${column}`);
+	}
+	// Counter increment observed in the written values (rowToAdmin read
+	// login_attempts=2, noteLoginFailure increments to 3; the UPDATE binds
+	// parameters in column order — index 9 is login_attempts).
+	assert.equal(update.values[9], 3);
+});
+
+test('noteLoginFailure skips unknown accounts without writing', async () => {
+	const pool = new FakePool([{ rows: [] }]);
+	const store = createPostgresAdminAuthStore({ pool });
+	await store.noteLoginFailure('ghost@example.com');
+	assert.equal(pool.client.calls.filter(call => call.text.startsWith('UPDATE')).length, 0);
+});
+
+test('login throws invalid_credentials on a wrong password (API contract parity)', async () => {
+	const { passwordRecord } = await import('./adminAuth.js');
+	const hash = await passwordRecord('correct-horse-battery');
+	const pool = new FakePool([{ rows: [adminRow({ password_hash: hash })] }]);
+	const store = createPostgresAdminAuthStore({ pool });
+	await assert.rejects(
+		() => store.login({ email: 'admin@example.com', password: 'wrong-password-entirely' }),
+		error => error.code === 'invalid_credentials' && error.status === 401
+	);
 });

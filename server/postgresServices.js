@@ -56,6 +56,10 @@ function createSession(title, now, options = {}) {
 		testCaseId: options.testCaseId,
 		/** #14633 (NI02 Phase 1): matrix run that spawned this session, if any. */
 		matrixRunId: options.matrixRunId,
+		/** Admin control plane (Phase 5): origin run of a retry replay, if any. */
+		retriedFromRunId: typeof options.retriedFromRunId === 'string' ? options.retriedFromRunId : undefined,
+		/** QA scope selection (parity with the local store's createSession). */
+		scopeSelection: normalizeQaScopeSelection(options.scopeSelection) ?? undefined,
 		ownerUserId: options.ownerUserId ?? currentRequestActor()?.actorUserId ?? options.tenantContext?.actorUserId
 	};
 	if (options.drytisIntegration !== undefined) {
@@ -138,7 +142,8 @@ export function createPostgresApplicationServices({
 	hydrateAll = true,
 	now = () => Date.now(),
 	recoverActiveRuns = true,
-	feedbackRepository
+	feedbackRepository,
+	aiPolicyGuard
 }) {
 	if (!repository || typeof repository !== 'object') {
 		throw new TypeError('A PostgreSQL run repository is required.');
@@ -499,6 +504,31 @@ export function createPostgresApplicationServices({
 			ownerUserId: options?.ownerUserId ?? currentRequestActor()?.actorUserId ?? tenantContext?.actorUserId
 		});
 	},
+	/**
+	 * Phase 11 B (#21821): cross-run occurrence append, mirroring the local
+	 * store's linkOccurrence. The original finding's record (in its own run's
+	 * aggregate) gains the occurrence; the original row is never deleted or
+	 * rewritten. Persisted through the same queued event log.
+	 */
+	async linkOccurrence(currentSession, newFinding, originalRef, occurrence) {
+		if (!originalRef?.id) return undefined;
+		const target = originalRef.runId && originalRef.runId !== currentSession.id
+			? await runStore.getAny(originalRef.runId).catch(() => sessions.get(originalRef.runId))
+			: currentSession;
+		if (!target?.findings) return undefined;
+		const stored = target.findings.find(item => item.id === originalRef.id);
+		if (!stored) return undefined;
+		stored.occurrences = [...(Array.isArray(stored.occurrences) ? stored.occurrences : []), occurrence].slice(-50);
+		stored.occurrenceCount = (stored.occurrenceCount ?? 1) + 1;
+		if (target === currentSession) await commit(target, 'finding_occurrence', { findingId: stored.id, occurrence });
+		else {
+			// The original lives in another run: persist through its own queue
+			// when loaded, else the new finding's dedupe metadata carries the link.
+			const queued = queues.has(target.id) ? await enqueue(target.id, () => repository.save(target, { expectedVersion: versions.get(target.id), ...eventActor('session', {}, tenantContext) })).catch(() => undefined) : undefined;
+			publish(target, 'finding_occurrence', { findingId: stored.id, occurrence });
+		}
+		return stored;
+	},
 	markReportPhase(session, phase) {
 		markReportPhase(session, phase);
 	},
@@ -575,6 +605,8 @@ export function createPostgresApplicationServices({
 	const services = createRuntimeApplicationServices(runStore, {
 		auth,
 		deviceRuntime,
+		aiPolicyGuard,
+		tenantContext,
 		feedbackStore: feedbackRepository ?? createPostgresFeedbackRepository({ pool: repository.pool ?? repository, tenantContext })
 	});
 	services.tenantContext = tenantContext;

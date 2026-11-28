@@ -1,5 +1,5 @@
 import { closeBrowser, ensureRuntime, runTurn } from './agent.js';
-import { getPublicConfig, saveConfig, testConnection, withUserConfiguration } from './config.js';
+import { getPublicConfig, getConfig, saveConfig, testConnection, withUserConfiguration } from './config.js';
 import { buildReportMarkdown } from './report.js';
 import { clearSecrets, secretNames, storeSecrets } from './secrets.js';
 import {
@@ -28,12 +28,47 @@ import {
  * as a peer service so account data never enters the run aggregate.
  */
 export function createRuntimeApplicationServices(runStore, options = {}) {
-	async function inWorkspace(work, session) {
+	async function inWorkspace(work, session, candidateModel) {
 		const userId = session?.ownerUserId ?? currentRequestActor()?.actorUserId;
-		if (!userId || !options.auth?.getSettings) return work();
+		// Admin control plane Phase 6: org token quotas + model restrictions are
+		// enforced at the gateway scoping point (the same place per-user config
+		// resolves), BEFORE any model spend. Fail-open on guard absence.
+		if (options.aiPolicyGuard?.enforceTokenQuota) {
+			await options.aiPolicyGuard.enforceTokenQuota({
+				organizationId: options.tenantContext?.organizationId,
+				userId
+			});
+		}
+		const guard = options.aiPolicyGuard;
+		const policyContext = () => ({
+			organizationId: options.tenantContext?.organizationId,
+			userId: session?.ownerUserId ?? currentRequestActor()?.actorUserId ?? userId
+		});
+		const enforceModelPolicy = async candidateModel => {
+			// Org-level model restrictions apply to the MERGED effective config
+			// (the model a run would actually use), evaluated INSIDE
+			// withUserConfiguration so a user-scoped model override is checked
+			// against the org policy too — not just the instance default.
+			// When a candidateModel is supplied (a model being SAVED), it is
+			// checked as well, so users cannot even persist a denied model.
+			if (!guard?.modelDenied) return;
+			const models = [];
+			if (candidateModel) models.push(candidateModel);
+			let effectiveModel;
+			try { effectiveModel = getConfig()?.model; } catch { effectiveModel = undefined; }
+			if (effectiveModel) models.push(effectiveModel);
+			for (const model of models) {
+				if (await guard.modelDenied(model, policyContext())) {
+					throw Object.assign(new Error('This model is restricted for your organization by an administrator.'), { code: 'model_restricted', status: 403 });
+				}
+			}
+		};
+		if (!userId || !options.auth?.getSettings) {
+			return enforceModelPolicy(candidateModel).then(() => work());
+		}
 		const settings = await options.auth.getSettings(userId);
 		if (session) session.userMemory = await options.auth.listMemory(userId);
-		return withUserConfiguration(settings, next => options.auth.saveSettings(userId, next), work);
+		return withUserConfiguration(settings, next => options.auth.saveSettings(userId, next), () => enforceModelPolicy(candidateModel).then(() => work()));
 	}
 	const purgeWorkspace = options.purgeRunWorkspace ?? purgeRunWorkspace;
 	// Phase 21: device runtime manager consulted by every run turn; may be absent.
@@ -80,7 +115,7 @@ export function createRuntimeApplicationServices(runStore, options = {}) {
 		},
 		configuration: {
 			getPublic: () => inWorkspace(getPublicConfig),
-			save: patch => inWorkspace(() => saveConfig(patch)),
+			save: patch => inWorkspace(() => saveConfig(patch), null, patch?.model),
 			testConnection: patch => inWorkspace(() => testConnection(patch))
 		},
 		secrets: {
@@ -185,6 +220,9 @@ export function createRuntimeApplicationServices(runStore, options = {}) {
 		}
 	};
 	if (options.auth) services.auth = options.auth;
+	// Phase 6: the admin plane reads the same management store instance the
+	// enforcement guard uses (never a parallel copy).
+	if (options.aiManagement) services.aiManagement = options.aiManagement;
 	return services;
 }
 
@@ -332,6 +370,27 @@ export function createLocalApplicationServices(options = {}) {
 		},
 		async aggregateFindings(options) {
 			return aggregateFindings({ ...options, ownerUserId: options?.ownerUserId ?? ownerUserId() });
+		},
+		/**
+		 * Phase 11 B (#21821): append a cross-run occurrence to the ORIGINAL
+		 * finding's record (in the original run's session). Pure append —
+		 * never mutates or deletes the original row. Best-effort: a missing
+		 * original leaves the NEW finding's dedupe metadata as the only link.
+		 */
+		async linkOccurrence(currentSession, newFinding, originalRef, occurrence) {
+			if (!originalRef?.id) return undefined;
+			// The original lives in another session (cross-run) or this one.
+			const target = originalRef.runId && originalRef.runId !== currentSession.id
+				? getSession(originalRef.runId, undefined)
+				: currentSession;
+			if (!target?.findings) return undefined;
+			const stored = target.findings.find(item => item.id === originalRef.id);
+			if (!stored) return undefined;
+			stored.occurrences = [...(Array.isArray(stored.occurrences) ? stored.occurrences : []), occurrence].slice(-50);
+			stored.occurrenceCount = (stored.occurrenceCount ?? 1) + 1;
+			persistSoon();
+			emit(target, 'finding_occurrence', { findingId: stored.id, occurrence });
+			return stored;
 		},
 		/** Persist execution-level facts (level/provider/runtime facts) on a run. */
 		async persistExecutionFacts(runId, { executionLevel, executionProviderActual, runtimeFacts } = {}) {

@@ -6,6 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runQaEngine } from './engine.js';
+import { CONFIDENCE_CLASSES } from './classify.js';
 import { startQaLab } from './fixtureSite.js';
 import { qaModelSettings } from './models.js';
 import { storeSecrets, clearSecrets } from '../secrets.js';
@@ -86,6 +87,27 @@ test('engine completes a full run with reasoner and JEV, finding seeded defects 
 		assert.ok(session.findings.every(item => item.fix), 'every finding carries fix guidance for its prompt');
 		assert.ok(session.findings.every(item => item.evidence?.includes('Verified by')));
 		assert.equal(session.hybrid.version, 2);
+		// Phase 11 A (#21820): findings carry structured cross-engine evidence when
+		// the run actually observed corroborating signals (the lab pages emit console
+		// errors and failed requests). At least one finding must cite them.
+		const withRefs = session.findings.filter(item => Array.isArray(item.evidenceRefs) && item.evidenceRefs.length);
+		assert.ok(withRefs.length >= 1, `expected ≥1 finding with evidenceRefs, got ${withRefs.length}/${session.findings.length}`);
+		for (const finding of withRefs) {
+			assert.ok(new Set(finding.evidenceRefs.map(ref => ref.id)).size === finding.evidenceRefs.length, 'evidence ref ids unique');
+			assert.ok(finding.evidenceRefs.every(ref => ref.id && ref.type && Number.isFinite(ref.ts)), 'refs well-formed');
+		}
+		// Phase 11 B (#21821): every finding is classified; a first run against
+		// a fresh fixture has no priors, so dedupe status is absent or 'new'.
+		for (const finding of session.findings) {
+			assert.ok(finding.detection?.confidenceClass, `finding "${finding.title}" missing confidenceClass`);
+			assert.ok(CONFIDENCE_CLASSES.includes(finding.detection.confidenceClass), `unknown class ${finding.detection.confidenceClass}`);
+			assert.ok(finding.detection.severityRationale?.businessImpact, 'missing business impact rationale');
+			assert.ok(finding.processingStatus, 'missing processingStatus');
+			if (finding.dedupe) assert.ok(['new', 'potential_duplicate', 'confirmed_duplicate', 'related'].includes(finding.dedupe.status));
+		}
+		// The seeded-defect lab must NOT classify its verified defects as
+		// environment issues (target reachable throughout).
+		assert.ok(session.findings.every(item => item.detection.confidenceClass !== 'environment_issue'));
 		assert.deepEqual(statuses.at(-1), { status: 'done', detail: undefined });
 	} finally { await lab.close(); }
 });

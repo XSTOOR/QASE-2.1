@@ -6,7 +6,15 @@ import { accountSettingsCodec } from './accountSettings.js';
 import { createAuthThrottle } from './authThrottle.js';
 
 const scrypt = promisify(scryptCallback);
-const AUTH_FILE = path.join(process.cwd(), '.qase', 'auth.json');
+// Resolved lazily from the working directory at call time (the same pattern
+// as server/store.js): tests and embedded deployments chdir into an isolated
+// scratch directory AFTER this module was first imported, and a
+// frozen-at-import path would make them read/write the ambient workspace's
+// .qase/auth.json instead of their own.
+function authFilePath() {
+	return path.join(process.cwd(), '.qase', 'auth.json');
+}
+const AUTH_FILE = authFilePath();
 const PASSWORD_MIN_LENGTH = 8;
 const DUMMY_PASSWORD_HASH = 'scrypt$16384$8$1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 const PASSWORD_MAX_LENGTH = 200;
@@ -243,7 +251,7 @@ async function withLock(state, work) {
 	try { return await work(); } catch (error) { state.data = snapshot; throw error; } finally { release(); }
 }
 
-function createLocalDataStore({ tenantContext, now = () => Date.now(), file = AUTH_FILE } = {}) {
+function createLocalDataStore({ tenantContext, now = () => Date.now(), file = authFilePath() } = {}) {
 	const settingsCodec = accountSettingsCodec({ file });
 	const consumeAuthAttempt = createAuthThrottle({ now });
 	const state = { loaded: false, data: { version: 1, users: [], sessions: [], memory: [] }, lock: Promise.resolve() };
@@ -461,6 +469,70 @@ function findUser(id) { return state.data.users.find(user => user.id === id); }
 		async putMemory(userId, input) { await load(); return withLock(state, async () => { const clean = cleanMemoryInput(input); const timestamp = now(); let entry = (state.data.memory ?? []).find(candidate => candidate.userId === userId && candidate.scope === clean.scope && candidate.key === clean.key); if (!entry && (state.data.memory ?? []).filter(candidate => candidate.userId === userId).length >= 100) throw new AuthError('Memory is limited to 100 entries per account.', 'memory_limit', 400); if (entry) Object.assign(entry, clean, { updatedAt: timestamp }); else { entry = { id: randomUUID(), userId, ...clean, createdAt: timestamp, updatedAt: timestamp }; (state.data.memory ??= []).push(entry); } await persist(); return publicMemory(entry); }); },
 		async deleteMemory(userId, id) { await load(); return withLock(state, async () => { const index = (state.data.memory ?? []).findIndex(entry => entry.userId === userId && entry.id === id); if (index < 0) return false; state.data.memory.splice(index, 1); await persist(); return true; }); },
 		async check() { await load(); return { ready: true, backend: 'local', users: state.data.users.length }; },
+		// Admin control plane (Phase 4): status + session administration.
+		// Suspension takes effect immediately — authenticate() and login()
+		// already reject 'suspended' users on every request, and revoking
+		// sessions here kills live access in the same write.
+		async setUserStatus(userId, status) {
+			await load();
+			return withLock(state, async () => {
+				const user = findUser(userId);
+				if (!user) throw new AuthError('Account not found.', 'not_found', 404);
+				if (!['active', 'suspended'].includes(status)) throw new AuthError('Invalid account status.', 'invalid_status', 400);
+				user.status = status;
+				user.updatedAt = now();
+				if (status === 'suspended') {
+					state.data.sessions = state.data.sessions.filter(session => session.userId !== userId);
+				}
+				await persist();
+				return safeUser(user);
+			});
+		},
+		async listUserSessions(userId) {
+			await load();
+			return state.data.sessions
+				.filter(session => session.userId === userId && session.expiresAt > now())
+				.map(session => ({ id: session.id, createdAt: session.createdAt, expiresAt: session.expiresAt }));
+		},
+		async revokeUserSession(userId, sessionId) {
+			await load();
+			return withLock(state, async () => {
+				const session = state.data.sessions.find(candidate => candidate.userId === userId && candidate.id === sessionId);
+				if (!session) throw new AuthError('Session not found.', 'not_found', 404);
+				state.data.sessions = state.data.sessions.filter(candidate => candidate !== session);
+				await persist();
+				return true;
+			});
+		},
+		async revokeAllUserSessions(userId) {
+			await load();
+			return withLock(state, async () => {
+				const before = state.data.sessions.length;
+				state.data.sessions = state.data.sessions.filter(candidate => candidate.userId !== userId);
+				await persist();
+				return before - state.data.sessions.length;
+			});
+		},
+		// Admin control plane (Phase 4): membership role assignment. The valid
+		// set is the historical owner/admin/developer/viewer set the postgres
+		// CHECK constraint enforces; 'pilot' is invite-only and cannot be
+		// granted here. Changing a role revokes live sessions so the new role
+		// takes effect on the next login (no elevated zombie sessions).
+		async setUserRole(userId, role) {
+			if (!['owner', 'admin', 'developer', 'viewer'].includes(role)) throw new AuthError('Invalid membership role.', 'invalid_role', 400);
+			await load();
+			return withLock(state, async () => {
+				const user = findUser(userId);
+				if (!user) throw new AuthError('Account not found.', 'not_found', 404);
+				if (user.role === role) throw new AuthError(`Account already has the ${role} role.`, 'role_conflict', 409);
+				const previousRole = user.role;
+				user.role = role;
+				user.updatedAt = now();
+				state.data.sessions = state.data.sessions.filter(session => session.userId !== userId);
+				await persist();
+				return Object.freeze({ id: user.id, email: user.email, displayName: user.displayName, role, previousRole, status: user.status });
+			});
+		},
 		async close() { if (state.loaded) await persist(); }
 	};
 }
@@ -714,6 +786,95 @@ export function createPostgresAuthService({ pool, tenantContext, now = () => Dat
 			const existing = await client.query('SELECT id FROM qase_memory_entries WHERE user_id = $1 AND scope = $2 AND key = $3', [userId, clean.scope, clean.key]); if (!existing.rows.length) { const count = await client.query('SELECT COUNT(*)::int AS count FROM qase_memory_entries WHERE user_id = $1', [userId]); if (Number(count.rows[0]?.count ?? 0) >= 100) throw new AuthError('Memory is limited to 100 entries per account.', 'memory_limit', 400); } const result = await client.query(`INSERT INTO qase_memory_entries (id,user_id,organization_id,project_id,key,value,scope,kind) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (user_id,scope,key) DO UPDATE SET value=EXCLUDED.value,kind=EXCLUDED.kind,updated_at=CURRENT_TIMESTAMP RETURNING id,key,value,scope,kind,created_at,updated_at`, [randomUUID(), userId, tenant.organizationId, tenant.projectId, clean.key, clean.value, clean.scope, clean.kind]); const row = result.rows[0]; return publicMemory({ id: row.id, key: row.key, value: row.value, scope: row.scope, kind: row.kind, createdAt: pgDate(row.created_at).toISOString(), updatedAt: pgDate(row.updated_at).toISOString() }); }); },
 		async deleteMemory(userId, id) { if (!USER_ID.test(String(id))) throw new AuthError('Memory entry not found.', 'not_found', 404); return transaction(async client => (await client.query('DELETE FROM qase_memory_entries WHERE id = $1 AND user_id = $2', [id, userId])).rowCount === 1); },
 		async check() { return transaction(async client => { await client.query('SELECT 1'); return { ready: true, backend: 'postgres' }; }); },
+		// Admin control plane (Phase 4): status + session administration.
+		// Same contract as the local store — suspension is enforced by the
+		// login()/authenticate() joins (users.status) and the session revocation
+		// below removes live access in the same transaction.
+		async setUserStatus(userId, status) {
+			if (!['active', 'suspended'].includes(status)) throw new AuthError('Invalid account status.', 'invalid_status', 400);
+			return transaction(async client => {
+				const result = await client.query(
+					`UPDATE users SET status = $2, updated_at = CURRENT_TIMESTAMP
+					 WHERE id = $1 AND EXISTS (
+						 SELECT 1 FROM organization_memberships m
+						 WHERE m.user_id = users.id AND m.organization_id = $3)
+					 RETURNING id, normalized_email AS email, display_name`,
+					[userId, status, tenantContext.organizationId]
+				);
+				if ((result.rowCount ?? 0) === 0) throw new AuthError('Account not found.', 'not_found', 404);
+				if (status === 'suspended') {
+					await client.query('UPDATE qase_auth_sessions SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND revoked_at IS NULL', [userId]);
+				}
+				const row = result.rows[0];
+				return Object.freeze({ id: row.id, email: row.email, displayName: row.display_name ?? undefined, role: undefined });
+			});
+		},
+		async listUserSessions(userId) {
+			return transaction(async client => {
+				const result = await client.query(
+					`SELECT s.id, s.created_at, s.expires_at FROM qase_auth_sessions s
+					 JOIN organization_memberships m ON m.user_id = s.user_id
+					 WHERE s.user_id = $1 AND m.organization_id = $2 AND s.revoked_at IS NULL
+					 AND s.expires_at > CURRENT_TIMESTAMP`,
+					[userId, tenantContext.organizationId]
+				);
+				return (result.rows ?? []).map(row => ({
+					id: row.id,
+					createdAt: row.created_at instanceof Date ? row.created_at.getTime() : Date.parse(row.created_at),
+					expiresAt: row.expires_at instanceof Date ? row.expires_at.getTime() : Date.parse(row.expires_at)
+				}));
+			});
+		},
+		async revokeUserSession(userId, sessionId) {
+			return transaction(async client => {
+				const result = await client.query(
+					`UPDATE qase_auth_sessions s SET revoked_at = CURRENT_TIMESTAMP
+					 WHERE s.id = $1 AND s.user_id = $2 AND s.revoked_at IS NULL AND EXISTS (
+						 SELECT 1 FROM organization_memberships m
+						 WHERE m.user_id = s.user_id AND m.organization_id = $3)`,
+					[sessionId, userId, tenantContext.organizationId]
+				);
+				if ((result.rowCount ?? 0) === 0) throw new AuthError('Session not found.', 'not_found', 404);
+				return true;
+			});
+		},
+		async revokeAllUserSessions(userId) {
+			return transaction(async client => {
+				const result = await client.query(
+					`UPDATE qase_auth_sessions s SET revoked_at = CURRENT_TIMESTAMP
+					 WHERE s.user_id = $1 AND s.revoked_at IS NULL AND EXISTS (
+						 SELECT 1 FROM organization_memberships m
+						 WHERE m.user_id = s.user_id AND m.organization_id = $2)`,
+					[userId, tenantContext.organizationId]
+				);
+				return result.rowCount ?? 0;
+			});
+		},
+		// Admin control plane (Phase 4): same contract as the local store.
+		// The membership CHECK constraint pins owner/admin/developer/viewer;
+		// role changes revoke live sessions in the same transaction.
+		async setUserRole(userId, role) {
+			if (!['owner', 'admin', 'developer', 'viewer'].includes(role)) throw new AuthError('Invalid membership role.', 'invalid_role', 400);
+			return transaction(async client => {
+				const current = await client.query(
+					'SELECT m.role FROM organization_memberships m WHERE m.user_id = $1 AND m.organization_id = $2 FOR UPDATE',
+					[userId, tenantContext.organizationId]
+				);
+				if ((current.rowCount ?? 0) === 0) throw new AuthError('Account not found.', 'not_found', 404);
+				const previousRole = current.rows[0].role;
+				if (previousRole === role) throw new AuthError(`Account already has the ${role} role.`, 'role_conflict', 409);
+				const user = await client.query('SELECT id, normalized_email AS email, display_name, status FROM users WHERE id = $1', [userId]);
+				if ((user.rowCount ?? 0) === 0) throw new AuthError('Account not found.', 'not_found', 404);
+				await client.query(
+					`UPDATE organization_memberships SET role = $2, updated_at = CURRENT_TIMESTAMP
+					 WHERE user_id = $1 AND organization_id = $3`,
+					[userId, role, tenantContext.organizationId]
+				);
+				await client.query('UPDATE qase_auth_sessions SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND revoked_at IS NULL', [userId]);
+				const row = user.rows[0];
+				return Object.freeze({ id: row.id, email: row.email, displayName: row.display_name ?? undefined, role, previousRole, status: row.status });
+			});
+		},
 		async close() {}
 	};
 }

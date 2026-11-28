@@ -254,6 +254,44 @@ export async function auditPage(page, { url, viewport, touch = false, log, save,
 		title: `Page returns HTTP ${log.mainResponse.status}`, url, viewport, actual: `${url} responded with HTTP ${log.mainResponse.status}.`, expected: 'The page loads successfully.',
 		steps: [`Open ${url}`], fix: FIX_GUIDANCE.http_error_page, data: { key: String(log.mainResponse.status) } }));
 
+	// ---------- Phase 11 E (#21824): expected element never rendered ----------
+	// The page successfully fetched same-origin API data but no DOM update
+	// followed. Honest signal: a fetch/XHR that returned 2xx JSON, plus a
+	// probe (after the audit's settle waits) of the DOM for any element the
+	// page copy or conventions tie to that response (id/class/text containing
+	// the response's slug). The /missing-cart fixture is the canonical case.
+	{
+		const dataResponses = (log?.responses ?? []).filter(response =>
+			['xhr', 'fetch'].includes(response.resourceType) && response.status >= 200 && response.status < 300 && response.url.startsWith(origin) && !/favicon/.test(response.url));
+		for (const response of dataResponses.slice(0, 4)) {
+			const path = response.url.replace(origin, '').split('?')[0];
+			const slug = path.split('/').filter(Boolean).pop() ?? '';
+			if (!slug) continue;
+			// The conventional render targets for a "…/order-summary" endpoint.
+			const candidatesForTarget = [slug, slug.replace(/-/g, '_'), slug.replace(/-(\w)/g, (_, c) => c.toUpperCase())];
+			const probe = await page.evaluate(s => {
+				const wanted = document.querySelectorAll('[id],[class]');
+				const present = [];
+				for (const element of wanted) {
+					const idClass = `${element.id} ${[...element.classList].join(' ')}`.toLowerCase();
+					if (s.some(name => idClass.includes(name))) present.push(`${element.tagName.toLowerCase()}${element.id ? `#${element.id}` : ''}`);
+					if (present.length >= 4) break;
+				}
+				return present;
+			}, candidatesForTarget).catch(() => null);
+			if (probe && probe.length === 0) {
+				out.push(candidate({ detector: 'snapshot.missing_expected', category: 'functional', severity: 'high', confidence: 0.8,
+					title: `Data was fetched but never rendered: ${path.slice(0, 100)}`,
+					url, viewport, actual: `The page received a successful response from ${path.slice(0, 120)}, but no element matching the response's target (id or class containing "${slug}") appears in the DOM. Users never see the data.`,
+					expected: 'A successful data response renders its content into the page.',
+					steps: [`Open ${url}`, `Watch the network request to ${path}`, 'Observe the page after the response arrives'],
+					evidence: `HTTP ${response.status} ${response.method} ${path}`,
+					fix: 'Wire the fetch handler to render the response into the page (insert the list/table/summary the design shows), or render an explicit error state when the request fails.',
+					data: { key: `missing_expected:${path}` } }));
+			}
+		}
+	}
+
 	// ---------- Performance ----------
 	if (metrics) {
 		if (metrics.lcpMs > 4000 || metrics.loadMs > 8000) out.push(candidate({ detector: 'page.slow_load', category: 'performance', severity: metrics.lcpMs > 6000 || metrics.loadMs > 12000 ? 'medium' : 'low', confidence: 0.6,
