@@ -6,8 +6,6 @@ import { createOperationalLogger } from './operationalLogger.js';
 import { createConfiguredApplicationServices } from './serviceFactory.js';
 import { createConfiguredDrytisIntegration } from './drytisIntegrationFactory.js';
 import { createPublicApi } from './publicApi.js';
-import { createAdminApi } from './admin/adminApi.js';
-import { createMailer } from './mailer.js';
 import { closeApplicationBrowsers, drainHttpServer, installShutdownHandlers } from './processLifecycle.js';
 import { createRunKeepalive, isRunStatusActive } from './keepalive.js';
 import { createRunResume } from './runResume.js';
@@ -127,18 +125,11 @@ const drytisIntegration = createConfiguredDrytisIntegration({
 });
 
 let shuttingDown = false;
-// Admin control plane: mounted BEFORE the user auth gate (see app.js) and
-// shares its settings store / maintenance gate / quota admission so the user
-// plane enforces the SAME admin-managed policies (one store, one surface).
-const adminApi = createAdminApi({ environment: process.env, logger, services, tenantContext, operations, executionQueue, pool, aiManagement: services.aiManagement, mailer: createMailer({ environment: process.env, logger }) });
 const { app, demoEnabled } = createApplication({
 	services, access, executionQueue, operations, logger,
 	inviteService: createInviteService(),
 	drytisIntegrationApi: drytisIntegration?.api,
 	publicApi: createPublicApi({ environment: process.env, services, logger }),
-	adminApi,
-	maintenanceGate: adminApi.maintenanceGate,
-	quotaAdmission: adminApi.quotaAdmission,
 	drytisDelivery: drytisIntegration ? {
 		deliveryClient: drytisIntegration.deliveryClient,
 		ticketsTarget: drytisIntegration.ticketsTarget,

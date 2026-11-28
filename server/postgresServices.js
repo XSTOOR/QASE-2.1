@@ -142,8 +142,7 @@ export function createPostgresApplicationServices({
 	hydrateAll = true,
 	now = () => Date.now(),
 	recoverActiveRuns = true,
-	feedbackRepository,
-	aiPolicyGuard
+	feedbackRepository
 }) {
 	if (!repository || typeof repository !== 'object') {
 		throw new TypeError('A PostgreSQL run repository is required.');
@@ -605,7 +604,6 @@ export function createPostgresApplicationServices({
 	const services = createRuntimeApplicationServices(runStore, {
 		auth,
 		deviceRuntime,
-		aiPolicyGuard,
 		tenantContext,
 		feedbackStore: feedbackRepository ?? createPostgresFeedbackRepository({ pool: repository.pool ?? repository, tenantContext })
 	});

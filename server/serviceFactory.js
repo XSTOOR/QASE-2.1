@@ -8,9 +8,6 @@ import { createRedisEventTransport } from './redisEvents.js';
 import { createPostgresExecutionQueue } from './postgres/executionQueue.js';
 import { createDistributedApiAgent } from './distributedExecution.js';
 import { createDistributedSecrets } from './distributedSecrets.js';
-// Admin control plane Phase 6: AI policy guard enforces org model
-// restrictions + token quotas at the gateway scoping point (inWorkspace).
-import { createAiManagementStore, createAiPolicyGuard } from './admin/aiManagement.js';
 import { createLocalAuthService, createPostgresAuthService } from './auth.js';
 import { createEnvironmentService, createLocalEnvironmentBackend } from './environmentService.js';
 import { registerCatalogProvider } from './catalogProviderRegistry.js';
@@ -139,10 +136,7 @@ export async function createConfiguredApplicationServices(options = {}) {
 		const deviceRuntime = options.createDeviceRuntimeManager?.() ?? createDeviceRuntimeManager({
 			providers: runtimeProviders
 		});
-		// Phase 6: dual-backend AI policy store (local JSON) + enforcement guard.
-		const aiManagement = options.createAiManagementStore?.() ?? createAiManagementStore({ environment: process.env, logger: options.logger });
-		const aiPolicyGuard = createAiPolicyGuard({ runsProvider: () => services?.runs, environment: process.env, logger: options.logger, store: aiManagement });
-		const services = (options.createLocalServices ?? createLocalApplicationServices)({ tenantContext, deviceRuntime, aiPolicyGuard, aiManagement });
+		const services = (options.createLocalServices ?? createLocalApplicationServices)({ tenantContext, deviceRuntime });
 		services.tenantContext = tenantContext;
 		await services.auth?.load?.();
 		await services.runs.load();
@@ -244,17 +238,12 @@ export async function createConfiguredApplicationServices(options = {}) {
 		const deviceRuntime = options.createDeviceRuntimeManager?.() ?? createDeviceRuntimeManager({
 			providers: runtimeProviders
 		});
-		// Phase 6: postgres-backed AI policy store (migrations 049/050) +
-		// enforcement guard; quota consumption reads the real run repository.
-		const aiManagement = options.createAiManagementStore?.() ?? createAiManagementStore({ environment: process.env, logger: options.logger, pool });
-		const aiPolicyGuard = createAiPolicyGuard({ runsProvider: () => services?.runs, environment: process.env, logger: options.logger, store: aiManagement });
 		services = (options.createPostgresServices ?? createPostgresApplicationServices)({
 			repository,
 			tenantContext,
 			deviceRuntime,
-			 eventTransport,
+			eventTransport,
 			auth,
-			aiPolicyGuard,
 			hydrateAll: executionMode !== 'distributed',
 			recoverActiveRuns: executionMode === 'distributed' ? false : recoverPostgresRunsOnStartup(environment)
 		});
