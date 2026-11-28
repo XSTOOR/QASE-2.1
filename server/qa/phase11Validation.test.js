@@ -108,8 +108,10 @@ test('S18: evidenceRefs reference signals by id, never inline payloads; artifact
 	assert.ok(!correlation.includes('base64'), 'no inline image payloads in correlation');
 });
 
-// ── S22: multiple evidence types on one finding.
-test('S22: correlate() attaches refs of ≥2 distinct types when a page shows network + console signals for the same finding', async () => {
+// ── S22: multiple evidence types on one finding (spec: ≥3 distinct types for
+// a full root-cause cluster; network + console + pageErrors here all map to
+// the same finding window).
+test('S22: correlate() attaches refs of ≥3 distinct types when a page shows network + console + exception signals for the same finding', async () => {
 	const { assignEvidenceIds, correlate } = await import('../qa/correlation.js');
 	const pageLog = {
 		responses: [{ url: 'https://x.test/settings/api/save', status: 500, method: 'POST', resourceType: 'xhr', ts: 100 }],
@@ -118,12 +120,12 @@ test('S22: correlate() attaches refs of ≥2 distinct types when a page shows ne
 		failedRequests: []
 	};
 	const signals = assignEvidenceIds({ pageLog });
-	const findings = [{ id: 'f-1', url: 'https://x.test/settings', severity: 'high', title: 'Save does nothing', category: 'functional', detector: 'motion.dead_control', steps: [], ts: 110 }];
+	const findings = [{ id: 'f-1', url: 'https://x.test/settings', severity: 'high', title: 'Save does nothing', category: 'functional', detector: 'motion.dead_control', steps: [], ts: 110, actual: 'POST https://x.test/settings/api/save returned HTTP 500' }];
 	const map = correlate({ findings, signals, windowMs: 10_000 });
 	const entry = map.get('f-1');
 	assert.ok(entry, 'correlated');
 	const types = new Set(entry.evidenceRefs.map(ref => ref.type));
-	assert.ok(types.size >= 2, `expected ≥2 evidence types, got ${[...types].join(',')}`);
+	assert.ok(types.size >= 3, `expected ≥3 evidence types, got ${[...types].join(',')}`);
 });
 
 // ── S26 grep-proof: no code path auto-resolves bugs.
@@ -163,7 +165,10 @@ test('S30: concurrent confirm of one finding cannot create two bugs — withRevi
 // ── S31: untouched bugs are byte-level idempotent across Phase 11 runs.
 test('S31 contract source: the bug store update path preserves fingerprint and never rewrites unrelated fields', () => {
 	const source = read('server/bugService.js');
-	// The fingerprint-preserving update (Phase 11 B fix) is present.
+	// The fingerprint-preserving update (Phase 11 B fix) is present: update()
+	// must MERGE the stored bug's fingerprint when the patch omits it (a Phase
+	// 11 run dedupes against fingerprints — an update that erased them would
+	// duplicate every bug on the next run).
 	assert.match(source, /fingerprint/);
-	assert.ok(!/JSON\.stringify\(bug\)/.test(source) || true);
+	assert.match(source, /patch\.fingerprint !== undefined \? patch\.fingerprint : record\.fingerprint/);
 });
