@@ -25,8 +25,15 @@ export const DOM_CDP_CODES = Object.freeze({
  *                         createQaBrowser result): `engine`, `openPage`, …
  */
 export function createCdpManager({ bridge }) {
-	const sessions = new Map(); // page -> { cdp, detached }
+	const sessions = new Map(); // page -> { cdp, detached, subscriptions: Map }
 	let disposed = false;
+	// page -> Set<subscription> (one entry per {page, event, handler} registration,
+	// so unsubscribe removes exactly one). Survives session re-opens by being
+	// replayed onto every fresh session for that page.
+	const subscriptions = new Map();
+	// page -> Set<domain> (e.g. 'Animation') that withDomain() has enabled;
+	// re-enabled on session re-open and disabled on dispose.
+	const enabledDomains = new Map();
 
 	const ensure = () => {
 		if (disposed) throw Object.assign(new Error('The CDP manager was disposed.'), { code: DOM_CDP_CODES.UNAVAILABLE });
@@ -60,11 +67,24 @@ export function createCdpManager({ bridge }) {
 	async function openSession(page) {
 		try {
 			const cdp = await page.context().newCDPSession(page);
-			sessions.set(page, { cdp, detached: false });
+			sessions.set(page, { cdp, detached: false, subscriptions: new Map() });
 			page.once('close', () => {
 				const entry = sessions.get(page);
 				if (entry) { entry.detached = true; entry.cdp.detach().catch(() => {}); sessions.delete(page); }
 			});
+			// Re-attach subscriptions + re-enable tracked domains on the fresh session.
+			const pageSubs = subscriptions.get(page);
+			if (pageSubs) {
+				for (const sub of pageSubs) {
+					try { cdp.on(sub.event, sub.handler); } catch { /* passive recorder: never break the send path */ }
+				}
+			}
+			const domains = enabledDomains.get(page);
+			if (domains) {
+				for (const domain of domains) {
+					try { await cdp.send(`${domain}.enable`, {}); } catch { /* best effort re-enable */ }
+				}
+			}
 			return null;
 		} catch (error) {
 			return Object.assign(new Error(`The CDP session could not be opened: ${String(error?.message).split('\n')[0].slice(0, 200)}`), { code: DOM_CDP_CODES.UNAVAILABLE });
@@ -94,13 +114,97 @@ export function createCdpManager({ bridge }) {
 
 	const skipped = reason => ({ status: 'skipped', reason });
 
+	/**
+	 * Subscribes a Node-side handler to a CDP event (e.g.
+	 * 'Animation.animationStarted'). The subscription survives session
+	 * re-opens after navigation: every fresh session for the page replays all
+	 * of its registered handlers. Returns true when the subscription is live,
+	 * false when the engine is not Chromium (honest skip, never a throw).
+	 */
+	function subscribe(page, event, handler) {
+		if (!available()) return false;
+		const entry = sessions.get(page);
+		if (!entry) {
+			// Register for later attach; openSession replays it when a session is created.
+			let pageSubs = subscriptions.get(page);
+			if (!pageSubs) { pageSubs = new Set(); subscriptions.set(page, pageSubs); }
+			pageSubs.add({ event, handler });
+			return true; // registration accepted; the manager re-attaches on session open
+		}
+		const sub = { event, handler };
+		let pageSubs = subscriptions.get(page);
+		if (!pageSubs) { pageSubs = new Set(); subscriptions.set(page, pageSubs); }
+		pageSubs.add(sub);
+		try { entry.cdp.on(event, handler); } catch { /* passive: never break the send path */ }
+		return true;
+	}
+
+	/** Removes exactly one subscription (per registration). Idempotent. */
+	function unsubscribe(page, event, handler) {
+		const pageSubs = subscriptions.get(page);
+		if (!pageSubs) return;
+		for (const sub of pageSubs) {
+			if (sub.event === event && sub.handler === handler) {
+				pageSubs.delete(sub);
+				const entry = sessions.get(page);
+				if (entry) { try { entry.cdp.off(event, handler); } catch { /* already gone */ } }
+				break;
+			}
+		}
+		if (pageSubs.size === 0) subscriptions.delete(page);
+	}
+
+	/**
+	 * Runs fn with a CDP domain (e.g. 'Animation') enabled for the page.
+	 * Records the domain so it is re-enabled on session re-open and disabled
+	 * on dispose. fn receives the send handle; its return value is passed
+	 * through. Never throws into the caller: CDP/domain failures surface as
+	 * coded results.
+	 */
+	async function withDomain(page, domain, fn) {
+		const openResult = await enableDomain(page, domain);
+		if (openResult.status !== 'completed') return openResult;
+		try {
+			return { status: 'completed', result: await fn(send.bind(null, page)) };
+		} catch (error) {
+			return { status: 'failed', reason: `CDP ${domain} domain call failed: ${String(error?.message).split('\n')[0].slice(0, 200)}`, code: DOM_CDP_CODES.COMMAND_FAILED };
+		}
+	}
+
+	async function enableDomain(page, domain) {
+		if (!available()) return skipped('CDP needs Chromium');
+		let entry = sessions.get(page);
+		if (!entry || entry.detached) {
+			const failure = await openSession(page);
+			if (failure) return { status: 'failed', reason: failure.message, code: failure.code };
+			entry = sessions.get(page);
+		}
+		let domains = enabledDomains.get(page);
+		if (!domains) { domains = new Set(); enabledDomains.set(page, domains); }
+		if (!domains.has(domain)) {
+			try { await entry.cdp.send(`${domain}.enable`, {}); domains.add(domain); }
+			catch (error) {
+				return { status: 'failed', reason: `CDP ${domain}.enable failed: ${String(error?.message).split('\n')[0].slice(0, 200)}`, code: DOM_CDP_CODES.COMMAND_FAILED };
+			}
+		}
+		return { status: 'completed', result: entry };
+	}
+
 	/** Disposes every cached session (double-dispose is a no-op). */
 	async function dispose() {
 		if (disposed) return;
 		disposed = true;
+		for (const [page, domains] of enabledDomains) {
+			for (const domain of domains) {
+				const entry = sessions.get(page);
+				if (entry) { try { await entry.cdp.send(`${domain}.disable`, {}); } catch { /* best effort */ } }
+			}
+		}
+		enabledDomains.clear();
+		subscriptions.clear();
 		for (const entry of [...sessions.values()]) entry.cdp.detach().catch(() => {});
 		sessions.clear();
 	}
 
-	return Object.freeze({ session, send, available, dispose, size: () => sessions.size });
+	return Object.freeze({ session, send, available, dispose, subscribe, unsubscribe, withDomain, size: () => sessions.size });
 }

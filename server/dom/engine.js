@@ -94,6 +94,28 @@ export async function runDomInspection({ session, runStore, bridge, page, url, l
 
 	// 3. Inventory filter + selectors + validation + diagnostics.
 	const inventory = criticalFailure ? null : filterInventory(extraction.records);
+	// 3a. Selector generation happens BEFORE validation so the counts reflect
+	// the selectors actually stored on the records. Without this step the
+	// validation pass had nothing to count (records carry no cssSelector from
+	// extraction) and every element was left "unvalidated" — a real gap that
+	// hid ambiguous/duplicate-selector diagnostics.
+	if (!criticalFailure && inventory) {
+		const duplicateIds = new Set();
+		const idOwners = new Map();
+		for (const record of inventory.inventory) {
+			const id = record.attributes?.id;
+			if (!id) continue;
+			const owners = idOwners.get(id) ?? [];
+			owners.push(record.elementId);
+			idOwners.set(id, owners);
+		}
+		for (const [id, owners] of idOwners) if (owners.length > 1) duplicateIds.add(id);
+		const siblingCounts = new Map();
+		for (const record of inventory.inventory) {
+			record.cssSelector = buildCssSelector(record, { duplicateIds, siblingCounts }).selector;
+			record.xpathSelector = buildXPath(record, { duplicateIds, siblingCounts })?.selector ?? '';
+		}
+	}
 	const validation = criticalFailure ? new Map() : await validateSelectors(page, inventory?.inventory ?? [], { sample: effectiveLimits.sample }).catch(() => new Map());
 	const diagnostics = criticalFailure ? [] : identificationDiagnostics(extraction.records, validation);
 

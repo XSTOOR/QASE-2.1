@@ -13,7 +13,7 @@
     "worker": "node server/worker.js",
     "control-plane": "node server/controlPlane/index.js",
     "cell-heartbeat": "node server/cellHeartbeatController.js",
-    "test": "node --test --test-concurrency=2 server/*.test.js server/admin/*.test.js server/qa/*.test.js server/sqa/*.test.js server/founder/*.test.js server/dom/*.test.js server/postgres/*.test.js server/controlPlane/*.test.js public/*.test.js",
+    "test": "node --test --test-concurrency=2 server/*.test.js server/admin/*.test.js server/qa/*.test.js server/sqa/*.test.js server/founder/*.test.js server/dom/*.test.js server/functional/*.test.js server/dynamic/*.test.js server/postgres/*.test.js server/controlPlane/*.test.js public/*.test.js",
     "validate:matrix": "node scripts/validate-matrix.mjs",
     "db:migrate": "node scripts/migrate.mjs",
     "control:db:migrate": "node scripts/migrate-control-plane.mjs",

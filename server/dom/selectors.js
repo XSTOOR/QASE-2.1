@@ -46,8 +46,14 @@ export function buildCssSelector(element, context = {}) {
 	}
 
 	// 4. Text content for anchors/buttons (unique text short enough to be stable).
+	// Real CSS: :nth-of-type scoped attribute-free text selectors are not
+	// expressible in querySelectorAll, so text matching falls to XPath; the
+	// CSS strategy here is a positional path and the TEXT selector is stored
+	// via buildXPath. Playwright :has-text() would be queryable by the actor
+	// but NOT by the passive querySelectorAll validation — keep the stored
+	// CSS selector always document-queryable.
 	if (['a', 'button'].includes(tag) && element.text && element.text.length <= MAX_TEXT_IN_SELECTOR && !/["\\]/.test(element.text)) {
-		return { selector: `${tag}:has-text(${JSON.stringify(element.text)})`, strategy: 'text' };
+		return { selector: buildPath(element, context), strategy: 'path', textMatch: element.text };
 	}
 
 	// 5. Positional path (medium reliability): port of pageAudit cssPath.
