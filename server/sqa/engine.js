@@ -35,6 +35,8 @@ import { applyUsage } from '../usageCapture.js';
 import { createComplianceAgent, sqaModelSettings } from './agent.js';
 import { browsingTools, recordProductTool, selectFrameworksTool, defineRequirementsTool, recordResultTool, finishTool, renumber } from './tools.js';
 import { collectEvidence } from './evidence.js';
+import { attachFunctionalMonitor, functionalEnabled } from '../functional/functionalBridge.js';
+import { attachDynamicMonitor, dynamicEnabled } from '../dynamic/dynamicBridge.js';
 import { PRODUCT_CATEGORIES, EVIDENCE_KINDS, EVIDENCE_FIX, baselineFrameworks, baselineRequirements, fallbackRequirementsFor } from './catalog.js';
 import { buildSqaReport, requirementFindings } from './report.js';
 
@@ -194,10 +196,31 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 	let cookies = [];
 	const primary = primaryProfile(session);
 	const pageDossier = [];
+	// Functional interaction monitor (Phase 7): opt-in only, default OFF.
+	// SQA is read-only (allowWrites: false) — the functional cycle is bounded
+	// to safe read-only interactions; no form submissions ever.
+	let functionalBridge = null;
+	// Dynamic DOM/SPA/animation monitor (Phase 8): opt-in only, default OFF.
+	// Fully passive — no interactions at all, read-only observation.
+	let dynamicBridge = null;
 
 	try {
 		await runStore.setStatus(session, 'running', 'Assessing compliance');
-		browser = await createQaBrowser({ session, allowWrites: false, env, publishFrame: frame => { try { runStore.publish?.(session, 'frame', { frame }); } catch { /* live view is best effort */ } } });
+		browser = await createQaBrowser({
+			session, allowWrites: false, env, runId: session.id,
+			logger: { info: (event, fields) => console.info(JSON.stringify({ event, run: session.id, ...fields })) },
+			publishFrame: frame => { try { runStore.publish?.(session, 'frame', { frame }); } catch { /* live view is best effort */ } }
+		});
+		functionalBridge = attachFunctionalMonitor({
+			enabled: functionalEnabled(env, 'sqa'),
+			session, runStore, browser, env,
+			authorization: {}, // SQA mode never authorizes form submissions.
+			options: { maxScenarios: 20 },
+		});
+		dynamicBridge = attachDynamicMonitor({
+			enabled: dynamicEnabled(env, 'sqa'),
+			session, runStore, browser, env,
+		});
 		if (record) record.bridge = { getLastFrame: () => browser?.getLastFrame(), stopFrames: () => browser?.stopFrames() };
 		fetchImpl = browser.guardedFetch(probeFetch);
 		if (!await browser.policyAllows(session.targetUrl, true)) throw Object.assign(new Error('The target is blocked by the browser safety policy (private or reserved network address).'), { policyBlocked: true });
@@ -212,6 +235,8 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 			agent = createComplianceAgent({
 				session, model, rootDir,
 				tools: [...browse.tools, recordProductTool(state), selectFrameworksTool(state), defineRequirementsTool(state), recordResultTool(state), finishTool(state)],
+				// Phase 6: the sqa_a11y_probe tool (measured accessibility
+				// evidence) is available in the test stage only.
 				onUsage: usage => { state.models.reasoner.calls++; void flushUsage({ ...usage, model: model.model }); },
 				onPart: part => { if (part.type === 'reasoning' || part.type === 'chat_text') void progress(String(part.content).replace(/\s+/g, ' ').slice(-150)); },
 				onWebResult: (name, input, result) => {
@@ -272,6 +297,40 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 		});
 		if (!state.mainResponse) throw Object.assign(new Error('target_unreachable'), { expected: true });
 		mainResponse ??= state.mainResponse;
+
+		// Functional interaction cycle (Phase 7): opt-in only, read-only
+		// bounded interactions on the start page. Fire-and-guarded — never
+		// changes this assessment's outcomes.
+		if (functionalBridge && !stopped()) {
+			try {
+				const opened = await browser.openPage(primary);
+				try {
+					await browser.goto(opened.page, session.targetUrl, opened.log, { quietMs: 1200 }).catch(() => {});
+					await functionalBridge.captureFunctional({ page: opened.page, url: session.targetUrl }).catch(() => {});
+				} finally {
+					await opened.page?.close().catch(() => {});
+				}
+			} catch (error) {
+				console.warn('[sqa-engine] functional cycle failed:', error?.message);
+			}
+		}
+
+		// Dynamic DOM/SPA/animation cycle (Phase 8): opt-in only, fully
+		// passive on the start page. Fire-and-guarded — never changes this
+		// assessment's outcomes.
+		if (dynamicBridge && !stopped()) {
+			try {
+				const opened = await browser.openPage(primary);
+				try {
+					await browser.goto(opened.page, session.targetUrl, opened.log, { quietMs: 1200 }).catch(() => {});
+					await dynamicBridge.captureDynamic({ page: opened.page, url: session.targetUrl }).catch(() => {});
+				} finally {
+					await opened.page?.close().catch(() => {});
+				}
+			} catch (error) {
+				console.warn('[sqa-engine] dynamic cycle failed:', error?.message);
+			}
+		}
 		await say(`The site is up (HTTP ${state.mainResponse.status}). I read ${plural(pageDossier.length, 'key page')}: ${pageDossier.slice(0, 8).map(page => `\`${pathOf(page.url)}\``).join(', ')}.${state.loginWall ? ' The start page is a sign-in screen.' : ''}`, { id: `sqa-open-${state.startedAt}` });
 
 		// 2. Sign-in when there is a wall (or an account was supplied).
@@ -376,7 +435,7 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 				const evidenceList = state.evidence.map(item => `${item.id} [${item.status}] ${item.title}: ${item.detail}`).join('\n').slice(0, 9000);
 				await agent.runStage({
 					signal, deadline, maxToolCalls: Math.min(90, open().length * 4 + 10), finish: 'sqa_record_result', nudges: 1,
-					isDone: () => open().length === 0, tools: ['sqa_open', 'sqa_click', 'sqa_type', 'sqa_scroll', 'sqa_press', 'web_fetch', 'sqa_record_result'],
+					isDone: () => open().length === 0, tools: ['sqa_open', 'sqa_click', 'sqa_type', 'sqa_scroll', 'sqa_press', 'sqa_a11y_probe', 'web_fetch', 'sqa_record_result'],
 					task: `Step 4: test the open requirements on ${session.targetUrl} and record every one with sqa_record_result.\nWork like an auditor: open the relevant page (privacy policy, sign-up, consent banner, footer, help, course pages…), check exactly what the requirement says, and record pass / fail / partial with what you observed and the page. For requirements that need internal documents, record needs_documents. If a requirement turns out not to apply, record not_applicable and say why. Form submissions are blocked by the host, so judge forms by their content, labels, notices and client-side behaviour.\nProduct: ${product.subcategory || product.category} — ${product.summary}\nMeasured evidence you can cite (ids):\n${evidenceList}\n\nOpen requirements:\n${open().map(item => `${item.id} [${item.method}] ${state.frameworks.find(entry => entry.id === item.frameworkId)?.name} ${item.clause}: ${item.title} — check: ${item.check}`).join('\n')}`
 				});
 			}
@@ -400,6 +459,8 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 		if (record) record.qaAnswer = undefined;
 		if (session.pendingQuestion?.kind === 'qa_credentials') { session.pendingQuestion = undefined; try { await runStore.commit(session, 'question', { question: null }); } catch { /* best effort */ } }
 		await browse?.close?.().catch?.(() => {});
+		await functionalBridge?.dispose().catch(() => {});
+		await dynamicBridge?.dispose().catch(() => {});
 		await browser?.close().catch(() => {});
 	}
 

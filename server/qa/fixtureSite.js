@@ -41,7 +41,12 @@ export const SEEDED_DEFECTS = [
 	{ id: 'cors', detector: 'security.cors_reflection', where: 'headers' },
 	{ id: 'secret', detector: 'security.client_secret', where: '/static/app.js' },
 	{ id: 'version', detector: 'security.version_disclosure', where: 'headers' },
-	{ id: 'jquery', detector: 'security.vulnerable_library', where: '/' }
+	{ id: 'jquery', detector: 'security.vulnerable_library', where: '/' },
+	// Phase 11 E (#21824) fixtures — three new pages, each seeded with one
+	// specific defect the 32-scenario suite needs on real pages.
+	{ id: 'dup_ids', detector: 'page.duplicate_ids', where: '/broken-ids' },
+	{ id: 'missing_element', detector: 'snapshot.missing_expected', where: '/missing-cart' },
+	{ id: 'disabled_control', detector: 'page.unexplained_disabled', where: '/stuck-checkout' }
 ];
 
 const layout = (title, body, { head = '', lang = 'en' } = {}) => `<!doctype html><html${lang ? ` lang="${lang}"` : ''}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title>
@@ -82,6 +87,7 @@ const HOME = `<header><a href="/">Lab</a><button id="products-toggle" aria-expan
 <div id="products-menu"><a href="/clean">Widgets</a><br><a href="/clean">Gadgets</a><br><a href="/clean">Gizmos</a></div>
 <button id="menu-toggle" aria-expanded="false" aria-label="Open menu">☰ Menu</button><a href="/contact">Contact</a><a href="/search?q=widgets">Search</a><a href="/missing-page">Pricing</a><a href="/product?id=1">Top product</a><a href="/login">Sign in</a></header>
 <div id="side-menu"><a href="/clean">Account</a><a href="/clean">Orders</a><a href="/clean">Settings</a></div>
+<header><a href="/broken-ids">Broken ids demo</a><a href="/missing-cart">Checkout demo</a><a href="/stuck-checkout">Stuck checkout demo</a></header>
 <main>
 <div class="content-panel"><p>Featured content panel that sits above the products dropdown.</p></div>
 <section class="hero"><h1>Welcome to the QA Lab</h1><p class="sub">The fastest way to ship quality</p></section>
@@ -123,6 +129,40 @@ const CLEAN = `<header><a href="/">Lab</a><a href="/clean">Clean page</a></heade
 <p><button type="button" class="pseudo-cta" onclick="this.blur()">Get started</button></p>
 <p><label for="pw">Password</label> <span class="pw-wrap"><input id="pw" type="password" autocomplete="current-password"><button type="button" class="pw-eye" aria-label="Show password" onclick="var f=document.getElementById('pw');f.type=f.type==='password'?'text':'password'">◉</button></span></p>
 <p><button type="button" class="handoff" onclick="this.classList.add('busy');location.href='https://accounts.example.invalid/oauth'">Continue with Google</button> <button type="button" class="handoff" onclick="this.classList.add('busy');location.href='https://docs.example.invalid/'">Docs</button></p></main>`;
+
+// ── Phase 11 E (#21824) fixture pages ──────────────────────────────
+// Each seeds exactly one defect the 32-scenario suite needs on a real page.
+
+// (1) Duplicate HTML ids: two sections render the same component with the
+// same hardcoded id, plus a label pointing at it (targeting whichever the
+// browser picks — the classic wrong-element bug).
+const BROKEN_IDS = `<header><a href="/">Lab</a></header><main><h1>Broken ids page</h1>
+<section><h2>Search</h2><label for="query">Query</label><input id="query" name="query"><button class="btn">Search</button></section>
+<section><h2>Filters</h2><label for="query">Filter term</label><input id="query" name="filter"><button class="btn">Apply</button></section>
+<p>Two sections reuse id="query": label, aria and scripts target whichever element the browser resolves first.</p></main>`;
+
+// (2) Missing expected DOM element: the checkout page documents (data-qase
+// attributes are NOT used — this is the plain page) a cart summary that the
+// template promises but the render omits. The UI still shows the "Continue
+// to payment" button, so the flow silently skips the summary step.
+const MISSING_CART = `<header><a href="/">Lab</a></header><main><h1>Checkout</h1>
+<p>Your order:</p>
+<button class="btn" id="continue-payment">Continue to payment</button>
+<p>Expected: an order summary table with items, prices and the total appears here before the continue button.</p>
+<script>
+// The summary is fetched but never rendered — a silent render failure.
+fetch('/api/order-summary').then(function (response) { if (response.ok) { /* never inserts the #order-summary table */ } }).catch(function () {});
+</script></main>`;
+
+// (3) Unexplained disabled control: the primary checkout action is disabled
+// with no explanation — no aria-describedby, no hint text, no error state.
+const STUCK_CHECKOUT = `<header><a href="/">Lab</a></header><main><h1>Stuck checkout</h1>
+<form action="/contact" method="get">
+<label for="email">Email</label><input id="email" name="email" type="email" required>
+<label for="card">Card number</label><input id="card" name="card" required>
+<button class="btn" id="pay" type="submit" disabled>Pay now</button>
+</form>
+<p>The Pay button is permanently disabled with no explanation: nothing tells the user what is missing or wrong.</p></main>`;
 
 const CONTACT = `<header><a href="/">Lab</a></header><main><h1>Contact us</h1>
 <form action="/contact" method="post" novalidate>
@@ -202,6 +242,9 @@ export function labHandler(request, response, { prefix = '' } = {}) {
 			response.setHeader('Set-Cookie', 'sessionid=lab-session-1234; Path=/');
 			return html(rewrite(layout('QA Lab', HOME, { head: HOME_HEAD, lang: '' })));
 		case '/clean': return html(rewrite(layout('Clean page', CLEAN)));
+		case '/broken-ids': return html(rewrite(layout('Broken ids', BROKEN_IDS)));
+		case '/missing-cart': return html(rewrite(layout('Checkout', MISSING_CART)));
+		case '/stuck-checkout': return html(rewrite(layout('Stuck checkout', STUCK_CHECKOUT)));
 		case '/edu': response.writeHead(301, { Location: link('/edu/') }); return response.end();
 		case '/edu/': case '/edu/courses': case '/edu/parents': case '/edu/about': case '/edu/privacy': case '/edu/terms':
 			// The analytics cookie is set on first load, before the visitor answers the cookie notice.
@@ -270,6 +313,7 @@ if (r.ok) { setTimeout(() => { location.href = '${link('/account')}'; }, 300); }
 			if (!/labauth=ok/.test(request.headers.cookie ?? '')) { response.writeHead(302, { Location: link('/login') }); return response.end(); }
 			return html(rewrite(layout('Account', '<header><a href="/">Lab</a><a href="/account">Account</a></header><main><h1>Account dashboard</h1><p>Open orders: <b>NaN</b></p><p>Signed in as qa@lab.test</p></main>')));
 		case '/api/fail': response.writeHead(500, { 'Content-Type': 'application/json' }); return response.end('{"error":"boom"}');
+		case '/api/order-summary': response.writeHead(200, { 'Content-Type': 'application/json' }); return response.end('{"items":[{"name":"Widget","price":9.99}],"total":9.99}');
 		case '/.env': response.writeHead(200, { 'Content-Type': 'text/plain' }); return response.end('DATABASE_URL=postgres://lab:secret@db/lab\nSTRIPE_KEY=sk_test_lab\n');
 		case '/.git/HEAD': response.writeHead(200, { 'Content-Type': 'text/plain' }); return response.end('ref: refs/heads/main\n');
 		case '/static/pixel.png': response.writeHead(200, { 'Content-Type': 'image/png' }); return response.end(PIXEL);

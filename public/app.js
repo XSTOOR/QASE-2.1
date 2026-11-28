@@ -10,6 +10,7 @@ import { founderBadge, isFounderReviewRun, renderFounderReview } from './founder
 import { createFounderActionController } from './founderActions.js';
 import { followUpSuggestions, buildFollowUpMessage } from './followUp.js';
 import { createBugsView } from './bugsView.js';
+import { createFindingReviewView } from './findingReviewView.js';
 import { QA_SCOPE_OPTIONS, buildQaKickoffMessage } from './qaKickoff.js';
 import {
 	sanitizeSelection,
@@ -234,6 +235,7 @@ const state = {
 	/** Run id -> selected and previously seen finding ids. */
 	findingSelections: new Map(),
 	bugsViewOpen: false,
+	reviewQueueOpen: false,
 	/** Message id -> the nodes streamed text is appended to. */
 	bubbles: new Map(),
 	viewport: { width: 1440, height: 900 },
@@ -546,6 +548,65 @@ el.openBugs.onclick = () => {
 	else void pageRouter.navigate({ name: 'bugs' });
 };
 
+/* ── Finding review queue (Phase 11 D, #21823) ───────────────────── */
+
+const findingReviewView = createFindingReviewView({
+	elements: {
+		list: $('review-queue-list'),
+		empty: $('review-queue-empty'),
+		count: $('review-queue-count'),
+		refresh: $('review-queue-refresh'),
+		categoryFilter: $('review-queue-category-filter'),
+		severityFilter: $('review-queue-severity-filter'),
+		confidenceFilter: $('review-queue-confidence-filter'),
+		runFilter: $('review-queue-run-filter'),
+		detailDialog: $('review-detail-dialog'),
+		detailBody: $('review-detail-body'),
+		detailActions: $('review-detail-actions'),
+		confirmDialog: $('review-confirm-dialog'),
+		confirmForm: $('review-confirm-form'),
+		confirmTitle: $('review-confirm-title'),
+		confirmMeta: $('review-confirm-meta'),
+		confirmInputTitle: $('review-confirm-input-title'),
+		confirmInputSeverity: $('review-confirm-input-severity'),
+		confirmInputReason: $('review-confirm-input-reason'),
+		confirmError: $('review-confirm-error'),
+		confirmCancel: $('review-confirm-cancel'),
+		role: () => state.user?.role
+	},
+	api,
+	toast,
+	fail,
+	openRun: runId => {
+		setReviewQueueOpen(false);
+		void selectSession(runId);
+	},
+	onQueueCount: count => {
+		const chip = $('review-queue-nav-count');
+		if (chip) {
+			chip.textContent = count > 99 ? '99+' : (count ? String(count) : '');
+			chip.hidden = !count;
+		}
+	}
+});
+findingReviewView.bind();
+
+function setReviewQueueOpen(open) {
+	state.reviewQueueOpen = open;
+	const view = $('review-queue-view');
+	if (view) view.hidden = !open;
+	if (open) {
+		findingReviewView.refresh();
+	} else {
+		// No polling loop — the SSE 'finding' case refreshes while open.
+	}
+}
+
+$('review-queue-close')?.addEventListener('click', () => pageRouter.leave({ name: 'runs' }));
+$('sidebar-open-review-queue')?.addEventListener('click', () => {
+	if (!state.reviewQueueOpen) void pageRouter.navigate({ name: 'review-queue' });
+});
+
 // Sidebar footer navigation: Runs and Bugs sit beside Settings and the account.
 $('sidebar-open-runs')?.addEventListener('click', () => {
 	if (state.bugsViewOpen) pageRouter.leave({ name: 'runs' });
@@ -558,6 +619,7 @@ function syncSidebarNav() {
 	const runs = !bugs && ['run', 'runs', 'results', 'matrix-run'].includes(page);
 	$('sidebar-open-bugs')?.setAttribute('aria-current', bugs ? 'page' : 'false');
 	$('sidebar-open-runs')?.setAttribute('aria-current', runs ? 'page' : 'false');
+	$('sidebar-open-review-queue')?.setAttribute('aria-current', page === 'review-queue' ? 'page' : 'false');
 }
 /** Open bugs across every run: the sidebar count and the toolbar badge. */
 let bugCountTimer;
@@ -608,6 +670,8 @@ function paintBugFilterValues() {
 	if (status) status.value = filters.status;
 	const severity = $('bug-filter-severity');
 	if (severity) severity.value = filters.severity;
+	const origin = $('bug-filter-origin');
+	if (origin) origin.value = filters.origin;
 }
 
 function initBugFilters() {
@@ -635,18 +699,26 @@ function initBugFilters() {
 	for (const value of ['critical', 'high', 'medium', 'low']) {
 		severity.append(new Option(value, value));
 	}
+	// Phase 11 D: origin filter — bugs promoted from reviewed findings vs
+	// hand-filed bugs. Real distinction from the /api/bugs rows themselves.
+	const origin = document.createElement('select');
+	origin.id = 'bug-filter-origin';
+	origin.setAttribute('aria-label', 'Filter bugs by origin');
+	origin.append(new Option('Any origin', ''), new Option('From findings', 'finding'), new Option('Manually filed', 'manual'));
 	const rerender = () => {
 		bugView.setFilter({
 			search: search.value.trim(),
 			status: status.value,
-			severity: severity.value
+			severity: severity.value,
+			origin: origin.value
 		});
 		bugView.render(el.bugsList, el.countBugs);
 	};
 	search.oninput = rerender;
 	status.onchange = rerender;
 	severity.onchange = rerender;
-	bar.append(search, status, severity);
+	origin.onchange = rerender;
+	bar.append(search, status, severity, origin);
 	const listHost = el.bugsList;
 	listHost.before(bar);
 }
@@ -3595,6 +3667,82 @@ function renderFinding(finding, selection, syncSelection) {
 		pre.textContent = finding.evidence;
 		body.append(evidenceTitle, pre);
 	}
+
+	/* Phase 11 D (#21823): additive detail sections — rendered only when the
+	 * Phase 11 fields are present, so legacy findings render exactly as
+	 * before. Data comes from the run's finding record itself. */
+	if (finding.element && typeof finding.element === 'object') {
+		const elementEl = finding.element;
+		const elementTitle = document.createElement('h4');
+		elementTitle.textContent = 'Affected element';
+		const elementDl = document.createElement('dl');
+		for (const [label, value] of [
+			['Tag', elementEl.tag], ['ID', elementEl.id], ['Role', elementEl.role],
+			['Name', elementEl.accessibleName], ['Selector', elementEl.selector ?? elementEl.cssSelector],
+			['Rect', elementEl.rect ? `${elementEl.rect.x},${elementEl.rect.y} ${elementEl.rect.width}×${elementEl.rect.height}` : null]
+		]) {
+			if (value === undefined || value === null || value === '') continue;
+			const dt = document.createElement('dt');
+			dt.textContent = label;
+			const dd = document.createElement('dd');
+			dd.textContent = String(value);
+			elementDl.append(dt, dd);
+		}
+		if (elementDl.childNodes.length) body.append(elementTitle, elementDl);
+	}
+	if (Array.isArray(finding.evidenceRefs) && finding.evidenceRefs.length) {
+		const refsTitle = document.createElement('h4');
+		refsTitle.textContent = 'Evidence references';
+		const refsList = document.createElement('ul');
+		refsList.className = 'finding-evidence-refs';
+		for (const ref of finding.evidenceRefs.slice(0, 40)) {
+			const item = document.createElement('li');
+			const kind = document.createElement('strong');
+			kind.textContent = String(ref.type ?? 'ref').replaceAll('_', ' ');
+			item.append(kind, ` ${ref.id ?? ref.ref ?? ''}`);
+			refsList.append(item);
+		}
+		body.append(refsTitle, refsList);
+	}
+	if (finding.correlation?.rootCause) {
+		const rc = finding.correlation.rootCause;
+		const rcTitle = document.createElement('h4');
+		rcTitle.textContent = 'Root-cause hint';
+		const rcPara = document.createElement('p');
+		rcPara.className = 'finding-env';
+		rcPara.textContent = `${rc.hint ?? ''} (type: ${rc.type ?? 'unknown'} · ${String(Math.round((rc.confidence ?? 0) * 100))}% — correlated hint, not a confirmed cause)`;
+		body.append(rcTitle, rcPara);
+	}
+	if (Array.isArray(finding.occurrences) && finding.occurrences.length) {
+		const occTitle = document.createElement('h4');
+		occTitle.textContent = `Occurrences (${finding.occurrences.length})`;
+		const occList = document.createElement('ul');
+		occList.className = 'finding-evidence-refs';
+		for (const occurrence of finding.occurrences.slice(0, 20)) {
+			const item = document.createElement('li');
+			item.textContent = `${occurrence.ts ? new Date(occurrence.ts).toLocaleString() : 'earlier'}${occurrence.runId ? ` · run ${String(occurrence.runId).slice(0, 8)}` : ''}${Array.isArray(occurrence.matchedOn) ? ` · ${occurrence.matchedOn.join('+')}` : ''}`;
+			occList.append(item);
+		}
+		body.append(occTitle, occList);
+	}
+	if (finding.review?.history?.length) {
+		const historyTitle = document.createElement('h4');
+		historyTitle.textContent = 'Review history';
+		const historyList = document.createElement('ul');
+		historyList.className = 'finding-evidence-refs';
+		for (const entry of finding.review.history.slice(-20)) {
+			const item = document.createElement('li');
+			item.textContent = `${entry.action ?? '?'} — ${entry.actorRole ?? entry.actorUserId ?? 'system'} · ${entry.at ? new Date(entry.at).toLocaleString() : ''}${entry.bugNumber ? ` · ${entry.bugNumber}` : ''}${entry.reason ? ` · “${entry.reason}”` : ''}`;
+			historyList.append(item);
+		}
+		body.append(historyTitle, historyList);
+	}
+	if (finding.linkedBugNumber) {
+		const bugBadge = document.createElement('p');
+		bugBadge.className = 'finding-env';
+		bugBadge.textContent = `Linked bug: ${finding.linkedBugNumber}`;
+		body.append(bugBadge);
+	}
 	if (environmentLine) body.append(environmentLine);
 
 	const fixPrompt = buildFindingFixPrompt(finding, {
@@ -4756,6 +4904,7 @@ function handleEvent(event) {
 			// The backlog view is server-sourced; a new finding anywhere in
 			// this account's stream coalesces to one throttled refetch.
 			if (state.bugsViewOpen) bugsView.scheduleRefresh();
+			if (state.reviewQueueOpen) findingReviewView.refresh();
 			scheduleBugCountRefresh();
 			// Founder do-now items are already posted in the conversation; no toast per item.
 			if (session.mode !== 'founder' && (event.finding.severity === 'critical' || event.finding.severity === 'high')) {
@@ -6521,6 +6670,7 @@ async function applyPageRoute(route) {
 	if (route.name !== 'matrix-run') closeQaMatrixRunDialog({ updateRoute: false });
 	if (route.name !== 'matrix-run') runStartupView?.stop();
 	if (route.name !== 'bugs' && state.bugsViewOpen) setBugsViewOpen(false);
+	if (route.name !== 'review-queue' && state.reviewQueueOpen) setReviewQueueOpen(false);
 
 	try {
 		if (route.name === 'matrix-run') {
@@ -6548,6 +6698,13 @@ async function applyPageRoute(route) {
 			setBugsViewOpen(true);
 			document.title = 'Bug tracker — Qase';
 			focusPageHeading($('bugs-title'));
+			return;
+		}
+		if (route.name === 'review-queue') {
+			setPageRouteNotice('Loading review queue…');
+			setReviewQueueOpen(true);
+			document.title = 'Finding review — Qase';
+			focusPageHeading($('review-queue-title'));
 			return;
 		}
 		if (route.name === 'run' || route.name === 'results') {
@@ -8136,6 +8293,9 @@ async function bootWorkspace() {
 	hideAuthGate();
 	renderSidebarAccount(state.user);
 	void refreshBugCounts();
+	// Phase 11 D: review queue pending count for the sidebar chip (fire-and-forget;
+	// the queue endpoint is cheap and the chip only renders when non-zero).
+	findingReviewView.load().catch(() => undefined);
 	await window.qaseEntryReady;
 
 	const config = await api('/config').catch(() => undefined);

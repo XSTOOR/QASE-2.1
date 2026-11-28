@@ -538,6 +538,7 @@ function hydrateRun(row, children) {
 		runtimeFacts: row.runtime_facts ?? undefined,
 		testCaseId: row.test_case_id ?? undefined,
 		matrixRunId: row.matrix_run_id ?? undefined,
+		retriedFromRunId: row.retried_from_run_id ?? undefined,
 		secretNames: names(row.secret_names),
 		selectedTests: row.selected_tests?.length ? [...row.selected_tests] : undefined,
 		securityAuthorization: row.security_authorization ?? undefined,
@@ -729,8 +730,8 @@ async function appendEvent(client, tenant, runId, sequence, event, createdAt) {
 			engine, device, device_landscape, cohort, scope_selection,
 			created_at, updated_at, queued_at, paused_at, selected_tests, security_authorization,
 			environment_id, environment_snapshot, test_case_id,
-			execution_level_actual, execution_provider_actual, runtime_facts, matrix_run_id${hybrid ? ', hybrid_qa' : ''}
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,NULL,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,0,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37${hybrid ? ',$38' : ''})
+			execution_level_actual, execution_provider_actual, runtime_facts, matrix_run_id, retried_from_run_id${hybrid ? ', hybrid_qa' : ''}
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,NULL,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,0,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38${hybrid ? ',$39' : ''})
 			RETURNING lock_version, updated_at`,
 		[
 			session.id, tenant.organizationId, tenant.projectId, session.ownerUserId ?? event.actorUserId ?? tenant.actorUserId,
@@ -757,6 +758,7 @@ async function appendEvent(client, tenant, runId, sequence, event, createdAt) {
 			session.executionProviderActual ?? null,
 			json(session.runtimeFacts ?? null),
 			session.matrixRunId ?? null,
+			session.retriedFromRunId ?? null,
 			...(hybrid ? [hybrid] : [])
 		]
 	);
@@ -875,7 +877,7 @@ export function createPostgresRunRepository({
 			const runs = await client.query(
 				`SELECT id, created_by_user_id, title, target_url, status, run_mode, sqa_profiles, sqa_assessment, founder_assessment, drytis_integration,
 					pending_question, context_usage, token_usage, secret_names, engine, device, device_landscape, cohort, selected_tests, security_authorization, scope_selection, created_at, updated_at, lock_version,
-					environment_id, environment_snapshot, test_case_id, execution_level_actual, execution_provider_actual, runtime_facts, matrix_run_id, to_jsonb(qa_runs)->'hybrid_qa' AS hybrid_qa, ${TIMING_COLUMNS}
+					environment_id, environment_snapshot, test_case_id, execution_level_actual, execution_provider_actual, runtime_facts, matrix_run_id, retried_from_run_id, to_jsonb(qa_runs)->'hybrid_qa' AS hybrid_qa, ${TIMING_COLUMNS}
 				 FROM qa_runs
 				 WHERE organization_id = $1 AND project_id = $2 AND deleted_at IS NULL
 				 ORDER BY updated_at DESC, id ASC`,
@@ -893,7 +895,7 @@ export function createPostgresRunRepository({
 			const result = await client.query(
 				`SELECT id, created_by_user_id, title, target_url, status, run_mode, sqa_profiles, sqa_assessment, founder_assessment, drytis_integration,
 					pending_question, context_usage, token_usage, secret_names, engine, device, device_landscape, cohort, selected_tests, security_authorization, scope_selection, created_at, updated_at, lock_version,
-					environment_id, environment_snapshot, test_case_id, execution_level_actual, execution_provider_actual, runtime_facts, matrix_run_id, to_jsonb(qa_runs)->'hybrid_qa' AS hybrid_qa, ${TIMING_COLUMNS}
+					environment_id, environment_snapshot, test_case_id, execution_level_actual, execution_provider_actual, runtime_facts, matrix_run_id, retried_from_run_id, to_jsonb(qa_runs)->'hybrid_qa' AS hybrid_qa, ${TIMING_COLUMNS}
 				 FROM qa_runs
 				 WHERE organization_id = $1 AND project_id = $2 AND id = $3
 					AND deleted_at IS NULL
@@ -910,7 +912,7 @@ export function createPostgresRunRepository({
 		return transaction(async client => {
 			const result = await client.query(
 				`SELECT id, title, status, run_mode, target_url, engine, device, device_landscape, cohort, scope_selection, created_at, updated_at,
-					message_count, finding_count, token_usage, environment_id, environment_snapshot, test_case_id, execution_level_actual, execution_provider_actual, runtime_facts, matrix_run_id, ${TIMING_COLUMNS}, ${timingSelect()},
+					message_count, finding_count, token_usage, environment_id, environment_snapshot, test_case_id, execution_level_actual, execution_provider_actual, runtime_facts, matrix_run_id, retried_from_run_id, ${TIMING_COLUMNS}, ${timingSelect()},
 					CASE WHEN run_mode = 'sqa' THEN sqa_assessment #>> '{assessment,verdict}' END AS sqa_verdict,
 					to_jsonb(qa_runs)->'hybrid_qa'->>'executionMode' AS qa_execution_mode,
 					(SELECT verdict FROM qa_reports
@@ -1540,7 +1542,6 @@ export function createPostgresRunRepository({
 			return true;
 		});
 	}
-
 	async function updateFounderProjectState(work) {
 		return transaction(async client => {
 			// Also protects the first insert, when there is no row to lock yet.
@@ -1551,6 +1552,213 @@ export function createPostgresRunRepository({
 				VALUES ($1, $2, $3::jsonb, $4) ON CONFLICT (organization_id, project_id) DO UPDATE SET state = EXCLUDED.state, updated_at = EXCLUDED.updated_at`,
 				[tenant.organizationId, tenant.projectId, JSON.stringify(state), asDate(now(), Date.now())]);
 			return state;
+		});
+	}
+
+	/**
+	 * DOM Inspection Engine persistence (migration 046): batched element rows
+	 * scoped to organization/project/run, insert-only per inspection id.
+	 */
+	async function persistDomInspection({ runId, payload }) {
+		const elements = Array.isArray(payload?.elements) ? payload.elements : [];
+		if (!elements.length) return { inspectionId: payload?.inspectionId, inserted: 0, skipped: true, reason: 'no element records' };
+		const inserted = await transaction(async client => {
+			let count = 0;
+			const BATCH = 500;
+			for (let start = 0; start < elements.length; start += BATCH) {
+				const batch = elements.slice(start, start + BATCH);
+				const values = [];
+				const params = [tenant.organizationId, tenant.projectId, runId, payload.inspectionId, payload.pageUrl ?? '', 'main', payload.status?.inspectionStatus ?? 'completed', payload.inspectionVersion ?? '1.0.0'];
+				let placeholder = 8;
+				for (const element of batch) {
+					values.push(`($1,$2,$3,$4,$5,$6,$7,$8,
+						$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++}::jsonb,
+						$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++}::jsonb,$${placeholder++},$${placeholder++}::jsonb,$${placeholder++}::jsonb)`);
+					params.push(element.elementId, element.parentElementId ?? null, element.tagName, element.elementType,
+						JSON.stringify(element.attributes ?? {}), element.text ?? '', element.cssSelector ?? '', element.xpathSelector ?? '',
+						JSON.stringify(element.rect ?? {}), element.visibilityState ?? 'visible',
+						JSON.stringify(element.interactionState ?? {}), JSON.stringify(element.selectorReliability ?? {}));
+				}
+				const result = await client.query(`INSERT INTO qa_dom_inspections
+					(id, organization_id, project_id, run_id, inspection_id, page_url, frame_id, inspection_status, inspection_version,
+					element_id, parent_element_id, tag_name, element_type, attributes, element_text, css_selector, xpath_selector, rect, visibility_state, interaction_state, selector_reliability)
+					VALUES ${values.join(',')}
+					ON CONFLICT (organization_id, project_id, run_id, inspection_id, element_id) DO NOTHING`,
+					params);
+				count += result.rowCount ?? 0;
+			}
+			return count;
+		});
+		return { inspectionId: payload.inspectionId, inserted };
+	}
+
+	async function listDomInspections({ runId, limit = 100 } = {}) {
+		return transaction(async client => {
+			const result = await client.query(`SELECT inspection_id, page_url, frame_id, inspection_status, inspection_version,
+				COUNT(*)::int AS element_count, MIN(created_at) AS first_seen, MAX(created_at) AS last_seen
+				FROM qa_dom_inspections
+				WHERE organization_id = $1 AND project_id = $2 AND run_id = $3
+				GROUP BY inspection_id, page_url, frame_id, inspection_status, inspection_version
+				ORDER BY MAX(created_at) DESC
+				LIMIT $4`,
+				[tenant.organizationId, tenant.projectId, runId, boundedInteger(limit, 100, 1, 1000, 'limit')]);
+			return (result.rows ?? []).map(row => ({
+				inspectionId: row.inspection_id, pageUrl: row.page_url, frameId: row.frame_id,
+				inspectionStatus: row.inspection_status, inspectionVersion: row.inspection_version,
+				elementCount: Number(row.element_count ?? 0), firstSeen: epoch(row.first_seen), lastSeen: epoch(row.last_seen),
+			}));
+		});
+	}
+
+	/**
+	 * DOM Snapshot & Change Detection Engine (migration 047): snapshot
+	 * persistence — one row per snapshot (dedup via UNIQUE), scoped to
+	 * tenant/project/run. Additive only.
+	 */
+	async function persistDomSnapshot({ runId, payload }) {
+		if (!payload?.snapshotId) return { snapshotId: null, inserted: 0, skipped: true, reason: 'no snapshotId' };
+		const compressedBundle = typeof payload.compressed === 'object' && payload.compressed !== null ? payload.compressed : null;
+		const stored = compressedBundle ?? { payload, compressed: false };
+		return transaction(async client => {
+			const result = await client.query(`INSERT INTO qa_dom_snapshots
+				(id, organization_id, project_id, run_id, snapshot_id, sequence_number, page_url, test_step,
+				 snapshot_status, snapshot_version, content_hash, byte_size, compressed, payload, reason, captured_at)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16)
+				ON CONFLICT (organization_id, project_id, run_id, snapshot_id) DO NOTHING`,
+				[
+					randomUUID(), tenant.organizationId, tenant.projectId, runId,
+					payload.snapshotId, payload.sequenceNumber ?? 0, payload.pageUrl ?? '',
+					payload.testStep ?? null, payload.snapshotStatus ?? 'completed',
+					payload.snapshotVersion ?? '1.0.0', payload.contentHash ?? null,
+					stored.byteSize ?? 0, Boolean(stored.compressed),
+					JSON.stringify(stored.payload ?? {}),
+					payload.reason ?? null, payload.timestamp ?? new Date().toISOString(),
+				]);
+			return { snapshotId: payload.snapshotId, inserted: result.rowCount ?? 0 };
+		});
+	}
+
+	async function listDomSnapshots({ runId, limit = 100 } = {}) {
+		return transaction(async client => {
+			const result = await client.query(`SELECT snapshot_id, sequence_number, page_url, test_step,
+				snapshot_status, snapshot_version, byte_size, compressed, reason, captured_at
+				FROM qa_dom_snapshots
+				WHERE organization_id = $1 AND project_id = $2 AND run_id = $3
+				ORDER BY sequence_number DESC
+				LIMIT $4`,
+				[tenant.organizationId, tenant.projectId, runId, boundedInteger(limit, 100, 1, 1000, 'limit')]);
+			return (result.rows ?? []).map(row => ({
+				snapshotId: row.snapshot_id, sequenceNumber: row.sequence_number, pageUrl: row.page_url,
+				testStep: row.test_step, snapshotStatus: row.snapshot_status, snapshotVersion: row.snapshot_version,
+				byteSize: row.byte_size, compressed: row.compressed, reason: row.reason,
+				capturedAt: epoch(row.captured_at),
+			}));
+		});
+	}
+
+	/** Diff report rows (migration 047). */
+	async function persistDomDiff({ runId, payload }) {
+		if (!payload?.currentSnapshotId && !payload?.previousSnapshotId) return { inserted: 0, skipped: true, reason: 'no snapshot pair' };
+		return transaction(async client => {
+			const result = await client.query(`INSERT INTO qa_dom_snapshot_diffs
+				(id, organization_id, project_id, run_id, previous_snapshot_id, current_snapshot_id,
+				 page_url, test_step, comparison_status, diff_report_version, change_counts, classification_counts, report)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13::jsonb)
+				ON CONFLICT (organization_id, project_id, run_id, previous_snapshot_id, current_snapshot_id) DO NOTHING`,
+				[
+					randomUUID(), tenant.organizationId, tenant.projectId, runId,
+					payload.previousSnapshotId, payload.currentSnapshotId, payload.pageUrl ?? '',
+					payload.testStep ?? null, payload.comparisonStatus ?? 'completed',
+					payload.diffReportVersion ?? '1.0.0',
+					JSON.stringify(payload.changeCounts ?? {}),
+					JSON.stringify(payload.classificationCounts ?? {}),
+					JSON.stringify(payload.changes ?? payload.report ?? payload),
+				]);
+			return { inserted: result.rowCount ?? 0 };
+		});
+	}
+
+	async function listDomDiffs({ runId, limit = 100 } = {}) {
+		return transaction(async client => {
+			const result = await client.query(`SELECT previous_snapshot_id, current_snapshot_id, page_url, test_step,
+				comparison_status, diff_report_version, change_counts, classification_counts, created_at
+				FROM qa_dom_snapshot_diffs
+				WHERE organization_id = $1 AND project_id = $2 AND run_id = $3
+				ORDER BY created_at DESC
+				LIMIT $4`,
+				[tenant.organizationId, tenant.projectId, runId, boundedInteger(limit, 100, 1, 1000, 'limit')]);
+			return (result.rows ?? []).map(row => ({
+				previousSnapshotId: row.previous_snapshot_id, currentSnapshotId: row.current_snapshot_id,
+				pageUrl: row.page_url, testStep: row.test_step, comparisonStatus: row.comparison_status,
+				diffReportVersion: row.diff_report_version,
+				changeCounts: row.change_counts, classificationCounts: row.classification_counts,
+				createdAt: epoch(row.created_at),
+			}));
+		});
+	}
+
+	/**
+	 * Dynamic DOM, SPA and Animation Testing Engine (migration 048): batched
+	 * event history rows scoped to organization/project/run, insert-only per
+	 * event id. Additive only.
+	 */
+	async function persistDynamicEvents({ runId, payload }) {
+		const events = Array.isArray(payload?.events) ? payload.events : [];
+		if (!events.length) return { inserted: 0, skipped: true, reason: 'no event records' };
+		return transaction(async client => {
+			let count = 0;
+			const BATCH = 500;
+			for (let start = 0; start < events.length; start += BATCH) {
+				const batch = events.slice(start, start + BATCH);
+				const values = [];
+				const params = [tenant.organizationId, tenant.projectId, runId];
+				let placeholder = 4;
+				for (const event of batch) {
+					values.push(`($1,$2,$3,
+						$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++},
+						$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++},
+						$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++},
+						$${placeholder++},$${placeholder++}::jsonb,$${placeholder++}::jsonb,$${placeholder++})`);
+					params.push(event.eventId, event.sequence ?? 0, event.pageUrl ?? '',
+						event.testStep ?? null, event.dynamicClass, event.severity ?? null,
+						event.priority ?? null, event.source, event.eventStatus ?? 'completed',
+						event.dynamicVersion ?? '1.0.0', event.snapshotRef ?? null, event.evidenceRef ?? null,
+						event.animationId ?? null, event.animationType ?? null, event.animationState ?? null,
+						event.elementFingerprint ?? null, event.observedAt ?? new Date().toISOString(),
+						JSON.stringify(event.noiseRulesApplied ?? []), JSON.stringify(event.details ?? {}),
+						String(event.reason ?? '').slice(0, 2000));
+				}
+				const result = await client.query(`INSERT INTO qa_dynamic_events
+					(id, organization_id, project_id, run_id, event_id, sequence_number, page_url, test_step,
+					 dynamic_class, severity, priority, source, event_status, dynamic_version, snapshot_ref, evidence_ref,
+					 animation_id, animation_type, animation_state, element_fingerprint, observed_at,
+					 noise_rules_applied, details, reason)
+					VALUES ${values.join(',').replace(/,?\),\(/g, '),(')}
+					ON CONFLICT (organization_id, project_id, run_id, event_id) DO NOTHING`,
+					params);
+				count += result.rowCount ?? 0;
+			}
+			return { inserted: count };
+		});
+	}
+
+	async function listDynamicEvents({ runId, limit = 200 } = {}) {
+		return transaction(async client => {
+			const result = await client.query(`SELECT event_id, sequence_number, page_url, test_step, dynamic_class,
+				severity, priority, source, event_status, animation_id, animation_state, element_fingerprint,
+				noise_rules_applied, details, reason, observed_at
+				FROM qa_dynamic_events
+				WHERE organization_id = $1 AND project_id = $2 AND run_id = $3
+				ORDER BY sequence_number ASC
+				LIMIT $4`,
+				[tenant.organizationId, tenant.projectId, runId, boundedInteger(limit, 200, 1, 2000, 'limit')]);
+			return (result.rows ?? []).map(row => ({
+				eventId: row.event_id, sequence: row.sequence_number, pageUrl: row.page_url, testStep: row.test_step,
+				dynamicClass: row.dynamic_class, severity: row.severity, priority: row.priority, source: row.source,
+				eventStatus: row.event_status, animationId: row.animation_id, animationState: row.animation_state,
+				elementFingerprint: row.element_fingerprint, noiseRulesApplied: row.noise_rules_applied ?? [],
+				details: row.details ?? {}, reason: row.reason, observedAt: epoch(row.observed_at),
+			}));
 		});
 	}
 
@@ -1571,9 +1779,18 @@ export function createPostgresRunRepository({
 		getFounderProjectState,
 		saveFounderProjectState,
 		updateFounderProjectState,
+		persistDomInspection,
+		listDomInspections,
+		persistDomSnapshot,
+		listDomSnapshots,
+		persistDomDiff,
+		listDomDiffs,
+		persistDynamicEvents,
+		listDynamicEvents,
 		get pool() {
 			return pool;
 		}
 	};
+
 }
 

@@ -68,7 +68,9 @@ test('compliance SQA identifies an education product, researches standards, test
 		assert.match(markdown, /COPPA/);
 		assert.match(markdown, /not legal advice/);
 		assert.ok(model.log.length >= 6, 'the SDK made model calls in every stage');
-		assert.ok(model.log.every(entry => entry.tools.length <= 7), 'each stage advertises only its own tools');
+					// Phase 6: the test stage also advertises sqa_a11y_probe, so
+					// its budget is 8; every other stage stays at 7 or fewer.
+					assert.ok(model.log.every(entry => entry.tools.length <= 8), 'each stage advertises only its own tools');
 	} finally {
 		restore();
 		await model.close();

@@ -178,6 +178,20 @@ export async function createConfiguredApplicationServices(options = {}) {
 			options.createLocalBugBackend?.() ?? createLocalBugBackend(),
 			{ environments: services.environments, runs: services.runs, tenantContext }
 		);
+		// Phase 11 B (#21821): expose the (read-only, tenant-scoped) bug list to
+		// the QA dedupe engine via the run-store handle. qa/index.js calls
+		// runStore.priorBugs(session); failures degrade to no bug matches.
+		if (services.runs && typeof services.runs.priorBugs !== 'function') {
+			services.runs.priorBugs = async () => {
+				try { return await services.bugs.list({ limit: 100 }); } catch { return []; }
+			};
+		}
+		// Phase 12 T8: tenant-scoped bug SERVICE handle for verified-finding
+		// filing (qa/index.js opts in via QASE_FILE_DOM_BUGS). Absent hook →
+		// filing stays off; nothing else changes.
+		if (services.runs && typeof services.runs.fileBugs !== 'function') {
+			services.runs.fileBugs = async () => services.bugs;
+		}
 		// Phase 21: device runtime manager with the three honest providers.
 		services.deviceRuntime = deviceRuntime;
 		// #14633 (NI02 Phase 1): server-side matrix runs — orchestrator hooks
@@ -243,7 +257,7 @@ export async function createConfiguredApplicationServices(options = {}) {
 			repository,
 			tenantContext,
 			deviceRuntime,
-			 eventTransport,
+			eventTransport,
 			auth,
 			hydrateAll: executionMode !== 'distributed',
 			recoverActiveRuns: executionMode === 'distributed' ? false : recoverPostgresRunsOnStartup(environment)
@@ -273,6 +287,16 @@ export async function createConfiguredApplicationServices(options = {}) {
 			(options.createBugRepository ?? createPostgresBugRepository)(pool, { tenantContext }),
 			{ environments: services.environments, runs: services.runs, tenantContext }
 		);
+		// Phase 11 B (#21821): same read-only priorBugs hook on the postgres path.
+		if (services.runs && typeof services.runs.priorBugs !== 'function') {
+			services.runs.priorBugs = async () => {
+				try { return await services.bugs.list({ limit: 100 }); } catch { return []; }
+			};
+		}
+		// Phase 12 T8: same tenant-scoped bug service handle, postgres path.
+		if (services.runs && typeof services.runs.fileBugs !== 'function') {
+			services.runs.fileBugs = async () => services.bugs;
+		}
 		// #14633 (NI02 Phase 1): matrix runs over the postgres backend.
 		// Created BEFORE coverage so the coverage service can bind its list.
 		services.matrix = createMatrixService(

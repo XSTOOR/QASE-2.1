@@ -265,3 +265,86 @@ describe('createTestCaseAutogen', () => {
 		assert.equal(result.path, 'fallback');
 	});
 });
+
+/* ── Phase 12 T9: DOM observation input ───────────────────────────────── */
+
+function sessionWithDomSummary() {
+	return completedSession({
+		report: {
+			verdict: 'pass_with_issues',
+			summary: 'Checkout works; slow search.',
+			qaEngine: {
+				domSummary: {
+					pages: 2,
+					moduleIds: ['snapshot', 'css_layout'],
+					structure: { elements: 240, interactive: 28, forms: 2, topTags: { div: 80 } },
+					rows: [
+						{ url: 'https://shop.example.com/checkout', status: 'completed', modules: {}, metrics: { snapshot: { elementCount: 120, interactiveCount: 14, formCount: 1, tagHistogram: {} } } },
+						{ url: 'https://shop.example.com/cart', status: 'completed', modules: {}, metrics: { snapshot: { elementCount: 120, interactiveCount: 14, formCount: 1, tagHistogram: {} } } }
+					]
+				}
+			}
+		}
+	});
+}
+
+test('T9: domObservationFromReport reads the stored summary, bounded', () => {
+	const context = buildGenerationContext(sessionWithDomSummary());
+	assert.ok(context.domObservation);
+	assert.equal(context.domObservation.pages, 2);
+	assert.equal(context.domObservation.elements, 240);
+	assert.equal(context.domObservation.perPage.length, 2);
+	assert.equal(context.domObservation.perPage[0].elements, 120);
+});
+
+test('T9: no domSummary → no domObservation (byte-identical for DOM-off runs)', () => {
+	const context = buildGenerationContext(completedSession());
+	assert.equal(context.domObservation, null);
+});
+
+test('T9: userPrompt includes the observed DOM facts when present', async () => {
+	const { userPrompt } = await import('./testCaseAutogen.js').then(m => m);
+	const context = buildGenerationContext(sessionWithDomSummary());
+	const prompt = userPrompt(context, 5);
+	assert.match(prompt, /DOM structure observed by the DOM Engine/);
+	assert.match(prompt, /2 page\(s\), 240 elements total/);
+	assert.match(prompt, /\/checkout: 120 elements/);
+});
+
+test('T9: DOM-off prompt has no DOM block', async () => {
+	const { userPrompt } = await import('./testCaseAutogen.js').then(m => m);
+	const prompt = userPrompt(buildGenerationContext(completedSession()), 5);
+	assert.doesNotMatch(prompt, /DOM structure observed/);
+});
+
+test('T9: fallback emits a DOM structure-regression case only with observation', () => {
+	const without = buildFallbackCases(buildGenerationContext(completedSession()), 5);
+	assert.ok(without.every(c => !c.tags.includes('dom')), 'no dom case without observation');
+	const withDom = buildFallbackCases(buildGenerationContext(sessionWithDomSummary()), 5);
+	const domCase = withDom.find(c => c.tags.includes('dom'));
+	assert.ok(domCase, 'dom case present');
+	assert.match(domCase.title, /DOM structure regression/);
+	assert.match(domCase.steps[0], /https:\/\/shop\.example\.com\/(checkout|cart)/);
+	assert.match(domCase.description, /240 elements/);
+});
+
+test('T9: generated records are records only — never auto-executed', async () => {
+	const service = tempBackend();
+	const engine = createTestCaseAutogen({
+		testCases: service,
+		settings: autogenSettingsFromEnv({}),
+		config: { provider: 'openai' },
+		fetchImpl: () => { throw new Error('should not call LLM'); },
+		logger: () => {}
+	});
+	const result = await engine.generateForSession(sessionWithDomSummary());
+	// No API key → fallback path → the DOM case is a created RECORD.
+	assert.ok(result.created.some(c => c.tags?.includes('dom')));
+	for (const record of result.created) {
+		assert.equal(record.source, 'auto');
+		assert.equal(record.sourceRunId, 'sess-abcdef12-3333');
+	}
+	// The engine exposes no run/session creation — structural guarantee.
+	assert.equal(typeof engine.launch, 'undefined');
+	assert.equal(typeof engine.createRun, 'undefined');
+});

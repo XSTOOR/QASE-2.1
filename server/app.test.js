@@ -1165,6 +1165,36 @@ test('GET /api/findings returns the owned backlog with composed filters', async 
 	assert.deepEqual(empty.findings, []);
 });
 
+test('GET /api/findings collapses cross-run confirmed duplicates into one row (Phase 11 B)', async t => {
+	const fixture = await startFixture();
+	t.after(() => fixture.close());
+	const run1 = fixture.services.runs.create('Run one');
+	run1.mode = 'qa';
+	const run2 = fixture.services.runs.create('Run two');
+	run2.mode = 'qa';
+	const originalId = randomUUID();
+	const duplicateId = randomUUID();
+	run1.findings = [{
+		id: originalId, ts: 100, severity: 'medium', title: '"Save" does nothing when clicked',
+		category: 'functional', url: 'https://shop.test/settings', expected: 'ok', actual: 'no response',
+		status: 'open', fingerprint: 'fpA', detection: { confidenceClass: 'verified_defect' }
+	}];
+	run2.findings = [{
+		id: duplicateId, ts: 200, severity: 'medium', title: '"Save" does nothing when clicked',
+		category: 'functional', url: 'https://shop.test/settings', expected: 'ok', actual: 'no response',
+		status: 'open', fingerprint: 'fpA',
+		dedupe: { status: 'confirmed_duplicate', originalId, matchedOn: ['fingerprint'], matchScore: 1, linkedAt: 201 }
+	}];
+	const all = await body(await fixture.request('/api/findings'));
+	const saveRows = all.findings.filter(row => row.title.includes('Save'));
+	assert.equal(saveRows.length, 1, 'confirmed duplicate counted once');
+	assert.equal(saveRows[0].id, originalId);
+	assert.ok(saveRows[0].occurrences >= 2, 'occurrences surfaced on the original row');
+	// dedupe off returns both rows (legacy view preserved).
+	const raw = await body(await fixture.request('/api/findings?dedupe=0'));
+	assert.equal(raw.findings.filter(row => row.title.includes('Save')).length, 2);
+});
+
 test('GET /api/coverage aggregates cases × environments × runs with honest metrics', async t => {
 	const env = {
 		envId: 'ENV-IOS-IP16PRO-18.3-SAF-18.3', platform: 'ios', device: 'iPhone 16 Pro',

@@ -12,7 +12,7 @@ import { UNTRUSTED_CONTENT_RULE } from '../untrustedContent.js';
 import { CAPABILITIES, applicability } from './capabilities.js';
 
 export const SCENARIO_STATES = ['pending', 'running', 'passed', 'failed', 'blocked', 'inconclusive', 'not_applicable', 'unsupported', 'not_executed'];
-const MULTI_PAGE = new Set(['dom_idle', 'viewports', 'keyboard', 'history', 'persistence', 'hover', 'reduced_motion', 'dark_mode', 'injection', 'performance', 'offline', 'slow_network', 'memory', 'storage', 'seo', 'i18n', 'permissions', 'authz', 'roles']);
+const MULTI_PAGE = new Set(['dom_idle', 'viewports', 'keyboard', 'history', 'persistence', 'hover', 'reduced_motion', 'dark_mode', 'injection', 'performance', 'offline', 'slow_network', 'memory', 'storage', 'seo', 'i18n', 'permissions', 'authz', 'roles', 'accessibility', 'dom_engine']);
 export const TERMINAL = new Set(SCENARIO_STATES.filter(state => !['pending', 'running'].includes(state)));
 
 const UNIT_TITLES = {
@@ -23,11 +23,13 @@ const UNIT_TITLES = {
 	keyboard: 'Keyboard navigation and structure', history: 'Back/forward navigation', persistence: 'Reload and session persistence', offline: 'Offline and third-party failure',
 	slow_network: 'Slow network', performance: 'Performance timings', memory: 'Memory growth', seo: 'Search-engine metadata', pwa: 'Web app manifest',
 	i18n: 'Language and translation keys', media: 'Media captions and autoplay', permissions: 'Permission prompts on load', websocket: 'WebSocket health',
-	storage: 'Browser storage', search: 'Search, filters, sorting and pagination', authz: 'Signed-out access to signed-in pages', roles: 'Role restrictions', dark_mode: 'Dark colour scheme'
+	storage: 'Browser storage', search: 'Search, filters, sorting and pagination', authz: 'Signed-out access to signed-in pages', roles: 'Role restrictions', dark_mode: 'Dark colour scheme',
+	accessibility: 'Accessibility (WCAG audit, axe, keyboard and focus)',
+	dom_engine: 'DOM Engine (unified inspection, snapshot and analysis modules)'
 };
 
 // Lower is earlier. Authorization and core flows first, broad review last.
-const PRIORITY = { authz: 1, roles: 1, explore: 2, search: 2, forms: 2, interactions: 3, viewports: 3, keyboard: 3, injection: 3, security_origin: 3, persistence: 4, history: 4, redirects: 4, links: 4, performance: 4, offline: 5, slow_network: 5, storage: 5, seo: 5, pwa: 5, i18n: 5, media: 4, permissions: 5, websocket: 4, hover: 4, reduced_motion: 4, dom_idle: 4, dark_mode: 5, memory: 6, visual: 7 };
+const PRIORITY = { authz: 1, roles: 1, explore: 2, search: 2, forms: 2, interactions: 3, viewports: 3, keyboard: 3, injection: 3, security_origin: 3, persistence: 4, history: 4, redirects: 4, links: 4, performance: 4, offline: 5, slow_network: 5, storage: 5, seo: 5, pwa: 5, i18n: 5, media: 4, permissions: 5, websocket: 4, hover: 4, reduced_motion: 4, dom_idle: 4, dark_mode: 5, memory: 6, visual: 7, accessibility: 3, dom_engine: 3 };
 
 /**
  * The scenario contract: why it exists (the observed feature), what it does, what
@@ -78,6 +80,15 @@ export function scenariosFromGraph({ graph: model, start, signedInUrl, signedIn,
 	for (const url of model.withFeature('websocket').slice(0, 2)) add('websocket', [url]);
 	add('viewports', key);
 	add('keyboard', key.slice(0, 3));
+	// Phase 6 accessibility engine: same core pages the keyboard executor
+	// covers (top ranked, audited) — rescan control inside the engine avoids
+	// duplicate work when pages are unchanged.
+	add('accessibility', key.slice(0, 3));
+	// Phase 12 unified DOM Engine: one orchestrator unit over the same core
+	// pages. DEFAULT OFF — the scenario exists only when the session opted in
+	// (T5 replaces the flag with coverage-selection-derived config); every
+	// other run is byte-identical to pre-Phase-12 behavior.
+	if (options.domEngine) add('dom_engine', key.slice(0, 3));
 	add('history', key.slice(0, 3));
 	add('persistence', [signedIn && signedInUrl ? signedInUrl : ranked[0]]);
 	add('hover', [ranked[0]]);

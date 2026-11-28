@@ -14,7 +14,7 @@
  *   execute   run scenarios by priority; every scenario is checkpointed; the
  *             plan is revised whenever execution adds pages, features or roles
  *   triage    merge, verify with JEV, escalate uncertain verdicts to the reasoner
- *   publish   capability coverage (149 categories), completion gate, report
+ *   publish   capability coverage (152 categories), completion gate, report
  *
  * Models: the reasoner (planning, exploration, visual review, report writing)
  * and JEV (verification) are called through the router, which logs every
@@ -33,9 +33,12 @@ import { reviewFirstPages, reviewUrl } from './pageReview.js';
 import { checkMobileMenu } from './detectors/mobileMenu.js';
 import { createTenantContext } from '../tenancy.js';
 import { createRuntimeDiagnostics } from './runtimeDiagnostics.js';
+import { assignEvidenceIds, correlate as correlateEvidence } from './correlation.js';
 import { createQaBrowser, primaryProfile, VIEWPORTS } from './browser.js';
 import { createQaModels, qaModelSettings } from './models.js';
 import { candidate, severityRank } from './findings.js';
+import { classifyFinding, severityFloor } from './classify.js';
+import { matchFinding, linkFinding } from './dedupe.js';
 import { auditPage } from './detectors/page.js';
 import { testInteractions, testHoverMenus, testReducedMotion } from './detectors/interactions.js';
 import { testIdle } from './detectors/dom.js';
@@ -48,6 +51,7 @@ import { triage } from './triage.js';
 import { signIn, hasLoginForm, detectAuth, isSignInPage } from './signin.js';
 import { accountQuestion, waitForAccount } from './accountQuestion.js';
 import { buildReport, refineWithReasoner } from './report.js';
+import { buildDomSummary } from './dom/summary.js';
 import { createAppGraph, observeFeatures } from './appGraph.js';
 import { createPlan, scenariosFromGraph, proposeJourneys, authorizedSaveJourney, fallbackJourney, revisePlan, nextScenario, recoverInterrupted, closeOutPlan, unitOutcomes, planSummary, journeyCallBudget } from './planner.js';
 import { plannedSaveGap } from './formOutcome.js';
@@ -56,6 +60,10 @@ import { capabilityCoverage, summarizeCoverage, CAPABILITY_COUNT } from './capab
 import { createRouter, ESCALATION_BAND } from './router.js';
 import { evaluateCompletion } from './completionGate.js';
 import { EXECUTORS } from './executors.js';
+import { deriveDomEngineCoverage } from './dom/coverage.js';
+import { attachSnapshotMonitor } from '../dom/snapshotBridge.js';
+import { attachFunctionalMonitor } from '../functional/functionalBridge.js';
+import { attachDynamicMonitor, dynamicEnabled } from '../dynamic/dynamicBridge.js';
 import { dismissOverlays } from './overlays.js';
 import { discoverViews, routeTemplate } from './uiCrawl.js';
 
@@ -125,7 +133,15 @@ export function engineOptions(env = process.env) {
 		maxReauth: positive(env.QASE_QA_MAX_REAUTH, 3, 10),
 		// How long the agent waits for the owner to answer the sign-in question.
 		credentialWaitMs: positive(env.QASE_QA_CREDENTIAL_WAIT_MINUTES, 10, 120) * 60_000,
-		askForCredentials: env.QASE_QA_ASK_CREDENTIALS !== 'false'
+		askForCredentials: env.QASE_QA_ASK_CREDENTIALS !== 'false',
+		// DOM Snapshot & Change Detection Engine (Phase 4): opt-in, default OFF.
+		// When true the snapshot monitor observes the run (read-only) without
+		// altering any workflow, outcome, or finding.
+		domSnapshots: env.QASE_QA_DOM_SNAPSHOTS === 'true',
+		// DOM Functional & Interaction Testing Engine (Phase 7): opt-in,
+		// default OFF. Same contract as domSnapshots — additive observation
+		// of the run; never alters workflows, outcomes, or findings.
+		functionalTests: env.QASE_QA_FUNCTIONAL_TESTS === 'true'
 	};
 }
 
@@ -176,7 +192,11 @@ function initialState() {
  * Runs (or resumes) one QA engine run to completion.
  * record: the live record (controller, running flags, bridge shim for frames).
  */
-export async function runQaEngine({ session, runStore, record, signal, fetchImpl: probeFetch = fetch, modelFetch = fetch, env = process.env, settings = qaModelSettings(env), artifactStore = createArtifactStore() }) {
+export async function runQaEngine({ session, runStore, record, signal, fetchImpl: probeFetch = fetch, modelFetch = fetch, env = process.env, settings = qaModelSettings(env), artifactStore = createArtifactStore(),
+	// Phase 11 B / Phase 12 T8: cross-run hooks. They ride `options` (the
+	// callers pass them top-level; without this merge the destructure silently
+	// dropped them, which disabled cross-run dedupe AND bug filing).
+	priorFindings = null, priorBugs = null, fileDomFindings = null }) {
 	if (session.report) {
 		await runStore.addMessage(session, { role: 'assistant', text: 'This QA run is complete. Start a new run to test the site again.' });
 		return;
@@ -186,6 +206,24 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		return;
 	}
 	const options = engineOptions(env);
+	options.priorFindings = priorFindings ?? undefined;
+	options.priorBugs = priorBugs ?? undefined;
+	options.fileDomFindings = fileDomFindings ?? undefined;
+	// T7: DOM Engine validated QASE_DOM_* knobs read from the same env the
+	// engine was configured with — no second source of truth.
+	options.env = env;
+	// T7: QASE_DOM_MAX_ARTIFACTS — the DOM engine's own JSON-record budget
+	// (validated in flags.js, default 20) on top of the shared run cap,
+	// tracked inside saveArtifact for dom-engine-* files.
+	const domFlags = import('./dom/flags.js').then(module => module.resolveDomFlags(env).flags);
+	let domArtifactsUsed = 0;
+	// Phase 12 DOM Engine coverage derivation (T5): the run's scopeSelection
+	// (existing Coverage panel values, whitelisted server-side) selects which
+	// DOM modules run; session.domEngine === true is an explicit override.
+	// Without matching coverage the planner never creates a dom_engine
+	// scenario and the run is byte-identical to pre-Phase-12.
+	const domCoverage = deriveDomEngineCoverage(session.scopeSelection, { override: session.domEngine === true });
+	options.domEngine = domCoverage.enabled;
 	session.qaExecutionMode = 'hybrid';
 	if (session.hybrid?.version !== ENGINE_VERSION || session.hybrid?.architecture !== ENGINE_ARCHITECTURE) session.hybrid = { ...initialState(), allowWrites: session.hybrid?.allowWrites, auth: session.hybrid?.auth };
 	const state = session.hybrid;
@@ -206,6 +244,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		return Date.now() + remaining * STAGE_SHARE[id] / total;
 	};
 	let artifacts = 0;
+	// Phase 12 T9/T10: every DOM Engine audit record the executor persisted
+	// during this run (with artifact ids). buildDomSummary aggregates exactly
+	// these stored records at publish time.
+	const domAudits = [];
 
 	const model = createAppGraph(state.graph);
 	state.graph = model.graph;
@@ -261,6 +303,22 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		try {
 			artifacts++;
 			return artifactStore.save(session, { type: 'screenshot', fileName: 'evidence.jpg', bytes, label: String(text).slice(0, 200) }).artifactId;
+		} catch { return undefined; }
+	};
+	// JSON artifacts (Phase 6 accessibility audit records): same store and
+	// caps, honest type so the report can distinguish them from screenshots.
+	const saveArtifact = async (text, fileName, label) => {
+		// QASE_DOM_MAX_ARTIFACTS (T7): the DOM engine's own JSON-record
+		// budget on top of the shared run cap — tracked via domArtifactsUsed.
+		if (!text || artifacts >= options.maxArtifacts) return undefined;
+		if (/^dom-engine-/.test(String(fileName))) {
+			const flags = await domFlags;
+			if (domArtifactsUsed >= flags.maxArtifacts) return undefined;
+			domArtifactsUsed++;
+		}
+		try {
+			artifacts++;
+			return artifactStore.save(session, { type: 'document', fileName, bytes: Buffer.from(text, 'utf8'), label: String(label).slice(0, 200) }).artifactId;
 		} catch { return undefined; }
 	};
 	const usage = [];
@@ -448,13 +506,54 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	}
 
 	/** Opens a page, re-authenticating once when a signed-in page bounces to sign-in. */
-	async function openPage(url, { profile = primary, anonymous, colorScheme, reducedMotion, isolated, noReauth, quietMs } = {}) {
-		let { page, log } = await browser.openPage(profile, { anonymous, colorScheme, reducedMotion, isolated });
+	async function openPage(url, opts = {}) {
+		// Phase 11 (#21820): harvest this page's log when it closes, so the
+		// evidence registry sees the FINAL state (late console errors included).
+		const { page, log } = await openPageRaw(url, { ...opts, onLogClose: collectEvidenceLog });
+		return { page, log };
+	}
+
+	/**
+	 * Phase 11 (#21820): central page-log registry. Every openPage() call
+	 * registers its (redacted, id-stamped) signals here before the log object
+	 * goes out of scope, so correlate() at publish time can still see the
+	 * run's network, console and error signals. Bounded at 40 logs; adds at
+	 * most O(events) work per page. Fail-soft everywhere.
+	 */
+	const evidenceLogs = [];
+	function collectEvidenceLog(log) {
+		try {
+			if (!log || typeof log !== 'object') return;
+			if (evidenceLogs.length >= 40) return;
+			const signals = assignEvidenceIds({ pageLog: log });
+			if (!signals.length) return;
+			// Ids are per-page; namespace them per page so the flat list never
+			// collides (net-1 on /about ≠ net-1 on /contact).
+			const pageTag = `p${evidenceLogs.length + 1}`;
+			evidenceLogs.push(signals.map(signal => ({ ...signal, id: `${pageTag}-${signal.id}` })));
+		} catch { /* evidence collection is best effort */ }
+	}
+
+	/** Phase 11 (#21820): flat deduplicated signal list for correlate(). */
+	function evidenceSignals() {
+		const seen = new Set();
+		const out = [];
+		for (const signals of evidenceLogs) for (const signal of signals) {
+			if (seen.has(signal.id)) continue;
+			seen.add(signal.id);
+			out.push(signal);
+		}
+		return out;
+	}
+
+	/** Opens a page, re-authenticating once when a signed-in page bounces to sign-in. */
+	async function openPageRaw(url, { profile = primary, anonymous, colorScheme, reducedMotion, isolated, noReauth, quietMs, onLogClose } = {}) {
+		let { page, log } = await browser.openPage(profile, { anonymous, colorScheme, reducedMotion, isolated, onLogClose });
 		if (url && url !== 'about:blank') await browser.goto(page, url, log, quietMs ? { quietMs } : undefined);
 		if (state.signedIn && !anonymous && !noReauth && url && url !== 'about:blank' && !isLoginUrl(url) && await isSignInPage(page)) {
 			await page.close().catch(() => {});
 			const again = await reauthenticate(url);
-			({ page, log } = await browser.openPage(profile, { anonymous, colorScheme, reducedMotion, isolated }));
+			({ page, log } = await browser.openPage(profile, { anonymous, colorScheme, reducedMotion, isolated, onLogClose }));
 			await browser.goto(page, url, log, quietMs ? { quietMs } : undefined);
 			if (!again) log.sessionLost = true;
 		}
@@ -465,6 +564,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				state.overlaysDismissed.push(item);
 				void say(`A pop-up was covering the app (${item}); I closed it so testing can continue.`, { id: `qa-overlay-${state.overlaysDismissed.length}-${state.startedAt}` });
 			}
+		}
+		// DOM snapshot navigation checkpoint (Phase 4, read-only observation).
+		if (snapshotBridge && url && url !== 'about:blank' && !page.isClosed()) {
+			await snapshotBridge.captureAfterNavigation({ page, url }).catch(() => {});
 		}
 		return { page, log };
 	}
@@ -629,8 +732,55 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	const executorContext = deadline => ({
 		browser, profile: primary, open: (url, opts) => openPage(url, opts), fetchImpl, deadline, save, model, signedIn: Boolean(state.signedIn),
 		isSignInPage, isLoginUrl, origin, start: session.targetUrl, signedInUrl: state.signedInUrl,
-		reauthenticate: url => reauthenticate(url)
+		reauthenticate: url => reauthenticate(url),
+		// Phase 6 accessibility engine: scans persist per project/run/page/step
+		// (Req 11) so findings associate with the QA run that produced them.
+		// projectId: the Drytis-integration run creation records it on the
+		// integration state (drytisIntegrationApi.js:879); standalone runs
+		// have no project id — honestly empty, never invented.
+		a11yProjectId: session.drytisIntegration?.project?.id ?? '',
+		a11yRunId: session.id,
+		saveArtifact,
+		// Phase 12 unified DOM Engine: coverage-derived module set (T5).
+		// domCoverage.modules is the derived id list (strings only — no
+		// dynamic import here; the executor resolves ids to registry
+		// descriptors via domModulesFor). Runs without matching coverage
+		// never plan the dom_engine scenario (default off, byte-identical).
+		domEngine: domCoverage.enabled,
+		domCoverage: { moduleIds: domCoverage.modules },
+		domCoverageReasons: domCoverage.reasons,
+		// Phase 12 T9/T10: the executor reports every persisted DOM audit
+		// record (with its artifact id) so publish can build ONE summary from
+		// the stored records — counts never recomputed ad hoc. Absent hook →
+		// the executor's own persistence path is unchanged.
+		onDomAudit: (record, artifactId) => domAudits.push({ record, artifactId }),
+		// T7: the executor reads validated QASE_DOM_* knobs from the run env.
+		env: options.env,
+		// T6 live progress: DOM Engine module lifecycle events ride the
+		// EXISTING activityLog.note channel (runStore.addActivity → SSE) —
+		// no new bus. Real events only: the orchestrator emits at actual
+		// transitions. Label carries the module, state and page path; the
+		// reason (when the module did not complete) rides the summary.
+		domModuleEvent: (moduleId, state, extra = {}) => {
+			void activityLog.note(`DOM Engine · ${moduleId} ${String(state).replace(/_/g, ' ')}`,
+				extra.reason ? `on ${pathOf(extra.url ?? session.targetUrl)}: ${String(extra.reason).slice(0, 200)}` : pathOf(extra.url ?? session.targetUrl),
+				{ type: 'tool', toolName: 'qa_dom_engine', scenarioId: extra.scenarioId ?? currentScenario, category: 'dom',
+					status: state === 'failed' ? 'failed' : state === 'skipped' ? 'blocked' : state === 'cancelled' ? 'cancelled' : 'done' });
+		},
+		// The engine owns run-level cancellation (stopped() = signal.aborted);
+		// the DOM orchestrator needs the SAME signal so modules can be marked
+		// cancelled mid-run rather than reporting success after an abort.
+		signal
 	});
+	/** Phase 11 (#21820): register an executed interaction (trigger id,
+	 *  selector, timestamp) as a correlation signal. Bounded, best effort. */
+	const interactionSignals = [];
+	function collectInteraction(interaction) {
+		if (!interaction || interactionSignals.length >= 200) return;
+		const stamped = assignEvidenceIds({ interactions: [interaction] })[0];
+		if (stamped) interactionSignals.push({ ...stamped, id: `i${interactionSignals.length + 1}-${stamped.id}` });
+	}
+
 	const units = {
 		async page_audit(scenario) {
 			let tested = 0;
@@ -675,7 +825,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					browser.setActivePage(page);
 					try {
 						const reload = async () => { await browser.goto(page, url, log, { quietMs: 800 }).catch(() => {}); };
-						const result = await testInteractions(page, { url, viewport: profile.name, browser, reload, save, limit: options.triggersPerPage, deadline });
+						const result = await testInteractions(page, { url, viewport: profile.name, browser, reload, save, limit: options.triggersPerPage, deadline, onInteraction: collectInteraction });
 						addCandidates(result.candidates);
 						state.coverage.interactions += result.tested;
 						tested += result.tested;
@@ -808,6 +958,8 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				onStep: step => {
 					state.coverage.exploration = (state.coverage.exploration ?? 0) + 1;
 					void progress(`AI tester: ${step.name}${step.args?.url ? ` ${pathOf(step.args.url)}` : ''} on ${pathOf(step.url)}`);
+					// DOM snapshot after-action checkpoint (Phase 4, read-only; never blocks or fails the step).
+					if (snapshotBridge) void snapshotBridge.captureAfterStep(step).catch(() => {});
 					const [action, outcome] = String(step.line ?? step.name).replace(/^\d+\.\s*/, '').split(' → ');
 					// The step shows what it pressed, what it expected, what happened, and its reasoning.
 					const detail = [(outcome ?? '').replace(/ @ .*$/, ''), step.thought ? `Reasoning: ${step.thought}` : ''].filter(Boolean).join('\n');
@@ -897,10 +1049,26 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	const writeOrigins = String(env.QASE_DOM_CASE_WRITE_ORIGINS ?? '').split(',').map(s => s.trim());
 	const reviewedCase = session.testCaseSnapshot?.generation ? session.testCaseSnapshot : undefined;
 	const allowWrites = state.allowWrites === true && (!reviewedCase || reviewedCase.generation.requiresWrite && writeOrigins.includes(new URL(reviewedCase.sourceUrl).origin));
+	// DOM snapshot monitor (Phase 4): opt-in only; captures are read-only
+	// observations and never change run outcomes. Null when disabled.
+	// Declared before the try so the finally teardown is safe on every path.
+	let snapshotBridge = null;
+	// Functional interaction monitor (Phase 7): opt-in only; runs a full
+	// functional cycle against the run's pages after discovery. Same
+	// fire-and-guarded contract as the snapshot monitor.
+	let functionalBridge = null;
+	// Dynamic DOM/SPA/Animation monitor (Phase 8): opt-in only, default
+	// OFF. One passive dynamic cycle per run — additive observations and
+	// defect candidates only; never changes run outcomes.
+	let dynamicBridge = null;
 	try {
 		await runStore.setStatus(session, 'running', 'Testing the site');
 		browser = await createQaBrowser({
 			session, allowWrites, env, diagnostics,
+			runId: session.id,
+			// DOM Engine (Phase 2, #21554): CDP events land in the ops console with
+			// run/session correlation; the run feed stays for real work only.
+			logger: { info: (event, fields) => console.info(JSON.stringify({ event, run: session.id, ...fields })) },
 			publishFrame: frame => { try { runStore.publish?.(session, 'frame', { frame }); } catch { /* live view is best effort */ } },
 			onBlocked: event => {
 				if (event.kind === 'write_blocked') blocked.writes++;
@@ -910,6 +1078,20 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		});
 		if (record) record.bridge = { getLastFrame: () => browser?.getLastFrame(), stopFrames: () => browser?.stopFrames() };
 		fetchImpl = browser.guardedFetch(fetchImpl);
+		snapshotBridge = attachSnapshotMonitor({
+			enabled: options.domSnapshots === true,
+			session, runStore, browser, env,
+			policy: { captureTriggers: ['initial', 'after-navigation', 'after-action', 'checkpoint'] },
+		});
+		functionalBridge = attachFunctionalMonitor({
+			enabled: options.functionalTests === true,
+			session, runStore, browser, env,
+			options: { maxScenarios: positive(env.QASE_QA_FUNCTIONAL_MAX_SCENARIOS, 40, 300) },
+		});
+		dynamicBridge = attachDynamicMonitor({
+			enabled: dynamicEnabled(env, 'qa'),
+			session, runStore, browser, env,
+		});
 		if (!await browser.policyAllows(session.targetUrl, true)) throw Object.assign(new Error('The target is blocked by the browser safety policy (private or reserved network address). Allow it with QASE_BROWSER_ALLOWED_PRIVATE_HOSTS for an authorized internal target.'), { policyBlocked: true });
 		browser.startFrames();
 		session.runtimeFacts = { ...(session.runtimeFacts ?? {}), ...await browser.observeRuntime(primary) };
@@ -988,8 +1170,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			let lastError;
 			while (attempt++ < 3 && !stopped()) {
 				try {
-					const { page, log } = await openPage(session.targetUrl, { noReauth: true });
-					mainResponse = log.mainResponse;
+				const { page, log } = await openPage(session.targetUrl, { noReauth: true });
+				// DOM snapshot baseline (Phase 4): captured once at run start, read-only.
+				if (snapshotBridge) await snapshotBridge.captureInitial({ page }).catch(() => {});
+				mainResponse = log.mainResponse;
 					cookies = await page.context().cookies();
 					const finalUrl = normalizeUrl(page.url(), session.targetUrl) ?? session.targetUrl;
 					const features = await inspectFeatures(page);
@@ -1120,6 +1304,48 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			if (!model.graph.auth.detected) model.setAuth({ detected: false });
 		}
 
+		// Functional interaction cycle (Phase 7): opt-in only. Runs after
+		// discovery on the start URL (or signed-in URL). Fire-and-guarded —
+		// the report it produces is observation-only and never changes this
+		// run's outcomes or findings.
+		if (functionalBridge && !stopped()) {
+			const functionalTarget = state.signedInUrl ?? session.targetUrl;
+			let functionalPage;
+			try {
+				functionalPage = await openPage(functionalTarget, { noReauth: true });
+				await functionalBridge.captureFunctional({ page: functionalPage.page, url: functionalTarget }).catch(() => {});
+				const functionalStats = functionalBridge.stats();
+				if (functionalStats.steps > 0) {
+					await activityLog.note('Functional interaction cycle completed', `${functionalStats.steps} interaction steps executed; ${functionalStats.findings} verified-defect candidates.`, { type: 'functional', toolName: 'qa_functional' });
+				}
+			} catch (error) {
+				console.warn('[qa-engine] functional cycle failed:', error?.message);
+			} finally {
+				await functionalPage?.page?.close().catch(() => {});
+			}
+		}
+
+		// Dynamic DOM/SPA/animation cycle (Phase 8): opt-in only. One passive
+		// monitoring cycle on the start page after discovery. Fire-and-guarded —
+		// the report it produces is observation-only and never changes this
+		// run's outcomes.
+		if (dynamicBridge && !stopped()) {
+			const dynamicTarget = state.signedInUrl ?? session.targetUrl;
+			let dynamicPage;
+			try {
+				dynamicPage = await openPage(dynamicTarget, { noReauth: true });
+				await dynamicBridge.captureDynamic({ page: dynamicPage.page, url: dynamicTarget }).catch(() => {});
+				const dynamicStats = dynamicBridge.stats();
+				if (dynamicStats.cycles > 0) {
+					await activityLog.note('Dynamic interaction cycle completed', `${dynamicStats.cycles} dynamic cycle(s); ${dynamicStats.findings} verified-defect candidates.`, { type: 'dynamic', toolName: 'qa_dynamic' });
+				}
+			} catch (error) {
+				console.warn('[qa-engine] dynamic cycle failed:', error?.message);
+			} finally {
+				await dynamicPage?.page?.close().catch(() => {});
+			}
+		}
+
 		// Stage D. Plan from observation: graph × capability registry, plus reasoner journeys.
 		await stage('plan', async () => {
 			if (plan.scenarios.length) return `${plan.scenarios.length} scenarios (resumed plan)`;
@@ -1185,6 +1411,9 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			session.pendingQuestion = undefined;
 			try { await runStore.commit(session, 'question', { question: null }); } catch { /* best effort */ }
 		}
+		await snapshotBridge?.dispose().catch(() => {});
+		await functionalBridge?.dispose().catch(() => {});
+		await dynamicBridge?.dispose().catch(() => {});
 		await browser?.close().catch(() => {});
 	}
 
@@ -1251,6 +1480,32 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	try {
 		const refined = await refineWithReasoner({ models, target: session.targetUrl, findings: result.findings, coverage: state.coverage, limitations: state.limitations, signal: AbortSignal.timeout(150_000) }).catch(() => ({}));
 		const published = [];
+		// Phase 11 B (#21821): prior findings/bugs for cross-run duplicate
+		// detection. The engine's runStore has no cross-run view, so dedupe is
+		// skipped here unless the caller provides a lookup (app.js does).
+		const priorFindings = options.priorFindings ? await options.priorFindings().catch(() => []) : [];
+		const priorBugs = options.priorBugs ? await options.priorBugs().catch(() => []) : [];
+		const priorByFingerprint = new Map(priorFindings.filter(row => row.fingerprint).map(row => [row.fingerprint, row]));
+		// Phase 11 B (#21821): cross-engine evidence correlation. Runs AFTER
+		// triage (only promoted findings get evidence) and BEFORE the publish
+		// loop (so refs land on the stored finding). Fail-soft: a correlation
+		// error never blocks the finding from being published.
+		let correlations = new Map();
+		try {
+			const signals = [...evidenceSignals(), ...interactionSignals];
+			if (signals.length) correlations = correlateEvidence({ findings: result.findings.map(item => ({ ...item, ts: item.ts ?? Date.now() })), signals, windowMs: 10_000 });
+		} catch (error) { console.warn('[qa-engine] evidence correlation failed (findings publish unaffected):', error?.message); }
+		// Phase 11 B (#21821): classification context from the observed run +
+		// cross-run occurrence counting (same fingerprint seen in prior runs).
+		const classifyContext = {
+			targetReachable: state.loaded !== false,
+			baseHttpStatus: state.observation?.status ?? state.mainResponse?.status,
+			workflows: session.mode
+		};
+		const runCountFor = fingerprint => {
+			if (!fingerprint) return 1;
+			return priorByFingerprint.has(fingerprint) ? 2 : 1;
+		};
 		for (const [index, item] of result.findings.entries()) {
 			const fix = refined.fixes?.get(index) ?? item.fix ?? DEFAULT_FIX[item.category] ?? DEFAULT_FIX.functional;
 			const finding = redact(session.id, {
@@ -1258,14 +1513,82 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				steps: item.steps, expected: item.expected || 'The page behaves correctly.', actual: item.actual,
 				evidence: [item.evidence, item.viewports?.length ? `Reproduced at: ${item.viewports.join(', ')}` : '', item.urls?.length > 1 ? `Also on: ${item.urls.slice(1, 6).join(', ')}` : '', item.verification ? `Verified by ${item.verification.by} (p=${item.verification.probability}${item.verification.escalatedFrom ? `, escalated from JEV p=${item.verification.escalatedFrom.probability}` : ''})${item.verification.reason ? `: ${item.verification.reason}` : ''}` : 'Not model-verified (detector confidence)'].filter(Boolean).join('\n'),
 				engine: session.engine, status: 'open', statusTs: Date.now(), statusNote: '',
-				selector: item.selector, viewports: item.viewports, fix, artifactId: item.artifactId, source: item.source, detector: item.detector, score: item.score, scenarioIds: item.scenarioIds
+				selector: item.selector, viewports: item.viewports, fix, artifactId: item.artifactId, source: item.source, detector: item.detector, score: item.score, scenarioIds: item.scenarioIds,
+				// Phase 11 B (#21821): the candidate fingerprint is persisted so
+				// cross-run dedupe can match on the structural key, not just text.
+				fingerprint: item.fingerprint,
+				// Phase 11 (#21820): structured evidence refs, element detail and
+				// correlation, attached only when correlation actually matched.
+				evidenceRefs: item.evidenceRefs, element: item.element, correlation: item.correlation,
+				// Phase 12 T8: the a11y/dom candidate's classification travels
+				// onto the finding (additive; used by the bug-filing gate —
+				// only verified findings may file). The candidate's
+				// verification verdict (triage JEV/reasoner) rides along on
+				// data so the filing gate can honor the second verified path
+				// (classification verified_violation OR model-verified).
+				// Absent for other sources, which keeps their shape
+				// byte-identical.
+				classification: item.data?.classification,
+				...(item.verification ? { verification: item.verification } : {}),
+				...(correlations.get(item.id) ?? {})
 			});
-			state.findingDetails[finding.id] = { selector: finding.selector, viewports: finding.viewports, fix: finding.fix, artifactId: finding.artifactId, source: finding.source, detector: finding.detector, score: finding.score };
+				// Phase 11 B (#21821): classification + cross-run dedupe. Both
+				// additive and fail-soft: a throw loses the labels, never the finding.
+				try {
+					const viewportsSeen = new Set([item.viewport, ...(item.viewports ?? [])]).size || 1;
+					const classified = classifyFinding({ ...finding, verification: item.verification }, { ...classifyContext, runCount: runCountFor(finding.fingerprint), viewports: viewportsSeen });
+					if (classified.confidenceClass) finding.detection = { confidenceClass: classified.confidenceClass, severityRationale: classified.severityRationale, classifiedAt: Date.now() };					if (classified.processingStatus) finding.processingStatus = classified.processingStatus;
+					const floor = severityFloor({ confidenceClass: classified.confidenceClass, workaround: classified.severityRationale?.workaround, category: finding.category });
+					if (floor && severityRank(finding.severity) > severityRank(floor)) {
+						finding.severity = floor;
+						finding.detection.severityRationale.reason += ` Severity raised to ${floor} by the documented floor rule (verified defect, ${classified.severityRationale?.workaround ?? 'unknown'} workaround, core workflow category).`;
+					}
+					const match = priorFindings.length || priorBugs.length ? matchFinding(finding, { findings: priorFindings, bugs: priorBugs }) : { status: 'new', matches: [] };
+					if (match.status !== 'new') {
+						const best = match.matches[0];
+						if (match.status === 'confirmed_duplicate') {
+							const linked = linkFinding({ ...finding, runId: session.id }, { id: best.id }, best);
+							Object.assign(finding, linked.patch);
+							// Confirm to the original via the store's occurrence append
+							// (cross-session: stored in the ORIGINAL run's record).
+							try { await runStore.linkOccurrence?.(session, finding, { id: best.id, kind: best.kind, runId: best.runId }, linked.occurrence); } catch { /* link is best effort; the new row still carries dedupe info */ }
+						} else {
+							finding.dedupe = { status: match.status, matches: match.matches, originalId: best.id, matchedOn: best.matchedOn, matchScore: best.matchScore, linkedAt: Date.now() };
+							if (match.status === 'potential_duplicate') finding.processingStatus = 'pending_review';
+						}
+					}
+				} catch (error) { console.warn('[qa-engine] classification/dedupe failed (finding unaffected):', error?.message); }
+				state.findingDetails[finding.id] = { selector: finding.selector, viewports: finding.viewports, fix: finding.fix, artifactId: finding.artifactId, source: finding.source, detector: finding.detector, score: finding.score, evidenceRefs: finding.evidenceRefs, correlation: finding.correlation, element: finding.element };
 			session.findings = [...(session.findings ?? []), finding];
-			published.push(finding);
-			try { await runStore.commit(session, 'finding', { finding }); } catch (error) { console.warn('[qa-engine] finding commit failed:', error?.message); }
+				published.push(finding);
+				// Phase 11 B (#21821) honesty contract: a finding whose evidence
+				// persistence (the 'finding' commit) failed is
+				// `partially_completed`, NEVER `completed` — the in-memory row
+				// exists but is not durably recorded.
+				try {
+					await runStore.commit(session, 'finding', { finding });
+				} catch (error) {
+					console.warn('[qa-engine] finding commit failed:', error?.message);
+					finding.processingStatus = 'partially_completed';
+				}
 		}
-		// Capability coverage (149 categories) and the completion gate, both deterministic.
+		// Phase 12 T8: file VERIFIED DOM/a11y findings into the existing Bug
+		// Tracker. Opt-in via the run's fileDomFindings hook (app.js wires it
+		// from QASE_FILE_DOM_BUGS=true; default off = byte-identical runs).
+		// Gating + duplicate guard + no auto-Fixed live in qa/bugFiling.js;
+		// failure is soft (findings stay in the report).
+		if (options.fileDomFindings) {
+			try {
+				const { fileFindingsToBugs } = await import('./bugFiling.js');
+				// fileDomFindings is a lazy provider (async () => bugsService) —
+				// resolve once; a failing provider skips filing softly.
+				const bugsService = await options.fileDomFindings();
+				const outcome = await fileFindingsToBugs({ findings: published, bugsService, existingBugs: priorBugs, runId: session.id, projectId: session.drytisIntegration?.project?.id ?? null });
+				state.bugFiling = { filed: outcome.filed.length, linked: outcome.linked.length, skipped: outcome.skipped.length, details: outcome.skipped.slice(0, 10) };
+				if (outcome.filed.length) await say(`Filed ${plural(outcome.filed.length, 'verified finding')} as ${outcome.filed.join(', ')} in the Bug Tracker${outcome.linked.length ? `; linked ${outcome.linked.length} to existing bugs` : ''}.`, { id: `qa-bugfile-${session.id}` });
+			} catch (error) { console.warn('[qa-engine] bug filing failed (findings unaffected):', error?.message); state.bugFiling = { filed: 0, linked: 0, skipped: 0, error: String(error?.message ?? error).slice(0, 200) }; }
+		}
+		// Capability coverage (152 categories) and the completion gate, both deterministic.
 		const unitRan = { observe: Boolean(state.observation), page_audit: pages.size > 0, signin: Boolean(state.signedIn) };
 		const coverageRows = capabilityCoverage({ graph: model.graph, diagnostics: state.runtimeDiagnostics, units: unitOutcomes(plan, unitRan), findings: published, dismissed: result.dismissed, signedIn: Boolean(state.signedIn), viewportsTested: state.coverage.viewportNames });
 		state.capabilitySummary = { total: CAPABILITY_COUNT, ...summarizeCoverage(coverageRows) };
@@ -1273,6 +1596,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		state.gate = gate;
 		const report = redact(session.id, buildReport({ session, findings: published, dismissed: result.dismissed, coverage: state.coverage, limitations: state.limitations, models: baseModels, triageStats: result.stats, loaded, refined,
 			runtime: { engine: session.runtimeFacts?.launchedEngineId, version: session.runtimeFacts?.browserVersion },
+			// Phase 12 T9/T10: ONE summary built from the STORED dom-engine
+			// audit records — null (key omitted) when the DOM Engine did not
+			// run, so reports without DOM coverage stay byte-identical.
+			domSummary: buildDomSummary({ audits: domAudits, coverageReasons: domCoverage.reasons, moduleIds: domCoverage.modules }),
 			adaptive: { gate, plan, graph: model.graph, observation: state.observation, coverageRows, routing: router.state(), routingSummary: router.summary(), authEvents: state.authEvents, signedIn: Boolean(state.signedIn), blocked } }));
 		session.report = report;
 		state.status = 'done';

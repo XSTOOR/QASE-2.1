@@ -154,7 +154,11 @@ export function buildGenerationContext(session) {
 			steps: clampSteps(finding.steps)
 		})),
 		deviceLabel,
-		sourceCaseNumber: session?.testCaseSnapshot?.caseNumber ?? null
+		sourceCaseNumber: session?.testCaseSnapshot?.caseNumber ?? null,
+		// Phase 12 T9: real observed DOM facts (from the STORED audit-record
+		// summary) so generated cases can target observed structure. Null when
+		// the run had no DOM coverage — nothing changes for those runs.
+		domObservation: domObservationFromReport(session)
 	};
 }
 
@@ -167,7 +171,44 @@ const SYSTEM_PROMPT = [
 	'not cover; generalize what it observed into reusable checks.'
 ].join(' ');
 
-function userPrompt(context, maxCases) {
+/** Phase 12 T9: the DOM observation block for a run that had DOM coverage.
+ * Built ONLY from session.report.qaEngine.domSummary — the aggregate of the
+ * STORED dom-engine-audit records, never recomputed. Bounded strings so the
+ * prompt stays small; a DOM-off run has no domSummary → null (prompt and
+ * fallback behavior identical to pre-T9).
+ * @returns {object|null} { pages, structure, perPage } or null
+ */
+export function domObservationFromReport(session) {
+	const summary = session?.report?.qaEngine?.domSummary
+		?? session?.report?.domSummary;
+	if (!summary || typeof summary !== 'object') return null;
+	const structure = summary.structure ?? {};
+	const perPage = (Array.isArray(summary.rows) ? summary.rows : []).slice(0, 10).map((row) => ({
+		url: clampText(row.url, 300),
+		status: String(row.status ?? ''),
+		elements: row.metrics?.snapshot?.elementCount ?? 0,
+		interactive: row.metrics?.snapshot?.interactiveCount ?? 0,
+		forms: row.metrics?.snapshot?.formCount ?? 0
+	}));
+	return {
+		pages: Number(summary.pages ?? 0),
+		elements: Number(structure.elements ?? 0),
+		interactive: Number(structure.interactive ?? 0),
+		forms: Number(structure.forms ?? 0),
+		perPage
+	};
+}
+
+function domObservationBlock(domObservation) {
+	if (!domObservation) return '';
+	const perPage = domObservation.perPage.length
+		? `\nPer page (observed):\n${domObservation.perPage.map((p) => `- ${p.url}: ${p.elements} elements, ${p.interactive} interactive controls, ${p.forms} form(s) — DOM modules ${p.status}`).join('\n')}`
+		: '';
+	return `DOM structure observed by the DOM Engine (recorded counts, not estimates):`
+		+ ` ${domObservation.pages} page(s), ${domObservation.elements} elements total, ${domObservation.interactive} interactive controls, ${domObservation.forms} form(s).${perPage}`;
+}
+
+export function userPrompt(context, maxCases) {
 	const lines = [
 		`Target URL: ${context.targetUrl || '(unknown)'}`,
 		`Verdict: ${context.verdict ?? 'unknown'}`,
@@ -177,6 +218,7 @@ function userPrompt(context, maxCases) {
 		context.findings.length
 			? `Findings:\n${context.findings.map((f) => `- [${f.severity}] ${f.title}${f.actual ? ` — actual: ${f.actual}` : ''}`).join('\n')}`
 			: '',
+		domObservationBlock(context.domObservation),
 		`Generate up to ${maxCases} reusable test cases a regression suite should keep.`
 	];
 	return lines.filter(Boolean).join('\n\n');
@@ -250,6 +292,27 @@ export function buildFallbackCases(context, maxCases) {
 		seen.add(key);
 		cases.push({ title, description, steps, expected, tags });
 	};
+	// Phase 12 T9: the DOM structure-regression case FIRST — it is the only
+	// fallback case grounded in observed run data (stored audit records), so
+	// it must not be crowded out of a small maxCases budget by todo-derived
+	// cases. Emitted only when the run actually has a DOM observation.
+	const dom = context.domObservation;
+	if (dom && dom.pages > 0) {
+		const example = dom.perPage.find((p) => p.elements > 0);
+		const where = example ? example.url : (context.targetUrl || 'the target application');
+		push(
+			`DOM structure regression: key pages keep their observed element structure`,
+			`Derived from DOM Engine observation during the run: ${dom.pages} page(s) with ${dom.elements} elements, ${dom.interactive} interactive controls and ${dom.forms} form(s) recorded. Guards against structural regressions (removed controls, broken forms) on the observed pages.`,
+			[
+				`Open ${where}.`,
+				'Confirm the page still renders its observed structure: interactive controls and forms remain present and reachable.',
+				dom.interactive ? `Verify the ${dom.interactive} interactive controls observed by the run still exist and respond.` : 'Verify the interactive controls observed by the run still exist and respond.',
+				'Compare against the DOM Engine audit record from the originating run.'
+			],
+			'The page structure matches the recorded observation: no observed control or form has disappeared or become unreachable.',
+			['regression', 'autogen', 'dom']
+		);
+	}
 	for (const todo of context.todos.slice(0, maxCases)) {
 		push(
 			`Regression: ${todo.text}`,
@@ -279,6 +342,7 @@ export function buildFallbackCases(context, maxCases) {
 			['regression', 'bug', finding.severity]
 		);
 	}
+	// (moved above the todo loop so a small maxCases budget cannot crowd it out)
 	return cases;
 }
 

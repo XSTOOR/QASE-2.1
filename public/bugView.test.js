@@ -44,3 +44,24 @@ test('bugMatches tolerates missing optional fields', () => {
 	assert.equal(bugMatches(bare, { search: 'crash', status: '', severity: '' }), true);
 	assert.equal(bugMatches(bare, { search: 'iphone', status: '', severity: '' }), false);
 });
+
+test('bugMatches origin filter separates finding-promoted bugs from manual ones (Phase 11 D)', () => {
+	const promoted = {
+		...base,
+		bugNumber: 'BUG-0003',
+		fingerprint: 'fp-abc123',
+		evidence: [{ type: 'finding', findingId: 'f-9', runId: 'r-1' }]
+	};
+	const promotedEvidenceOnly = {
+		...base,
+		bugNumber: 'BUG-0004',
+		evidence: [{ type: 'finding', findingId: 'f-10' }]
+	};
+	const empty = { status: '', severity: '' };
+	assert.equal(bugMatches(promoted, { ...empty, origin: 'finding' }), true);
+	assert.equal(bugMatches(promotedEvidenceOnly, { ...empty, origin: 'finding' }), true);
+	assert.equal(bugMatches(base, { ...empty, origin: 'finding' }), false, 'no fingerprint/finding evidence → manual');
+	assert.equal(bugMatches(base, { ...empty, origin: 'manual' }), true);
+	assert.equal(bugMatches(promoted, { ...empty, origin: 'manual' }), false);
+	assert.equal(bugMatches(promoted, { ...empty, origin: '' }), true, 'empty origin shows all');
+});

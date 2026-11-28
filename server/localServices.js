@@ -1,5 +1,5 @@
 import { closeBrowser, ensureRuntime, runTurn } from './agent.js';
-import { getPublicConfig, saveConfig, testConnection, withUserConfiguration } from './config.js';
+import { getPublicConfig, getConfig, saveConfig, testConnection, withUserConfiguration } from './config.js';
 import { buildReportMarkdown } from './report.js';
 import { clearSecrets, secretNames, storeSecrets } from './secrets.js';
 import {
@@ -30,10 +30,12 @@ import {
 export function createRuntimeApplicationServices(runStore, options = {}) {
 	async function inWorkspace(work, session) {
 		const userId = session?.ownerUserId ?? currentRequestActor()?.actorUserId;
-		if (!userId || !options.auth?.getSettings) return work();
+		if (!userId || !options.auth?.getSettings) {
+			return work();
+		}
 		const settings = await options.auth.getSettings(userId);
 		if (session) session.userMemory = await options.auth.listMemory(userId);
-		return withUserConfiguration(settings, next => options.auth.saveSettings(userId, next), work);
+		return withUserConfiguration(settings, next => options.auth.saveSettings(userId, next), () => work());
 	}
 	const purgeWorkspace = options.purgeRunWorkspace ?? purgeRunWorkspace;
 	// Phase 21: device runtime manager consulted by every run turn; may be absent.
@@ -80,7 +82,7 @@ export function createRuntimeApplicationServices(runStore, options = {}) {
 		},
 		configuration: {
 			getPublic: () => inWorkspace(getPublicConfig),
-			save: patch => inWorkspace(() => saveConfig(patch)),
+			save: patch => inWorkspace(() => saveConfig(patch), null, patch?.model),
 			testConnection: patch => inWorkspace(() => testConnection(patch))
 		},
 		secrets: {
@@ -332,6 +334,27 @@ export function createLocalApplicationServices(options = {}) {
 		},
 		async aggregateFindings(options) {
 			return aggregateFindings({ ...options, ownerUserId: options?.ownerUserId ?? ownerUserId() });
+		},
+		/**
+		 * Phase 11 B (#21821): append a cross-run occurrence to the ORIGINAL
+		 * finding's record (in the original run's session). Pure append —
+		 * never mutates or deletes the original row. Best-effort: a missing
+		 * original leaves the NEW finding's dedupe metadata as the only link.
+		 */
+		async linkOccurrence(currentSession, newFinding, originalRef, occurrence) {
+			if (!originalRef?.id) return undefined;
+			// The original lives in another session (cross-run) or this one.
+			const target = originalRef.runId && originalRef.runId !== currentSession.id
+				? getSession(originalRef.runId, undefined)
+				: currentSession;
+			if (!target?.findings) return undefined;
+			const stored = target.findings.find(item => item.id === originalRef.id);
+			if (!stored) return undefined;
+			stored.occurrences = [...(Array.isArray(stored.occurrences) ? stored.occurrences : []), occurrence].slice(-50);
+			stored.occurrenceCount = (stored.occurrenceCount ?? 1) + 1;
+			persistSoon();
+			emit(target, 'finding_occurrence', { findingId: stored.id, occurrence });
+			return stored;
 		},
 		/** Persist execution-level facts (level/provider/runtime facts) on a run. */
 		async persistExecutionFacts(runId, { executionLevel, executionProviderActual, runtimeFacts } = {}) {

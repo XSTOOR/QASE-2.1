@@ -242,6 +242,11 @@ export function createSession(title = 'New test run', options = {}) {
 	if (options.matrixRunId !== undefined && typeof options.matrixRunId !== 'string') {
 		throw new TypeError('Run creation received an invalid matrix run id.');
 	}
+	// Admin control plane (Phase 5): retry linkage — set when this session is
+	// an administrator-initiated replay of a previous run. Traceability only.
+	if (options.retriedFromRunId !== undefined && typeof options.retriedFromRunId !== 'string') {
+		throw new TypeError('Run creation received an invalid retry origin run id.');
+	}
 	if (options.testCaseId !== undefined && typeof options.testCaseId !== 'string') {
 		throw new TypeError('Run creation received an invalid test case id.');
 	}
@@ -309,6 +314,8 @@ export function createSession(title = 'New test run', options = {}) {
 		environmentSnapshot: options.environmentSnapshot ? structuredClone(options.environmentSnapshot) : undefined,
 		/** #14633 (NI02 Phase 1): matrix run that spawned this session, if any. */
 		matrixRunId: options.matrixRunId,
+		/** Admin retry origin (Phase 5): the run this session replays, if any. */
+		retriedFromRunId: options.retriedFromRunId,
 		/** Test case this run executes (Phase 4; frozen snapshot). */
 		testCaseId: options.testCaseId,
 		testCaseSnapshot: options.testCaseSnapshot ? structuredClone(options.testCaseSnapshot) : undefined,
@@ -480,8 +487,8 @@ export function setFindingStatus(session, findingId, { status, note } = {}) {
  * tracked bugs), filtered by status/severity/run/free-text search, ordered
  * severity-major then newest first.
  */
-export function aggregateFindings({ ownerUserId, status, severity, runId, search, limit, source } = {}) {
-	return aggregateSessionFindings(sessions.values(), { ownerUserId, status, severity, runId, search, limit, source });
+export function aggregateFindings({ ownerUserId, status, severity, runId, search, limit, source, dedupe } = {}) {
+	return aggregateSessionFindings(sessions.values(), { ownerUserId, status, severity, runId, search, limit, source, dedupe });
 }
 
 /**
@@ -492,7 +499,7 @@ export function aggregateFindings({ ownerUserId, status, severity, runId, search
 /** Where a backlog row came from: QA bugs, compliance gaps or Founder do-now items. */
 export const FINDING_SOURCES = Object.freeze(['qa', 'sqa', 'founder']);
 
-export function aggregateSessionFindings(sessionIterable, { ownerUserId, status, severity, runId, search, limit, source } = {}) {
+export function aggregateSessionFindings(sessionIterable, { ownerUserId, status, severity, runId, search, limit, source, dedupe = true } = {}) {
 	if (source !== undefined && !FINDING_SOURCES.includes(source)) {
 		const error = new TypeError('Invalid finding source filter.');
 		error.code = 'QASE_FINDING_SOURCE_INVALID';
@@ -541,8 +548,55 @@ export function aggregateSessionFindings(sessionIterable, { ownerUserId, status,
 				ts: finding.ts,
 				status: finding.status,
 				statusTs: finding.statusTs,
-				statusNote: finding.statusNote
+				statusNote: finding.statusNote,
+				// Phase 11 B (#21821): duplicate lineage + occurrence count. A
+				// confirmed duplicate is counted once under its original; the
+				// occurrence history stays queryable on the original row. The
+				// selector/detector keys let prior rows match structurally
+				// (cross-run dedupe), not just by text similarity.
+				fingerprint: finding.fingerprint,
+				selector: finding.selector,
+				detector: finding.detector,
+				viewport: finding.viewport,
+				verification: finding.verification,
+				detection: finding.detection,
+				dedupe: finding.dedupe,
+				occurrences: Array.isArray(finding.occurrences) ? finding.occurrences.length : undefined,
+				// Phase 11 C (#21822): the finding's bug reference (set by review
+				// confirm/link) and its review state (unreviewed/confirmed/rejected)
+				// so aggregate surfaces and the review queue can show them without
+				// a per-run hydrate. Best-effort: absent review map → undefined.
+				linkedBugNumber: finding.linkedBugNumber
+					?? session.findingReviews?.[finding.id]?.linkedBugNumber ?? undefined,
+				review: session.findingReviews?.[finding.id]
+					? {
+						state: session.findingReviews[finding.id].state,
+						assigneeUserId: session.findingReviews[finding.id].assigneeUserId ?? null,
+						reviewedAt: session.findingReviews[finding.id].reviewedAt ?? null,
+						duplicateOf: session.findingReviews[finding.id].duplicateOf ?? null
+					}
+					: undefined
 			});
+		}
+	}
+	// Phase 11 B (#21821): aggregate-level dedupe. Confirmed duplicates of a
+	// finding that still appears in the aggregate collapse into their original
+	// row; the original gains the occurrence count. best-effort, never throws.
+	if (dedupe !== false) {
+		const byId = new Map(rows.map(row => [row.id, row]));
+		const drop = new Set();
+		for (const row of rows) {
+			const linked = row.dedupe?.status === 'confirmed_duplicate' ? row.dedupe.originalId : undefined;
+			const original = linked ? byId.get(linked) : undefined;
+			if (!original || original === row || drop.has(original.id)) continue;
+			original.occurrences = Math.max(Number(original.occurrences ?? 1), 1) + 1;
+			original.runIds = [...new Set([...(original.runIds ?? [original.runId]), row.runId])];
+			drop.add(row.id);
+		}
+		if (drop.size) {
+			const kept = rows.filter(row => !drop.has(row.id));
+			kept.sort((a, b) => FINDING_SEVERITY_ORDER.indexOf(a.severity) - FINDING_SEVERITY_ORDER.indexOf(b.severity) || (b.ts ?? 0) - (a.ts ?? 0));
+			return kept.slice(0, bounded);
 		}
 	}
 	rows.sort((a, b) => {
