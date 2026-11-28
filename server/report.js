@@ -1,6 +1,7 @@
 import { getDeviceProfile } from './deviceProfiles.js';
 import { QA_SCOPE_OPTIONS } from '../public/qaScopeCatalog.js';
 import { formatFeedbackTimestamp } from './displayTime.js';
+import { sanitizeEvidenceText } from './qa/accessibility/htmlSanitize.js';
 
 const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low', 'info'];
 
@@ -188,6 +189,9 @@ export function buildReportMarkdown(session) {
 	const matrixSection = buildMatrixSectionMarkdown(session);
 	if (matrixSection) lines.push(matrixSection);
 
+	const domSection = buildDomSectionMarkdown(session);
+	if (domSection) lines.push(domSection);
+
 	const feedback = buildFeedbackSectionMarkdown(session);
 	if (feedback) lines.push(feedback);
 
@@ -201,6 +205,51 @@ export function buildReportMarkdown(session) {
  * mirroring the userFeedback injection pattern above. Every figure comes from
  * the recorded item statuses; nothing is hardcoded.
  */
+/**
+ * DOM Engine summary section (Phase 12 T10). Rendered only when the run's
+ * report carries a domSummary — the aggregate of the STORED dom-engine-audit
+ * records the executor persisted. Every count comes from those records,
+ * never recomputed here. No domSummary (DOM Engine off) → no section.
+ */
+export function buildDomSectionMarkdown(session) {
+	const summary = session?.report?.domSummary ?? session?.report?.qaEngine?.domSummary;
+	if (!summary || typeof summary !== 'object' || !(summary.pages > 0)) return '';
+	// Reason/URL strings are untrusted run data: PII/token masking via the
+	// existing a11y sanitizer (spec: "masking via existing htmlSanitize"),
+	// then tag stripping so nothing HTML-shaped survives into markdown.
+	const clean = value => sanitizeEvidenceText(String(value ?? '').replace(/<[^>]*>/g, ''), 200);
+	const lines = [];
+	const statusCounts = Object.entries(summary.statusCounts ?? {});
+	const structure = summary.structure ?? {};
+	lines.push('## DOM Engine', '');
+	lines.push(`The DOM Engine inspected **${summary.pages} page${summary.pages === 1 ? '' : 's'}**${summary.moduleIds?.length ? ` (modules: ${summary.moduleIds.join(', ')})` : ''}. All counts are read from the run's stored audit records.`, '');
+	if (statusCounts.length) {
+		lines.push(`Page runs: ${statusCounts.map(([status, n]) => `${n} ${status.replace(/-/g, ' ')}`).join(', ')}.`, '');
+	}
+	if (structure.elements || structure.interactive || structure.forms) {
+		lines.push(`Structure observed: ${structure.elements ?? 0} elements, ${structure.interactive ?? 0} interactive controls, ${structure.forms ?? 0} forms.`, '');
+	}
+	const moduleStatusCounts = Object.entries(summary.moduleStatusCounts ?? {});
+	if (moduleStatusCounts.length) {
+		lines.push(`Module outcomes: ${moduleStatusCounts.map(([key, n]) => `${n} ${key.replace(':', ' → ').replace(/-/g, ' ')}`).join(', ')}.`, '');
+	}
+	const rows = Array.isArray(summary.rows) ? summary.rows : [];
+	const incomplete = rows.filter(row => row.status && row.status !== 'completed');
+	if (incomplete.length) {
+		lines.push('**Pages with non-completed module runs**', '');
+		for (const row of incomplete.slice(0, 20)) {
+			const bad = Object.entries(row.modules ?? {}).filter(([, status]) => status !== 'completed');
+			const reasons = bad.map(([id]) => row.reasons?.[id] ?? 'no reason recorded').join('; ');
+			lines.push(`- ${clean(row.url)}: ${clean(row.status)} — ${bad.map(([id, status]) => `${clean(id)} ${clean(status)}`).join(', ')} (${clean(reasons)}) — not reported as successful.`);
+		}
+		lines.push('');
+	}
+	if (Array.isArray(summary.coverageReasons) && summary.coverageReasons.length) {
+		lines.push(...summary.coverageReasons.map(reason => `- ${clean(reason)}`), '');
+	}
+	return lines.join('\n');
+}
+
 export function buildMatrixSectionMarkdown(session) {
 	const matrix = session.matrixCoverage;
 	if (!matrix || !matrix.execution) return '';

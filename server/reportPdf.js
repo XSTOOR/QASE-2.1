@@ -222,6 +222,49 @@ function coverageSelectionHtml(session) {
 	return '<section><h2>What was tested \u2014 selected coverage</h2>' + blocks.join('') + '</section>';
 }
 
+/**
+ * DOM Engine summary section (Phase 12 T10). Rendered only when the run's
+ * report carries a domSummary — the aggregate of the STORED dom-engine-audit
+ * records. Every count comes from those records, never recomputed. No
+ * domSummary (DOM Engine off) → no section, PDF byte-identical.
+ */
+function domSectionHtml(session) {
+	const summary = session?.report?.domSummary ?? session?.report?.qaEngine?.domSummary;
+	if (!summary || typeof summary !== 'object' || !(summary.pages > 0)) return '';
+	const rows = [];
+	const statusCounts = Object.entries(summary.statusCounts ?? {});
+	if (statusCounts.length) {
+		rows.push('<tr><th>Page runs</th><td>' + escapeHtml(statusCounts.map(([status, n]) => `${n} ${status.replace(/-/g, ' ')}`).join(', ')) + '</td></tr>');
+	}
+	if (Array.isArray(summary.moduleIds) && summary.moduleIds.length) {
+		rows.push('<tr><th>Modules</th><td>' + escapeHtml(summary.moduleIds.join(', ')) + '</td></tr>');
+	}
+	const structure = summary.structure ?? {};
+	if (structure.elements || structure.interactive || structure.forms) {
+		rows.push('<tr><th>Structure observed</th><td>' + escapeHtml(`${structure.elements ?? 0} elements, ${structure.interactive ?? 0} interactive controls, ${structure.forms ?? 0} forms`) + '</td></tr>');
+	}
+	const moduleStatusCounts = Object.entries(summary.moduleStatusCounts ?? {});
+	if (moduleStatusCounts.length) {
+		rows.push('<tr><th>Module outcomes</th><td>' + escapeHtml(moduleStatusCounts.map(([key, n]) => `${n} ${key.replace(':', ' \u2192 ').replace(/-/g, ' ')}`).join(', ')) + '</td></tr>');
+	}
+	let list = '';
+	const incomplete = (Array.isArray(summary.rows) ? summary.rows : []).filter(row => row.status && row.status !== 'completed');
+	if (incomplete.length) {
+		list = '<h3>Pages with non-completed module runs</h3><ul>' + incomplete.slice(0, 20).map(row => {
+			const bad = Object.entries(row.modules ?? {}).filter(([, status]) => status !== 'completed');
+			const reasons = bad.map(([id]) => row.reasons?.[id] ?? 'no reason recorded').join('; ');
+			return '<li><code>' + escapeHtml(String(row.url ?? '')) + '</code>: ' + escapeHtml(bad.map(([id, status]) => `${id} ${status}`).join(', ')) + ' (' + escapeHtml(reasons) + ') \u2014 not reported as successful.</li>';
+		}).join('') + '</ul>';
+	}
+	const reasons = Array.isArray(summary.coverageReasons) ? summary.coverageReasons : [];
+	const reasonList = reasons.length ? '<ul>' + reasons.map(reason => '<li>' + escapeHtml(reason) + '</li>').join('') + '</ul>' : '';
+	return '<section><h2>DOM Engine</h2>'
+		+ '<p>The DOM Engine inspected ' + escapeHtml(String(summary.pages)) + (summary.pages === 1 ? ' page' : ' pages')
+		+ '. All counts are read from the run\u2019s stored audit records.</p>'
+		+ (rows.length ? '<table>' + rows.join('') + '</table>' : '')
+		+ list + reasonList + '</section>';
+}
+
 function buildQaBody(session) {
 	const report = session.report ?? {};
 	const parts = [
@@ -238,6 +281,8 @@ function buildQaBody(session) {
 	}
 	parts.push(plainList(report.covered, 'Covered'));
 	parts.push(plainList(report.notCovered, 'Not covered'));
+	parts.push(coverageSelectionHtml(session));
+	parts.push(domSectionHtml(session));
 	parts.push(findingsSection(session.findings ?? [], session));
 	parts.push(plainList(report.recommendations, 'Recommendations'));
 	parts.push(feedbackSectionHtml(session));

@@ -4,6 +4,8 @@ const files = [
 	'server/qa/engine.integration.test.js',
 	'server/qa/bugFiling.integration.test.js',
 	'server/qa/bugFilingDup.integration.test.js',
+	'server/qa/dom/e2e.test.js',
+	'server/qa/dom/e2eOff.test.js',
 	'server/sqa/sqa.integration.test.js',
 	'server/founder/founder.integration.test.js'
 ];

@@ -47,6 +47,7 @@ import { triage } from './triage.js';
 import { signIn, hasLoginForm, detectAuth, isSignInPage } from './signin.js';
 import { accountQuestion, waitForAccount } from './accountQuestion.js';
 import { buildReport, refineWithReasoner } from './report.js';
+import { buildDomSummary } from './dom/summary.js';
 import { createAppGraph, observeFeatures } from './appGraph.js';
 import { createPlan, scenariosFromGraph, proposeJourneys, fallbackJourney, revisePlan, nextScenario, recoverInterrupted, closeOutPlan, unitOutcomes, planSummary } from './planner.js';
 import { capabilityCoverage, summarizeCoverage, CAPABILITY_COUNT } from './capabilities.js';
@@ -234,6 +235,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		return Date.now() + remaining * STAGE_SHARE[id] / total;
 	};
 	let artifacts = 0;
+	// Phase 12 T9/T10: every DOM Engine audit record the executor persisted
+	// during this run (with artifact ids). buildDomSummary aggregates exactly
+	// these stored records at publish time.
+	const domAudits = [];
 
 	const model = createAppGraph(state.graph);
 	state.graph = model.graph;
@@ -703,6 +708,11 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		domEngine: domCoverage.enabled,
 		domCoverage: { moduleIds: domCoverage.modules },
 		domCoverageReasons: domCoverage.reasons,
+		// Phase 12 T9/T10: the executor reports every persisted DOM audit
+		// record (with its artifact id) so publish can build ONE summary from
+		// the stored records — counts never recomputed ad hoc. Absent hook →
+		// the executor's own persistence path is unchanged.
+		onDomAudit: (record, artifactId) => domAudits.push({ record, artifactId }),
 		// T7: the executor reads validated QASE_DOM_* knobs from the run env.
 		env: options.env,
 		// T6 live progress: DOM Engine module lifecycle events ride the
@@ -1435,6 +1445,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		state.gate = gate;
 		const report = redact(session.id, buildReport({ session, findings: published, dismissed: result.dismissed, coverage: state.coverage, limitations: state.limitations, models: baseModels, triageStats: result.stats, loaded, refined,
 			runtime: { engine: session.runtimeFacts?.launchedEngineId, version: session.runtimeFacts?.browserVersion },
+			// Phase 12 T9/T10: ONE summary built from the STORED dom-engine
+			// audit records — null (key omitted) when the DOM Engine did not
+			// run, so reports without DOM coverage stay byte-identical.
+			domSummary: buildDomSummary({ audits: domAudits, coverageReasons: domCoverage.reasons, moduleIds: domCoverage.modules }),
 			adaptive: { gate, plan, graph: model.graph, observation: state.observation, coverageRows, routing: router.state(), routingSummary: router.summary(), authEvents: state.authEvents, signedIn: Boolean(state.signedIn), blocked } }));
 		session.report = report;
 		state.status = 'done';

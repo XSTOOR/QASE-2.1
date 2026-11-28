@@ -751,6 +751,11 @@ async function domEngine(ctx, scenario) {
 			if (ctx.saveArtifact && record) {
 				const outcome = await persistDomAudit(ctx, record, scenario.id);
 				reported = degradedStatus(result, outcome);
+				// T9/T10: hand the PERSISTED record (+ artifact id) back to the
+				// engine so publish builds the summary from what was stored.
+				if (typeof ctx.onDomAudit === 'function' && outcome.artifactId) {
+					try { ctx.onDomAudit(record, outcome.artifactId); } catch { /* reporting is best effort */ }
+				}
 				if (outcome.error) evidence.push(`DOM Engine audit record for ${pathOf(url)} could not be persisted — ${outcome.error}. Statuses remain in evidence; the page run is reported as ${reported.status}.`);
 				if (outcome.artifactId && typeof ctx.domModuleEvent === 'function') ctx.domModuleEvent('audit', 'recorded', { reason: `artifact ${outcome.artifactId}` });
 			}

@@ -44,7 +44,7 @@ export async function refineWithReasoner({ models, target, findings, coverage, l
 	};
 }
 
-export function buildReport({ session, findings, dismissed, coverage, limitations, models, triageStats, loaded, refined = {}, runtime, adaptive }) {
+export function buildReport({ session, findings, dismissed, coverage, limitations, models, triageStats, loaded, refined = {}, runtime, adaptive, domSummary }) {
 	const sorted = [...findings].sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
 	// The completion gate overrides a clean verdict: an incomplete run is never a "pass".
 	const coverageGaps = limitations.some(item => item.affectsCoverage) || (adaptive && adaptive.gate.status !== 'complete');
@@ -74,6 +74,11 @@ export function buildReport({ session, findings, dismissed, coverage, limitation
 		qaEngine: {
 			version: 2,
 			coverage,
+			// Phase 12 T9/T10: the DOM Engine summary (aggregate of the stored
+			// audit records). Key omitted when null — DOM-off reports are
+			// byte-identical. Exposed on qaEngine (the live evidence view and
+			// autogen read this) AND at the top level (markdown/PDF renderers).
+			...(domSummary ? { domSummary } : {}),
 			models: {
 				reasoner: { model: models.state.reasoner.model, used: models.state.reasoner.calls > 0, calls: models.state.reasoner.calls, failures: models.state.reasoner.failures, tokens: models.state.reasoner.inputTokens + models.state.reasoner.outputTokens, enabled: models.state.reasoner.enabled, lastError: models.state.reasoner.lastError },
 				jev: { model: models.state.jev.model, used: models.state.jev.calls > 0, calls: models.state.jev.calls, failures: models.state.jev.failures, tokens: models.state.jev.inputTokens + models.state.jev.outputTokens, enabled: models.state.jev.enabled, lastError: models.state.jev.lastError }
