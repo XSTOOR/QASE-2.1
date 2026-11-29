@@ -23,7 +23,7 @@
 <link rel="stylesheet" href="reportReadability.css?v=20261109-1">
 <link rel="stylesheet" href="qaEvidence.css?v=20261124-1">
 <link rel="stylesheet" href="qaConversation.css?v=20261124-1">
-<link rel="stylesheet" href="sqaCompliance.css?v=20261124-1">
+<link rel="stylesheet" href="sqaCompliance.css?v=20261129-1">
 <link rel="stylesheet" href="fieldManual.css?v=20261124-1">
 <link rel="icon" type="image/svg+xml" href="qase-mark.svg">
 </head>
@@ -1230,21 +1230,101 @@
         </label>
       </fieldset>
 
-      <details class="qa-customize sqa-customize" id="sqa-customize">
-        <summary>Add context <small>(optional)</small></summary>
-        <div class="qa-customize-body sqa-customize-body">
+      <!-- Project context: the owner's answers steer the assessment, but the agent
+           still identifies the product and researches the laws itself, checks these
+           answers against the site and reports any difference (server/sqa/context.js). -->
+      <fieldset class="sqa-fieldset sqa-context" id="sqa-context" aria-describedby="sqa-context-hint">
+        <legend>Project context <small>(optional, recommended)</small></legend>
+        <p class="sqa-context-hint" id="sqa-context-hint">Answer what you know and skip the rest. Qase uses your answers to pick the right laws, checks them against the site, and tells you if the site shows something different.</p>
+        <div class="field-row sqa-context-row">
           <label class="field">
-            <span>What is the product, and what matters most?</span>
-            <textarea id="sqa-focus" name="focus" rows="3" maxlength="2000" placeholder="e.g. Online courses for school children; parents create the accounts. Focus on sign-up and payments."></textarea>
-            <small>Helps the agent pick the right standards. Leave blank and it works this out from the site.</small>
+            <span>Where is the business based?</span>
+            <input id="sqa-business-location" name="businessLocation" maxlength="120" autocomplete="country-name" list="sqa-country-list" placeholder="e.g. India">
           </label>
           <label class="field">
             <span>Where are your users?</span>
-            <input id="sqa-regions" name="regions" maxlength="300" autocomplete="off" placeholder="e.g. United States, European Union, India">
-            <small>Decides which laws apply. Leave blank to infer it from the site.</small>
+            <input id="sqa-regions" name="regions" maxlength="300" autocomplete="off" placeholder="e.g. India, European Union, United States">
           </label>
         </div>
-      </details>
+        <datalist id="sqa-country-list">
+          <option value="India"></option><option value="United States"></option><option value="United Kingdom"></option><option value="European Union"></option><option value="Germany"></option><option value="France"></option><option value="Canada"></option><option value="Australia"></option><option value="Singapore"></option><option value="United Arab Emirates"></option><option value="Saudi Arabia"></option><option value="Brazil"></option><option value="Japan"></option>
+        </datalist>
+        <label class="field">
+          <span>Industry</span>
+          <select id="sqa-industry" name="industry">
+            <option value="">Let Qase work it out</option>
+                <option value="education">Education / e-learning</option>
+                <option value="healthcare">Healthcare / wellness</option>
+                <option value="finance">Finance / payments / insurance</option>
+                <option value="ecommerce">E-commerce / retail</option>
+                <option value="saas">Business software / SaaS</option>
+                <option value="ai">AI product</option>
+                <option value="media">Media / publishing</option>
+                <option value="social">Social / community</option>
+                <option value="government">Government / public sector</option>
+                <option value="travel">Travel / hospitality</option>
+                <option value="other">Other</option>
+          </select>
+        </label>
+        <div class="field sqa-chip-field" role="group" aria-labelledby="sqa-audiences-label">
+          <span id="sqa-audiences-label">Who uses it?</span>
+          <div class="sqa-chips">
+              <label class="sqa-chip"><input type="checkbox" name="audiences" value="consumers"><span>General public</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="audiences" value="businesses"><span>Businesses (B2B)</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="audiences" value="children"><span>Children under 18</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="audiences" value="students"><span>Students / schools</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="audiences" value="patients"><span>Patients</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="audiences" value="employees"><span>Employees (internal)</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="audiences" value="government"><span>Government / public sector</span></label>
+          </div>
+        </div>
+        <div class="field sqa-chip-field" role="group" aria-labelledby="sqa-data-label">
+          <span id="sqa-data-label">What data does it collect?</span>
+          <div class="sqa-chips">
+              <label class="sqa-chip"><input type="checkbox" name="data" value="accounts"><span>Accounts and sign-in</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="data" value="personal_data"><span>Names, emails, phones</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="data" value="payments"><span>Card payments</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="data" value="financial"><span>Bank / financial details</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="data" value="health"><span>Health information</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="data" value="children"><span>Children’s data</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="data" value="education_records"><span>Student records</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="data" value="location"><span>Location</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="data" value="biometrics"><span>Biometrics</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="data" value="user_content"><span>User uploads / posts</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="data" value="ai_inputs"><span>Data sent to AI features</span></label>
+          </div>
+        </div>
+        <div class="field sqa-chip-field" role="group" aria-labelledby="sqa-standards-label">
+          <span id="sqa-standards-label">Standards or laws you want tested</span>
+          <div class="sqa-chips">
+              <label class="sqa-chip"><input type="checkbox" name="standards" value="wcag"><span>WCAG 2.2 AA</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="standards" value="ada"><span>ADA</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="standards" value="section508"><span>Section 508</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="standards" value="eaa"><span>European Accessibility Act</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="standards" value="gdpr"><span>GDPR</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="standards" value="ukgdpr"><span>UK GDPR / PECR</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="standards" value="ccpa"><span>CCPA / CPRA</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="standards" value="dpdp"><span>DPDP Act (India)</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="standards" value="coppa"><span>COPPA</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="standards" value="ferpa"><span>FERPA</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="standards" value="hipaa"><span>HIPAA</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="standards" value="pci"><span>PCI DSS</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="standards" value="owasp"><span>OWASP Top 10</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="standards" value="soc2"><span>SOC 2</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="standards" value="iso27001"><span>ISO 27001</span></label>
+              <label class="sqa-chip"><input type="checkbox" name="standards" value="euaiact"><span>EU AI Act</span></label>
+          </div>
+          <input id="sqa-other-standards" name="otherStandards" maxlength="200" autocomplete="off" aria-label="Other standards" placeholder="Others, comma-separated — e.g. Australian Privacy Act, LGPD">
+          <div class="sqa-standards-mode" role="radiogroup" aria-label="How to use this list" id="sqa-standards-mode" hidden>
+            <label class="check"><input type="radio" name="standardsMode" value="include" checked><span>Test these, plus any others that apply <small>(recommended)</small></span></label>
+            <label class="check"><input type="radio" name="standardsMode" value="only"><span>Test only these <small>(others that apply are listed, not tested)</small></span></label>
+          </div>
+        </div>
+        <label class="field">
+          <span>What does the product do, and what matters most?</span>
+          <textarea id="sqa-focus" name="focus" rows="3" maxlength="2000" placeholder="e.g. Online courses for school children; parents create the accounts. Focus on sign-up and payments."></textarea>
+        </label>
+      </fieldset>
 
       <label class="check sqa-authorization">
         <input id="sqa-authorization" type="checkbox" required>
@@ -1721,6 +1801,6 @@
   </div>
 </dialog>
 <script src="entry.js?v=20261014-6" type="module"></script>
-<script src="app.js?v=20261124-1" type="module"></script>
+<script src="app.js?v=20261129-1" type="module"></script>
 </body>
 </html>

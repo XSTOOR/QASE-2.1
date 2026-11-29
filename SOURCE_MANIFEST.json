@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "releaseId": "qase-2026-11-28-page-order-r15",
+  "releaseId": "qase-2026-11-29-sqa-context-r16",
   "files": [
     {
       "path": ".dockerignore",
@@ -88,7 +88,7 @@
     },
     {
       "path": "Dockerfile",
-      "sha256": "7488453c7e1f4125f8d9733fd249a2e9f5949e5fc218d7405f5a4322fdc16cc5"
+      "sha256": "dfa0c845d89dda930045ce70a576b5b9857e69af4b1b979a3ee66c4f35d30b3e"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -244,7 +244,7 @@
     },
     {
       "path": "public/app.js",
-      "sha256": "c66581e52dacfddcc79aa7bd425b9e323271830046aa460f4b4a80cc5f8142a3"
+      "sha256": "9652e95a822bef420c2856c89993c2e439e4203a79cf5346f48a720d6a861e77"
     },
     {
       "path": "public/auth.css",
@@ -464,7 +464,7 @@
     },
     {
       "path": "public/index.html",
-      "sha256": "1f005a627e395a68a276335d303bff67faef4fdf8b17084d49cdd5a9c8a5d973"
+      "sha256": "34ed51c097eff70fcd3522346256c8fafcdfd4d73733aa0beddf30d65de50796"
     },
     {
       "path": "public/jevExecutionView.js",
@@ -680,7 +680,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "4522f6736c891df30a2738ff5c4a4aea623fb6fbbc621b8ebb3028c5b2f43928"
+      "sha256": "00f6925a0603b9d9474f29aedadde895c2b772f17b8d9b3ffc2e0a3ead9b14f6"
     },
     {
       "path": "public/renderHealth.js",
@@ -764,11 +764,11 @@
     },
     {
       "path": "public/sqaCompliance.css",
-      "sha256": "db24d3a99dad62e0ac45d361e6c4db596a4a5afbe09591a11eec2364adc3b812"
+      "sha256": "c430416553d243237ac84a47d1d295238d25e26f2f32f9dd158747ee15a02e07"
     },
     {
       "path": "public/sqaComplianceView.js",
-      "sha256": "30726c99a73a737bc2f84f3e3a56e465e9c0f54a0d150ff8491146bd7ce943b3"
+      "sha256": "0c2134271849f36774ae13ae92fa6cad83b22b2343585c8125956c104f9195cd"
     },
     {
       "path": "public/sqaComplianceView.test.js",
@@ -1080,7 +1080,7 @@
     },
     {
       "path": "server/app.js",
-      "sha256": "1f68db3603aafcdd7463232dafb5aceba2d7d5631caf0cbdce894671623bb5eb"
+      "sha256": "213fc3aa5d057c5ae4d194961e0b0dab8b586dd51332b804d3c4de787e378dd2"
     },
     {
       "path": "server/app.test.js",
@@ -2472,11 +2472,19 @@
     },
     {
       "path": "server/sqa/catalog.js",
-      "sha256": "72d24d220dd1cbc9ed5449cc533d83a035f2052ab1bf8846d06a481042f22df9"
+      "sha256": "33ea876eae26779bd81e4e1d5c50c84a6c334d4b9400c33c2d9c02209429ad4a"
+    },
+    {
+      "path": "server/sqa/context.js",
+      "sha256": "cf499da8a7d9e8886c8efc308876184346bf2074d91a38f57c373ea7b27d52d5"
+    },
+    {
+      "path": "server/sqa/context.test.js",
+      "sha256": "a1c38cb0abca47257a1d953c649cd7dbcf7a58726b9f3d571957b0a58623f9d1"
     },
     {
       "path": "server/sqa/engine.js",
-      "sha256": "3101bb06d1b0b489126a5ee08b2367374fcf756672586b86c6eaa98c2fe53e2a"
+      "sha256": "fa3aedcd1a22af5ec14332d48b5c0956e604fc1e38ec49ff16e01befb66cb561"
     },
     {
       "path": "server/sqa/evidence.js",
@@ -2488,11 +2496,11 @@
     },
     {
       "path": "server/sqa/report.js",
-      "sha256": "940feddd971af7d35552ccc9a0c5e31ebf7be6469ffa6e1a43e5dd4c7d621041"
+      "sha256": "2e2df2dd4165935f6e69bdd18cd449ac6bff45a1be93932c88825636a9cb6512"
     },
     {
       "path": "server/sqa/sqa.integration.test.js",
-      "sha256": "c89a2c7f34d02847a274e51ac9162e49fe485004f3ae677d5975ca0e23e54d9d"
+      "sha256": "0b06d58204055acdfd2b84c8afecb9c02e3eed646e6828d2f404905ee0a759d0"
     },
     {
       "path": "server/sqa/sqa.test.js",

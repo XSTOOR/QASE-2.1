@@ -5950,7 +5950,11 @@ const sqaUi = {
 	cancel: $('sqa-cancel'),
 	submit: $('sqa-submit'),
 	launchStatus: $('sqa-launch-status'),
-	customize: $('sqa-customize'),
+	context: $('sqa-context'),
+	businessLocation: $('sqa-business-location'),
+	industry: $('sqa-industry'),
+	otherStandards: $('sqa-other-standards'),
+	standardsMode: $('sqa-standards-mode'),
 	deviceLandscape: $('sqa-device-landscape'),
 	testOnChange: document.querySelector('#sqa-start [data-test-on-change]'),
 	targetUrl: $('sqa-target-url'),
@@ -5997,7 +6001,7 @@ async function openSqaStart({ targetUrl } = {}) {
 	sqaUi.form.reset();
 	applyStudioTarget(sqaUi.targetUrl);
 	if (targetUrl) sqaUi.targetUrl.value = targetUrl;
-	if (sqaUi.customize) sqaUi.customize.open = false;
+	syncSqaStandardsMode();
 	void ensureReviewEnvironment().then(() => { renderAllTestOnBlocks(); syncSqaSubmitState(); syncFounderSubmitState(); }).catch(() => {});
 	renderTestOn('sqa-test-on');
 	if (sqaUi.testOnChange) sqaUi.testOnChange.onclick = () => devicePicker?.open?.();
@@ -6011,6 +6015,35 @@ async function openSqaStart({ targetUrl } = {}) {
 function closeSqaStart() {
 	if (sqaUi.dialog.open) sqaUi.dialog.close();
 }
+
+/** The project context from the popup; only what the owner filled in. */
+function sqaContextPayload() {
+	const form = sqaUi.form;
+	const checked = name => [...form.querySelectorAll(`input[name="${name}"]:checked`)].map(input => input.value);
+	const context = {
+		businessLocation: sqaUi.businessLocation?.value.trim() || undefined,
+		regions: sqaUi.regions?.value.trim() || undefined,
+		industry: sqaUi.industry?.value || undefined,
+		audiences: checked('audiences'),
+		data: checked('data'),
+		standards: checked('standards'),
+		otherStandards: sqaUi.otherStandards?.value.trim() || undefined,
+		standardsMode: form.querySelector('input[name="standardsMode"]:checked')?.value === 'only' ? 'only' : 'include',
+		focus: sqaUi.focus?.value.trim() || undefined
+	};
+	const given = context.businessLocation || context.regions || context.industry || context.audiences.length || context.data.length || context.standards.length || context.otherStandards || context.focus;
+	return given ? context : undefined;
+}
+
+/** "Test only these" makes sense only once a standard is chosen. */
+function syncSqaStandardsMode() {
+	if (!sqaUi.standardsMode) return;
+	const any = Boolean(sqaUi.form.querySelector('input[name="standards"]:checked') || sqaUi.otherStandards?.value.trim());
+	sqaUi.standardsMode.hidden = !any;
+	if (!any) { const include = sqaUi.standardsMode.querySelector('input[value="include"]'); if (include) include.checked = true; }
+}
+sqaUi.context?.addEventListener('change', syncSqaStandardsMode);
+sqaUi.otherStandards?.addEventListener('input', syncSqaStandardsMode);
 
 sqaUi.close.onclick = closeSqaStart;
 sqaUi.cancel.onclick = closeSqaStart;
@@ -6049,6 +6082,7 @@ sqaUi.form.onsubmit = async event => {
 				authorizationConfirmed: true,
 				focus: sqaUi.focus.value.trim() || undefined,
 				regions: sqaUi.regions.value.trim() || undefined,
+				context: sqaContextPayload(),
 				deviceLandscape: (sqaUi.deviceLandscape?.checked) === true,
 				environmentId
 			})

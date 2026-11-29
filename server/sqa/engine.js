@@ -37,6 +37,7 @@ import { browsingTools, recordProductTool, selectFrameworksTool, defineRequireme
 import { collectEvidence } from './evidence.js';
 import { PRODUCT_CATEGORIES, EVIDENCE_KINDS, EVIDENCE_FIX, baselineFrameworks, baselineRequirements, fallbackRequirementsFor } from './catalog.js';
 import { buildSqaReport, requirementFindings } from './report.js';
+import { normalizeSqaContext, contextBrief, reconcileProduct, mergeFrameworks, contextRows } from './context.js';
 
 export const SQA_ENGINE_VERSION = 3;
 
@@ -63,14 +64,22 @@ export function isSqaEngineSession(session) {
 	return session?.mode === 'sqa' && session.sqa?.version === SQA_ENGINE_VERSION;
 }
 
-/** State created at launch. `focus` and `regions` are the owner's optional hints. */
-export function createSqaRunState({ focus, regions } = {}) {
+/**
+ * State created at launch. `context` is the owner's optional project context
+ * (see context.js); `focus` and `regions` are the older free-text hints and
+ * fold into it.
+ */
+export function createSqaRunState({ focus, regions, context } = {}) {
+	const projectContext = normalizeSqaContext({ ...(context ?? {}), focus: context?.focus ?? focus, regions: context?.regions ?? regions });
 	return {
+		context: projectContext,
+		// Labelled for display (the Compliance tab shows what the owner told us).
+		contextSummary: contextRows(projectContext).map(([label, value]) => ({ label, value })),
 		version: SQA_ENGINE_VERSION, engine: 'qase-compliance', status: 'pending', startedAt: Date.now(), updatedAt: Date.now(),
 		// Kept for the run store's SQA schema (one profile identifier).
 		scope: { profiles: ['compliance'] },
-		focus: String(focus ?? '').trim().slice(0, 2000) || undefined,
-		regionsHint: String(regions ?? '').trim().slice(0, 300) || undefined,
+		focus: projectContext?.focus,
+		regionsHint: projectContext?.regions,
 		phase: 'open', phases: {}, pages: [], visited: [], product: undefined, frameworks: [], requirements: [], evidence: [], sources: [],
 		limitations: [], coverage: { pages: 0, searches: 0, fetches: 0 }, models: {}, summary: undefined
 	};
@@ -127,6 +136,15 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 	const stopped = () => signal?.aborted;
 	const limitation = (phase, message, affectsCoverage = true) => {
 		if (!state.limitations.some(item => item.message === message)) state.limitations.push({ phase, message: String(message).slice(0, 500), affectsCoverage });
+	};
+	/** Every standard the owner asked for is tested; each framework records where it came from. Runs once. */
+	const mergeOwnerStandards = () => {
+		if (state.frameworksMerged || !state.frameworks.length) return;
+		const { frameworks, suggested } = mergeFrameworks(state.frameworks, state.context, state.product);
+		state.frameworks = frameworks;
+		state.suggestedFrameworks = suggested;
+		state.frameworksMerged = true;
+		if (suggested.some(item => item.mandatory)) limitation('research', `Not tested at your request, though they look legally required: ${suggested.filter(item => item.mandatory).map(item => item.name).join(', ')}.`);
 	};
 	const persist = async ({ checkpoint = false } = {}) => {
 		state.updatedAt = Date.now();
@@ -291,7 +309,10 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 		});
 
 		const dossier = pageDossier.map(page => `### ${page.url}\nTitle: ${page.title}\n${page.description ? `Description: ${page.description}\n` : ''}${page.lang ? `Language: ${page.lang}\n` : ''}${page.text}`).join('\n\n').slice(0, 24_000);
-		const ownerHints = [state.focus ? `Owner's note: ${state.focus}` : '', state.regionsHint ? `Owner says it serves: ${state.regionsHint}` : ''].filter(Boolean).join('\n');
+		// Older runs kept only free-text hints; fold them into a context.
+		state.context ??= normalizeSqaContext({ focus: state.focus, regions: state.regionsHint });
+		state.contextSummary ??= contextRows(state.context).map(([label, value]) => ({ label, value }));
+		const ownerHints = contextBrief(state.context);
 
 		// 3. Identify the product.
 		await stage('identify', async deadline => {
@@ -306,7 +327,14 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 			return `${state.product.category}${state.product.heuristic ? ' (heuristic)' : ''}`;
 		});
 		state.product ??= heuristicProduct(pageDossier, session.targetUrl);
+		// Hybrid: the owner's context widens the scope; where the site disagrees, it is reported.
+		if (state.context && !state.product.reconciled) {
+			const { product: merged, notes } = reconcileProduct(state.product, state.context);
+			state.product = { ...merged, reconciled: true };
+			state.contextNotes = notes;
+		}
 		const product = state.product;
+		if (state.contextNotes?.length) await say(`Your context and the site differ in ${state.contextNotes.length === 1 ? 'one place' : `${state.contextNotes.length} places`}:\n${state.contextNotes.map(note => `- **${note.field}** — you said: ${note.owner}; the site shows: ${note.site}. ${note.resolution}`).join('\n')}`, { id: `sqa-context-${state.startedAt}` });
 		await say(`This looks like **${product.subcategory || PRODUCT_CATEGORIES[product.category]}**${product.name ? ` (${product.name})` : ''}. ${product.summary} Audience: ${product.audience.description}${product.audience.children ? ' — including children' : ''}. Regions: ${product.regions.join(', ') || 'not stated'}. Data: ${product.dataHandled.join(', ') || 'not identified'}.`, { id: `sqa-identify-${state.startedAt}` });
 		await persist();
 
@@ -315,14 +343,17 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 			if (agent) {
 				const result = await agent.runStage({
 					signal, deadline, maxToolCalls: 24, finish: 'sqa_select_frameworks', isDone: () => state.frameworks.length > 0, tools: ['web_search', 'web_fetch', 'sqa_select_frameworks'],
-					task: `Step 2: find the compliance standards and laws that apply to this product, using web_search and web_fetch. Then call sqa_select_frameworks.\nProduct profile: ${JSON.stringify(product)}\n${ownerHints}\nResearch, for this product type, audience and these regions:\n- accessibility law and standards (e.g. WCAG version and the law that requires it in the region),\n- privacy and data-protection law (including children's/student data if relevant),\n- consumer-protection / e-commerce / sector-specific rules (education, health, finance, AI…) that impose requirements a website can show,\n- security standards relevant to the data handled.\nUse official sources (legislation, regulators, standards bodies). Search with specific queries (e.g. "${product.category} website compliance requirements ${product.regions[0] ?? ''}", "<law name> official text"). Prefer current versions (${new Date().getFullYear()}). Select 3–8 frameworks, most important first; explain for each why it applies to THIS product and whether it is legally mandatory or a recommended standard.`
+					task: `Step 2: find the compliance standards and laws that apply to this product, using web_search and web_fetch. Then call sqa_select_frameworks.\nProduct profile: ${JSON.stringify(product)}\n${ownerHints}\nResearch, for this product type, audience and these regions:\n- accessibility law and standards (e.g. WCAG version and the law that requires it in the region),\n- privacy and data-protection law (including children's/student data if relevant),\n- consumer-protection / e-commerce / sector-specific rules (education, health, finance, AI…) that impose requirements a website can show,\n- security standards relevant to the data handled.\nUse official sources (legislation, regulators, standards bodies). Search with specific queries (e.g. "${product.category} website compliance requirements ${product.regions[0] ?? ''}", "<law name> official text"). Prefer current versions (${new Date().getFullYear()}). Select 3–8 frameworks, most important first; explain for each why it applies to THIS product and whether it is legally mandatory or a recommended standard.${state.context?.standards?.length || state.context?.otherStandards ? `\nThe owner asked for specific standards (listed above). Research those too and include each one that you can source; QASE adds any you leave out. Do not drop a law that clearly applies just because the owner did not list it${state.context.standardsMode === 'only' ? ' — the owner asked to test only their list, so laws you add are reported as suggestions, not tested' : ''}.` : ''}\nThe business location and the users' regions can each bring laws into scope (e.g. a business based in India serving EU users: DPDP and GDPR).`
 				});
 				if (!state.frameworks.length) limitation('research', `Online research did not produce sourced frameworks${result.error ? ` (${result.error})` : ''}; a labelled baseline of standards was used.`);
 			}
 			if (!state.frameworks.length) state.frameworks = baselineFrameworks(product);
-			return `${plural(state.frameworks.length, 'framework')}${state.frameworks.some(item => item.baseline) ? ' (baseline)' : ''}`;
+			mergeOwnerStandards();
+			return `${plural(state.frameworks.length, 'framework')}${state.frameworks.some(item => item.baseline && item.origin !== 'requested') ? ' (baseline)' : ''}`;
 		});
 		if (!state.frameworks.length) state.frameworks = baselineFrameworks(product);
+		mergeOwnerStandards();
+		if (state.suggestedFrameworks?.length) await say(`You asked to test only your list. These also look like they apply and were **not tested**: ${state.suggestedFrameworks.map(item => `**${item.name}**${item.mandatory ? ' (legally required)' : ''}`).join(', ')}.`, { id: `sqa-suggested-${state.startedAt}` });
 		await say(`These standards apply${state.frameworks.some(item => item.baseline) ? ' (baseline set — online research was not available)' : ` (from ${plural(state.coverage.searches, 'search', 'searches')} and ${plural(state.coverage.fetches, 'source')} read)`}:\n${state.frameworks.map(item => `- **${item.name}**${item.mandatory ? '' : ' (recommended)'} — ${item.applicability}`).join('\n')}`, { id: `sqa-research-${state.startedAt}` });
 		await persist();
 
@@ -337,7 +368,8 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 			}
 			for (const framework of state.frameworks) {
 				if (state.requirements.some(item => item.frameworkId === framework.id)) continue;
-				const fallback = framework.baseline ? baselineRequirements([framework]) : fallbackRequirementsFor(framework);
+				const fromCatalog = framework.baseline ? baselineRequirements([framework]) : [];
+				const fallback = fromCatalog.length ? fromCatalog : fallbackRequirementsFor(framework);
 				if (fallback.length) state.requirements.push(...fallback);
 				else limitation('requirements', `No testable requirements were derived for ${framework.name}.`);
 			}

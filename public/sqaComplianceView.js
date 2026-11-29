@@ -236,6 +236,22 @@ function renderProduct(session, doc) {
 	fact('Data handled', (product.dataHandled ?? []).map(item => DATA_LABEL[item] ?? item));
 	fact('Features', product.features ?? []);
 	wrap.append(grid);
+	const context = session.sqa?.contextSummary ?? [];
+	if (context.length) {
+		const told = node(doc, 'details', 'cmp-more cmp-context');
+		const notes = session.sqa?.contextNotes ?? [];
+		told.append(node(doc, 'summary', '', `Your context${notes.length ? ` · ${notes.length} difference${notes.length === 1 ? '' : 's'} with the site` : ''}`));
+		const facts = node(doc, 'dl', 'cmp-facts');
+		for (const item of context) { facts.append(node(doc, 'dt', '', item.label)); facts.append(node(doc, 'dd', '', item.value)); }
+		told.append(facts);
+		if (notes.length) {
+			const list = node(doc, 'ul', 'cmp-context-notes');
+			for (const note of notes) list.append(node(doc, 'li', '', `${note.field}: you said ${note.owner}; the site shows ${note.site}. ${note.resolution}`));
+			told.append(list);
+			told.open = true;
+		}
+		wrap.append(told);
+	}
 	if (product.evidence?.length) {
 		const more = node(doc, 'details', 'cmp-more');
 		more.append(node(doc, 'summary', '', `Why (${product.evidence.length} observation${product.evidence.length === 1 ? '' : 's'})`));
@@ -275,7 +291,9 @@ function renderFrameworks(session, doc) {
 		const meta = [framework.jurisdiction, framework.version, framework.publisher].filter(Boolean).join(' · ');
 		if (meta) name.append(node(doc, 'small', '', meta));
 		head.append(name, pill(doc, framework.mandatory ? { label: 'Legally required', tone: 'fail' } : { label: 'Recommended', tone: 'info' }));
-		if (framework.baseline) head.append(pill(doc, { label: 'Baseline', tone: 'muted' }));
+		if (framework.origin === 'requested' || framework.origin === 'both') head.append(pill(doc, { label: framework.origin === 'both' ? 'You asked · confirmed' : 'You asked', tone: 'info' }));
+		else if (framework.origin === 'found' && sqa.context?.standards?.length) head.append(pill(doc, { label: 'Found by Qase', tone: 'muted' }));
+		if (framework.baseline && framework.origin !== 'requested') head.append(pill(doc, { label: 'Baseline', tone: 'muted' }));
 		card.append(head);
 		if (framework.applicability) card.append(node(doc, 'p', 'cmp-framework-why', framework.applicability));
 		if (score.total) {
@@ -295,6 +313,14 @@ function renderFrameworks(session, doc) {
 		list.append(card);
 	}
 	wrap.append(list);
+	if (sqa.suggestedFrameworks?.length) {
+		const more = node(doc, 'div', 'cmp-suggested');
+		more.append(node(doc, 'p', 'cmp-suggested-title', 'Also likely to apply — not tested, because you asked to test only your list:'));
+		const items = node(doc, 'ul');
+		for (const item of sqa.suggestedFrameworks) items.append(node(doc, 'li', '', `${item.name}${item.mandatory ? ' (legally required)' : ''} — ${item.applicability}`));
+		more.append(items);
+		wrap.append(more);
+	}
 	return wrap;
 }
 

@@ -10,6 +10,11 @@ const VERDICT_LABEL = {
 	no_gaps_found: 'No gaps found in the tested requirements',
 	not_assessed: 'Not assessed'
 };
+import { contextRows } from './context.js';
+
+const ORIGIN_LABEL = { requested: 'Requested by you', found: 'Found by Qase', both: 'Requested by you · confirmed by Qase' };
+export const originLabel = framework => ORIGIN_LABEL[framework.origin] ?? '';
+
 export const DISCLAIMER = 'This is an automated compliance-readiness assessment of the publicly observable product. It is not legal advice, an audit opinion or a certification. Requirements marked "needs documents" can only be confirmed with internal evidence. Have a qualified professional confirm which laws apply before relying on this report.';
 
 export function frameworkScores(state) {
@@ -50,6 +55,10 @@ export function buildSqaReport(session) {
 		summary: state.summary?.text || fallbackSummary,
 		priorities: state.summary?.priorities?.length ? state.summary.priorities : gaps.slice(0, 6).map(item => `${item.title}${item.fix ? ` — ${item.fix}` : ''}`),
 		frameworks: scores, counts, gaps: gaps.map(item => item.id),
+		// What the owner told us, where the site disagreed, and laws listed but not tested at their request.
+		context: contextRows(state.context).map(([label, value]) => ({ label, value })),
+		contextNotes: state.contextNotes ?? [],
+		suggestedFrameworks: state.suggestedFrameworks ?? [],
 		notCovered: state.limitations.map(item => item.message),
 		disclaimer: DISCLAIMER, targetUrl: session.targetUrl
 	};
@@ -86,9 +95,14 @@ export function buildSqaMarkdown(session) {
 		const product = state.product;
 		lines.push('## Product', '', `- **Type:** ${product.subcategory || product.category} (${product.category})`, `- **What it does:** ${product.summary}`, `- **Audience:** ${product.audience.description}${product.audience.children ? ' — includes children' : ''}`, `- **Regions:** ${product.regions.join(', ') || 'not identified'}`, `- **Data handled:** ${product.dataHandled.join(', ') || 'not identified'}`, '', '_Evidence:_', ...product.evidence.map(item => `- ${item}`), '');
 	}
+	if (report.context?.length) {
+		lines.push('## Your project context', '', ...report.context.map(item => `- **${item.label}:** ${item.value}`), '');
+		if (report.contextNotes?.length) lines.push('**Where the site showed something different:**', '', ...report.contextNotes.map(note => `- **${note.field}** — you said: ${note.owner}; the site shows: ${note.site}. ${note.resolution}`), '');
+	}
 	lines.push('## Frameworks assessed', '', '| Framework | Why it applies | Required | Score | Pass | Fail | Partial | Needs docs |', '| --- | --- | --- | --- | --- | --- | --- | --- |');
-	for (const item of report.frameworks) lines.push(`| [${cell(item.name)}](${item.url})${item.baseline ? ' (baseline)' : ''} | ${cell(item.applicability)} | ${item.mandatory ? 'Yes' : 'Recommended'} | ${item.score === null ? '—' : `${item.score}%`} | ${item.pass} | ${item.fail} | ${item.partial} | ${item.needsDocuments} |`);
+	for (const item of report.frameworks) lines.push(`| ${item.url ? `[${cell(item.name)}](${item.url})` : cell(item.name)}${item.baseline && item.origin !== 'requested' ? ' (baseline)' : ''}${item.origin ? ` · ${originLabel(item)}` : ''} | ${cell(item.applicability)} | ${item.mandatory ? 'Yes' : 'Recommended'} | ${item.score === null ? '—' : `${item.score}%`} | ${item.pass} | ${item.fail} | ${item.partial} | ${item.needsDocuments} |`);
 	lines.push('');
+	if (report.suggestedFrameworks?.length) lines.push('### Also likely to apply (not tested — you asked to test only your list)', '', ...report.suggestedFrameworks.map(item => `- **${item.name}**${item.mandatory ? ' (legally required)' : ''} — ${item.applicability}`), '');
 	const gaps = state.requirements.filter(item => ['fail', 'partial'].includes(item.status)).sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity));
 	if (gaps.length) {
 		lines.push('## Gaps to fix', '');
@@ -119,8 +133,10 @@ export function buildSqaHtml(session) {
 <table class="meta"><tbody><tr><th>Target</th><td>${escape(session.targetUrl)}</td></tr><tr><th>Verdict</th><td><strong>${escape(report.verdictLabel)}</strong></td></tr>
 ${state.product ? `<tr><th>Product type</th><td>${escape(state.product.subcategory || state.product.category)}</td></tr><tr><th>Audience</th><td>${escape(state.product.audience.description)}${state.product.audience.children ? ' (includes children)' : ''}</td></tr><tr><th>Regions</th><td>${escape(state.product.regions.join(', ') || 'not identified')}</td></tr>` : ''}
 </tbody></table>
+${report.context?.length ? `<h2>Your project context</h2><table class="meta"><tbody>${report.context.map(item => `<tr><th>${escape(item.label)}</th><td>${escape(item.value)}</td></tr>`).join('')}</tbody></table>${report.contextNotes?.length ? `<p><strong>Where the site showed something different:</strong></p><ul>${report.contextNotes.map(note => `<li><strong>${escape(note.field)}</strong> — you said: ${escape(note.owner)}; the site shows: ${escape(note.site)}. ${escape(note.resolution)}</li>`).join('')}</ul>` : ''}` : ''}
 <h2>Summary</h2><p>${escape(report.summary)}</p>${report.priorities?.length ? `<ol>${report.priorities.map(item => `<li>${escape(item)}</li>`).join('')}</ol>` : ''}
-<h2>Frameworks</h2><table class="meta"><thead><tr><th>Framework</th><th>Score</th><th>Pass / Fail / Partial / Docs</th></tr></thead><tbody>${rows(report.frameworks, [item => `${escape(item.name)}${item.baseline ? ' (baseline)' : ''}<br><span class="muted">${escape(item.applicability)}</span>`, item => item.score === null ? '—' : `${item.score}%`, item => `${item.pass} / ${item.fail} / ${item.partial} / ${item.needsDocuments}`])}</tbody></table>
+<h2>Frameworks</h2><table class="meta"><thead><tr><th>Framework</th><th>Score</th><th>Pass / Fail / Partial / Docs</th></tr></thead><tbody>${rows(report.frameworks, [item => `${escape(item.name)}${item.baseline && item.origin !== 'requested' ? ' (baseline)' : ''}${item.origin ? ` <span class="muted">· ${escape(originLabel(item))}</span>` : ''}<br><span class="muted">${escape(item.applicability)}</span>`, item => item.score === null ? '—' : `${item.score}%`, item => `${item.pass} / ${item.fail} / ${item.partial} / ${item.needsDocuments}`])}</tbody></table>
+${report.suggestedFrameworks?.length ? `<h3>Also likely to apply (not tested — you asked to test only your list)</h3><ul>${report.suggestedFrameworks.map(item => `<li><strong>${escape(item.name)}</strong>${item.mandatory ? ' (legally required)' : ''} — ${escape(item.applicability)}</li>`).join('')}</ul>` : ''}
 ${gaps.length ? `<h2>Gaps to fix</h2>${gaps.map(item => `<h3>${escape(item.id)} · ${name(item.frameworkId)} ${escape(item.clause)} — ${escape(item.title)}</h3><p><strong>${escape(STATUS_LABEL[item.status])}</strong> (${escape(item.severity)}). ${escape(item.check)}</p><p>Observed: ${escape(item.observed)}</p>${item.fix ? `<p>Fix: ${escape(item.fix)}</p>` : ''}`).join('')}` : ''}
 <h2>All requirements</h2><table class="meta"><tbody>${rows(state.requirements, [item => escape(item.id), item => `${name(item.frameworkId)} ${escape(item.clause)}`, item => escape(item.title), item => escape(STATUS_LABEL[item.status] ?? item.status)])}</tbody></table>
 ${report.notCovered?.length ? `<h2>Not covered</h2><ul>${report.notCovered.map(item => `<li>${escape(item)}</li>`).join('')}</ul>` : ''}

@@ -66,8 +66,18 @@ const BASE = {
 	ada: { name: 'ADA Title II / III web accessibility (DOJ guidance)', publisher: 'US Department of Justice', url: 'https://www.ada.gov/resources/web-guidance/', kind: 'accessibility' },
 	hipaa: { name: 'HIPAA Privacy and Security Rules', publisher: 'US HHS', url: 'https://www.hhs.gov/hipaa/index.html', kind: 'privacy' },
 	pci: { name: 'PCI DSS v4.0.1 (externally observable requirements)', publisher: 'PCI Security Standards Council', url: 'https://www.pcisecuritystandards.org/document_library/', kind: 'security' },
-	euaiact: { name: 'EU AI Act transparency obligations (Art. 50)', publisher: 'European Union', url: 'https://eur-lex.europa.eu/eli/reg/2024/1689/oj', kind: 'ai' }
+	euaiact: { name: 'EU AI Act transparency obligations (Art. 50)', publisher: 'European Union', url: 'https://eur-lex.europa.eu/eli/reg/2024/1689/oj', kind: 'ai' },
+	eaa: { name: 'European Accessibility Act (EN 301 549)', publisher: 'European Union', url: 'https://eur-lex.europa.eu/eli/dir/2019/882/oj', kind: 'accessibility' },
+	section508: { name: 'Section 508 (US federal accessibility)', publisher: 'US Access Board', url: 'https://www.section508.gov/', kind: 'accessibility' },
+	ukgdpr: { name: 'UK GDPR and PECR (cookie consent)', publisher: 'UK ICO', url: 'https://ico.org.uk/for-organisations/uk-gdpr-guidance-and-resources/', kind: 'privacy' },
+	soc2: { name: 'SOC 2 (externally observable controls)', publisher: 'AICPA', url: 'https://www.aicpa-cima.com/topic/audit-assurance/audit-and-assurance-greater-than-soc-2', kind: 'security' },
+	iso27001: { name: 'ISO/IEC 27001:2022 (externally observable controls)', publisher: 'ISO', url: 'https://www.iso.org/standard/27001', kind: 'security' }
 };
+
+/** A catalog framework by key (wcag, gdpr, …), for standards the owner asked for. */
+export function catalogFramework(key) {
+	return BASE[key] ? { ...BASE[key] } : undefined;
+}
 
 /** Baseline requirements, each decidable from measured evidence. */
 const BASE_REQUIREMENTS = {
@@ -114,7 +124,7 @@ export function baselineFrameworks(product = {}) {
 	const regions = (product.regions ?? []).map(region => String(region).toLowerCase());
 	const has = pattern => regions.some(region => pattern.test(region));
 	const picks = [['wcag', 'Accessibility applies to every public website.'], ['owasp', 'Security baseline for any web application.']];
-	if (has(/\b(eu|europe|uk|germany|france|spain|italy|netherlands|ireland|gdpr)\b/) || !regions.length) picks.push(['gdpr', regions.length ? 'The product targets users in Europe.' : 'No region was identified; GDPR is used as the reference privacy regime.']);
+	if (has(/\b(eu|europe|european|uk|united kingdom|germany|france|spain|italy|netherlands|ireland|gdpr)\b/) || !regions.length) picks.push(['gdpr', regions.length ? 'The product targets users in Europe.' : 'No region was identified; GDPR is used as the reference privacy regime.']);
 	if (has(/\b(india|in)\b/)) picks.push(['dpdp', 'The product targets users in India.']);
 	if (has(/\b(us|usa|united states|america|california)\b/)) picks.push(['ccpa', 'The product targets users in the United States.']);
 	if (product.audience?.children || product.category === 'education' && product.audience?.minors !== false) picks.push(['coppa', 'The product may be used by children.']);
@@ -130,10 +140,10 @@ export function baselineRequirements(frameworks) {
 	const out = [];
 	for (const framework of frameworks) {
 		const key = framework.id.replace(/^F-/, '');
-		const sets = key === 'wcag' || key === 'ada' ? [...BASE_REQUIREMENTS.wcag, ...BASE_REQUIREMENTS.statement]
-			: key === 'owasp' || key === 'pci' ? BASE_REQUIREMENTS.owasp
+		const sets = ['wcag', 'ada', 'eaa', 'section508'].includes(key) ? [...BASE_REQUIREMENTS.wcag, ...BASE_REQUIREMENTS.statement]
+			: ['owasp', 'pci', 'soc2', 'iso27001'].includes(key) ? BASE_REQUIREMENTS.owasp
 				: key === 'coppa' ? BASE_REQUIREMENTS.children
-					: ['gdpr', 'dpdp', 'ccpa', 'ferpa', 'hipaa'].includes(key) ? BASE_REQUIREMENTS.privacy : [];
+					: ['gdpr', 'ukgdpr', 'dpdp', 'ccpa', 'ferpa', 'hipaa'].includes(key) ? BASE_REQUIREMENTS.privacy : [];
 		for (const [clause, title, kinds, severity] of sets) {
 			out.push({ frameworkId: framework.id, clause, title, check: `Measured: ${kinds.map(kind => EVIDENCE_KINDS[kind]).join('; ')}.`, method: 'automated', evidenceKinds: kinds, severity });
 		}

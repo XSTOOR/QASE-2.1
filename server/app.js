@@ -1969,7 +1969,9 @@ export function createApplication(options = {}) {
 				environmentId: selectedEnvironment?.envId, environmentSnapshot: selectedEnvironment
 			});
 			session.mode = 'sqa';
-			session.sqa = createSqaRunState({ focus, regions });
+			// Optional project context from the launch popup; validated (unknown values dropped) in createSqaRunState.
+			const context = request.body?.context && typeof request.body.context === 'object' && !Array.isArray(request.body.context) ? request.body.context : undefined;
+			session.sqa = createSqaRunState({ focus, regions, context });
 			session.device = device;
 			session.deviceLandscape = deviceLandscape;
 			session.environmentId = selectedEnvironment?.envId;

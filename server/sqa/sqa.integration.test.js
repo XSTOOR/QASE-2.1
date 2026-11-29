@@ -16,8 +16,8 @@ import { startScriptedModel, stubWebSearch } from './testDoubles.js';
 
 const ENV = { ...process.env, NODE_ENV: 'test', QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1', QASE_SQA_MAX_MINUTES: '12', QASE_SQA_KEY_PAGES: '6', QASE_QA_ASK_CREDENTIALS: 'false' };
 
-function harness(targetUrl) {
-	const session = { id: `sqa-${Math.random().toString(16).slice(2)}`, mode: 'sqa', targetUrl, engine: 'chromium', device: 'desktop', messages: [], activities: [], findings: [], todos: [], sqa: createSqaRunState({}) };
+function harness(targetUrl, launch = {}) {
+	const session = { id: `sqa-${Math.random().toString(16).slice(2)}`, mode: 'sqa', targetUrl, engine: 'chromium', device: 'desktop', messages: [], activities: [], findings: [], todos: [], sqa: createSqaRunState(launch) };
 	const runStore = {
 		async commit() {}, publish() {},
 		async addMessage(s, message) { s.messages.push(message); },
@@ -89,5 +89,27 @@ test('without a reasoning model the assessment still completes from a labelled b
 		assert.ok(state.frameworks.some(item => /COPPA/.test(item.name)), 'a children\'s product gets COPPA in the baseline');
 		assert.ok(state.requirements.some(item => item.status === 'fail' && item.decidedBy === 'measured'));
 		assert.ok(session.report.notCovered.some(line => /No reasoning-model key/.test(line)));
+	} finally { await lab.close(); }
+});
+
+test('the owner\'s context steers the assessment without replacing what the agent finds', { timeout: 300_000 }, async () => {
+	const lab = await startQaLab();
+	try {
+		// Business in Singapore serving the EU, says businesses use it, asks for HIPAA and SOC 2.
+		const { session, runStore, artifactStore } = harness(`${lab.url}edu/`, { context: { businessLocation: 'Singapore', regions: 'European Union', audiences: ['businesses'], standards: ['hipaa'], otherStandards: 'SOC 2 Type II' } });
+		await runSqaEngine({ session, runStore, record: {}, env: ENV, settings: { reasoner: { enabled: false } }, artifactStore });
+		const state = session.sqa;
+		assert.equal(session.status, 'done');
+		assert.equal(state.product.category, 'education', 'the site, not the context, decided what the product is');
+		assert.ok(state.product.regions.includes('European Union') && state.product.regions.includes('Singapore'), 'the owner\'s markets are in scope');
+		assert.equal(state.product.audience.children, true, 'children seen on the site stay in scope');
+		assert.ok(state.contextNotes.some(note => note.field === 'audience'), 'the difference is reported');
+		assert.ok(state.frameworks.some(item => /COPPA/.test(item.name) && item.origin === 'found'), 'the agent still adds the children\'s law the owner did not list');
+		assert.ok(state.frameworks.some(item => /GDPR/.test(item.name)), 'EU users bring GDPR');
+		const hipaa = state.frameworks.find(item => item.requested === 'hipaa');
+		assert.ok(hipaa && state.requirements.some(item => item.frameworkId === hipaa.id), 'a requested standard is tested');
+		assert.ok(state.frameworks.some(item => item.origin === 'requested' && /SOC 2/.test(item.name)));
+		assert.match(buildSqaMarkdown(session), /## Your project context[\s\S]*Singapore/);
+		assert.ok(session.messages.some(message => /Your context and the site differ/.test(message.text)));
 	} finally { await lab.close(); }
 });
