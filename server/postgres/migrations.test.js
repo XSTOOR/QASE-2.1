@@ -55,7 +55,11 @@ function statements(client) {
 test('loads the checked migration set in numeric order', async () => {
 	const migrations = await loadMigrations();
 	assert.deepEqual(migrations.map(migration => migration.version),
-		[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45]);
+		[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45,
+			// 046-051: DOM engine line — inspections, snapshots, dynamic events,
+			// runtime diagnostics, scenario review, Push-SQA case generation
+			// (renumbered from 046 to avoid a version collision).
+			46, 47, 48, 49, 50, 51]);
 	// #14631: migration 030 must stay DDL-only. The profile alias algorithm
 	// (buildProfileId) cannot be replicated in SQL without collisions — a
 	// data-mutating backfill here would abort the migration chain on any
@@ -108,7 +112,13 @@ test('loads the checked migration set in numeric order', async () => {
 		'partial_qa_verdict',
 		'hybrid_qa_state',
 		'actor_bootstrap_visibility',
-		'founder_action_state'
+		'founder_action_state',
+		'dom_inspections',
+		'dom_snapshots',
+		'dynamic_events',
+		'runtime_diagnostics',
+		'dom_scenario_review',
+		'dom_case_generation'
 	]);
 	for (const migration of migrations) {
 		assert.match(migration.checksum, /^[0-9a-f]{64}$/);
@@ -190,16 +200,16 @@ test('applies pending migrations in order and records them with parameters', asy
 		.filter(Boolean);
 
 	assert.equal(pool.connectCalls, 1);
-	assert.deepEqual(migrationOrder, ['001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012', '013', '014', '015', '016', '017', '018', '019', '020', '021', '022', '023', '024', '025', '026', '027', '028', '029', '030', '031', '032', '033', '034', '035', '036', '037', '038', '039', '040', '041', '042', '043', '044', '045']);
-	assert.deepEqual(result.applied.map(migration => migration.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45]);
-	assert.equal(result.currentVersion, 45);
-	assert.equal(result.applied.length, 45);
-	assert.equal(sql.filter(statement => statement === 'BEGIN').length, 45);
-	assert.equal(sql.filter(statement => statement === 'COMMIT').length, 45);
+	assert.deepEqual(migrationOrder, ['001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012', '013', '014', '015', '016', '017', '018', '019', '020', '021', '022', '023', '024', '025', '026', '027', '028', '029', '030', '031', '032', '033', '034', '035', '036', '037', '038', '039', '040', '041', '042', '043', '044', '045', '046', '047', '048', '049', '050', '051']);
+	assert.deepEqual(result.applied.map(migration => migration.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51]);
+	assert.equal(result.currentVersion, 51);
+	assert.equal(result.applied.length, 51);
+	assert.equal(sql.filter(statement => statement === 'BEGIN').length, 51);
+	assert.equal(sql.filter(statement => statement === 'COMMIT').length, 51);
 	assert.equal(sql.filter(statement => statement === 'ROLLBACK').length, 0);
 
 	const records = pool.client.calls.filter(call => call.text.startsWith('INSERT INTO qase_schema_migrations'));
-	assert.equal(records.length, 45);
+	assert.equal(records.length, 51);
 	assert.match(records[0].text, /VALUES \(\$1, \$2, \$3\)/);
 	assert.deepEqual(records.map(record => record.values.slice(0, 2)), [
 		[1, 'identity_tenancy'],
@@ -246,7 +256,13 @@ test('applies pending migrations in order and records them with parameters', asy
 		[42, 'partial_qa_verdict'],
 		[43, 'hybrid_qa_state'],
 		[44, 'actor_bootstrap_visibility'],
-		[45, 'founder_action_state']
+		[45, 'founder_action_state'],
+		[46, 'dom_inspections'],
+		[47, 'dom_snapshots'],
+		[48, 'dynamic_events'],
+		[49, 'runtime_diagnostics'],
+		[50, 'dom_scenario_review'],
+		[51, 'dom_case_generation']
 	]);
 	assert.deepEqual(pool.client.calls[0].values, [MIGRATION_ADVISORY_LOCK_KEY]);
 	assert.match(sql[0], /pg_advisory_lock/);
@@ -262,7 +278,7 @@ test('does no transactional work when every migration is already applied', async
 	const result = await runPostgresMigrations(pool);
 	const sql = statements(pool.client);
 
-	assert.deepEqual(result, { applied: [], currentVersion: 45 });
+	assert.deepEqual(result, { applied: [], currentVersion: 51 });
 	assert.equal(sql.includes('BEGIN'), false);
 	assert.equal(sql.some(statement => statement.startsWith('INSERT INTO qase_schema_migrations')), false);
 	assert.match(sql.at(-1), /pg_advisory_unlock/);
