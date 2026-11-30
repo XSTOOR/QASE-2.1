@@ -298,7 +298,7 @@ test('vision self-check: a model that cannot read images gets no screenshots, an
 	} finally { await lab.close(); }
 });
 
-test('generalization: different apps get different plans, and nothing unobserved is planned', { timeout: 300_000 }, async () => {
+test('generalization: different apps get different plans, and nothing unobserved is planned', { timeout: 600_000 }, async () => {
 	const lab = await startQaLab();
 	// Stops once the plan exists, or (page-by-page) once a predicate on the running plan holds.
 	const planFor = async (path, until = hybrid => hybrid?.phases?.plan?.status === 'done') => {
@@ -313,7 +313,8 @@ test('generalization: different apps get different plans, and nothing unobserved
 	};
 	try {
 		const statics = await planFor('workspace/static');
-		const shop = await planFor('workspace/shop');
+		// Page by page, the checkout is reached through the shop's links when its turn comes.
+		const shop = await planFor('workspace/shop', hybrid => Object.keys(hybrid?.graph?.pages ?? {}).some(url => url.endsWith('/workspace/shop/checkout')) && (hybrid?.plan?.scenarios ?? []).some(item => item.unit === 'search'));
 		// Page by page, the rail's link-less screens are found by walking the first page's UI,
 		// then queued for their own complete test.
 		const rail = await planFor('workspace/rail/', hybrid => (hybrid?.plan?.scenarios ?? []).some(item => item.unit === 'ui_map' && !['pending', 'running'].includes(item.state)) && (hybrid?.plan?.scenarios ?? []).some(item => item.phase === 'page' && item.page?.includes('/workspace/rail/projects')));

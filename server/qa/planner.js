@@ -63,10 +63,10 @@ const pathOf = url => { try { const parsed = new URL(url); return `${parsed.path
 // The measured checks of a page run first; the journey (the open-ended, costliest
 // part) runs last and gets whatever time the page has left, so it can never
 // starve the checks that cost seconds.
-const PAGE_ORDER = { page_audit: 0, ui_map: 1, forms: 2, interactions: 3, search: 4, media: 5, websocket: 6, viewports: 7, keyboard: 8, dom_idle: 9, hover: 10, reduced_motion: 11, dark_mode: 12, explore: 13 };
+const PAGE_ORDER = { page_audit: 0, viewports: 1, ui_map: 2, forms: 3, interactions: 4, search: 5, media: 6, websocket: 7, keyboard: 8, dom_idle: 9, hover: 10, reduced_motion: 11, dark_mode: 12, explore: 13 };
 // Site-wide checks that take seconds and carry the security results run right
 // after the quick map, before any page, so a long run can never drop them.
-export const SITE_FIRST = new Set(['security_origin', 'redirects', 'injection', 'links', 'seo', 'storage', 'permissions']);
+export const SITE_FIRST = new Set(['security_origin', 'redirects', 'injection', 'storage', 'permissions']);
 
 export function scenariosByPage({ graph: model, start, signedInUrl, signedIn, options }) {
 	const graph = model.graph;

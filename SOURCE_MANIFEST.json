@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "releaseId": "qase-2026-11-30-security-first-r18",
+  "releaseId": "qase-2026-11-30-page-by-page-r19",
   "files": [
     {
       "path": ".dockerignore",
@@ -88,7 +88,7 @@
     },
     {
       "path": "Dockerfile",
-      "sha256": "cb77a7a7e25df87559de26f421c3f1fe4f4c0e66ea33bfadab8a623588967585"
+      "sha256": "a1b37291e77b6f0cfe54f7012b5e972c0eed3ae24c06f6446fa0de1b3420c67b"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -680,7 +680,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "12c092403d5606ae69288accab6f261a2a70bdd2a1933c8178699880f93e3ed8"
+      "sha256": "bebe410540a9eeac86690d030eb74be200391aa8c8160a5002f9f26320433f6a"
     },
     {
       "path": "public/renderHealth.js",
@@ -2160,7 +2160,7 @@
     },
     {
       "path": "server/qa/adaptive.integration.test.js",
-      "sha256": "197828cf81b3f3804e858d12c05ef375ea4c2a4c89d30b44ea5688a2be480140"
+      "sha256": "a1d7eba136b51f42ea181eae82d8d8841071e588cbcbd81367f83d68baa1e81e"
     },
     {
       "path": "server/qa/adaptive.test.js",
@@ -2188,7 +2188,7 @@
     },
     {
       "path": "server/qa/crawl.js",
-      "sha256": "b1477899900cc40522e67e47712d6160fa29dc7b16bbdc6430de32f61f86acb7"
+      "sha256": "a1637338ce4aa73ac6c10cc81c8bf77fb0cfb26accd83b12cc8a9ba686426b1b"
     },
     {
       "path": "server/qa/detectors/dom.js",
@@ -2216,15 +2216,15 @@
     },
     {
       "path": "server/qa/engine.integration.test.js",
-      "sha256": "b40411686d5518fe3acb1aeb4fcd6e80e5937be84bca5b8778b0bd4ebae6e018"
+      "sha256": "900c2021bf609cedb7bf9a1d25c9362895f414d3266e0349b54ca92ee0802ca6"
     },
     {
       "path": "server/qa/engine.js",
-      "sha256": "b14dfdec4ac9e74896c71ae1ed02a3b9c075340044307aa1d10c4d7859339050"
+      "sha256": "d5a69b42ef23bd7fb91d4d272d9ba1a5fe0169f0873485084725ecd6d79c02a0"
     },
     {
       "path": "server/qa/executors.js",
-      "sha256": "45f37d23b535a24621f009d4125f62f27a23d5b963bc98fa459ea9fb7d0a178b"
+      "sha256": "89296d35fdaf08d4171c766169ff8f729ae93a3809fcd989950aa0886efa7658"
     },
     {
       "path": "server/qa/explorer.js",
@@ -2264,11 +2264,11 @@
     },
     {
       "path": "server/qa/pageOrder.test.js",
-      "sha256": "bf4a960136cd065b15a400217b825d176e0db73899df8e8e672847412833f0a6"
+      "sha256": "28b96c60d22b032d23211878142537c080b42c02c899d7175a81dd494b4d57f7"
     },
     {
       "path": "server/qa/planner.js",
-      "sha256": "91b01eed2e6d4ae6cac91d8d4c873dfd90e11184bfc211082db744a7e88c0384"
+      "sha256": "ae2a24a386122bb4ee0d0bcb67feda17091c84802a2f4edc88e7b1f58b3ce864"
     },
     {
       "path": "server/qa/qa.test.js",

@@ -40,6 +40,8 @@ export function createFrontier({ start, inScope, maxPages }) {
 		add,
 		next: () => queue.shift(),
 		get size() { return queued.size; },
+		/** Found but not opened yet. */
+		get pending() { return queue.length; },
 		restore(visited) { for (const url of visited) { queued.add(url); patterns.set(pattern(url), (patterns.get(pattern(url)) ?? 0) + 1); } },
 		maxPages
 	};

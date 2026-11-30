@@ -115,7 +115,9 @@ async function persistence(ctx, scenario) {
 		await second.close().catch(() => {});
 		// The session may simply have expired during the run: sign in again and repeat once
 		// immediately; only a loss that repeats right after a fresh sign-in is reported.
+		let confirmed = false;
 		if ((lostOnReload || lostInTab) && ctx.reauthenticate && await ctx.reauthenticate(url)) {
+			confirmed = true;
 			evidence.push('The first check saw the sign-in page; QASE signed in again and repeated it immediately.');
 			const retry = await ctx.open(url, { noReauth: true });
 			try {
@@ -126,8 +128,16 @@ async function persistence(ctx, scenario) {
 			} finally { await retry.page.close().catch(() => {}); }
 		}
 		evidence.push(`${pathOf(url)}: "${before}" → after reload "${afterReload}" → in a new tab "${inTab}"${ctx.signedIn ? `; session kept: ${!lostOnReload && !lostInTab}` : ''}.`);
+		// A loss is only reported when it repeats right after a fresh sign-in; without one
+		// (no account, or re-sign-in limit reached) it may be ordinary expiry.
+		const unconfirmed = (lostOnReload || lostInTab) && !confirmed;
+		if (unconfirmed) {
+			evidence.push('The sign-in page appeared, but QASE could not sign in again to confirm it, so this may be ordinary session expiry; not reported.');
+			lostOnReload = lostInTab = false;
+			scenario.inconclusiveReason = 'Session loss could not be confirmed after a fresh sign-in.';
+		}
 		if (lostOnReload || lostInTab) candidates.push(candidate({ detector: 'state.session_lost', category: 'functional', severity: 'high', confidence: 0.6, url, viewport: ctx.profile.name, title: `Signed-in session is lost on ${lostOnReload ? 'reload' : 'a new tab'}`, actual: `After ${lostOnReload ? 'reloading' : 'opening a new tab'}, the sign-in page was shown instead of "${before}".`, expected: 'A signed-in user stays signed in across reloads and tabs.', steps: [`Sign in`, `Open ${url}`, lostOnReload ? 'Reload the page' : 'Open the same URL in a new tab'], data: { key: url, harness: 'If the session also expired by time during testing, this may be expiry rather than a persistence bug.' } }));
-		else if (before && afterReload && before !== afterReload) candidates.push(candidate({ detector: 'state.reload_changed', category: 'functional', severity: 'low', confidence: 0.45, url, viewport: ctx.profile.name, title: 'Reloading shows a different page', actual: `Heading "${before}" became "${afterReload}" after reload.`, expected: 'Reload shows the same page.', steps: [`Open ${url}`, 'Reload'], data: { key: url } }));
+		else if (!unconfirmed && before && afterReload && before !== afterReload) candidates.push(candidate({ detector: 'state.reload_changed', category: 'functional', severity: 'low', confidence: 0.45, url, viewport: ctx.profile.name, title: 'Reloading shows a different page', actual: `Heading "${before}" became "${afterReload}" after reload.`, expected: 'Reload shows the same page.', steps: [`Open ${url}`, 'Reload'], data: { key: url } }));
 	});
 	return { candidates, tested: 1, evidence };
 }

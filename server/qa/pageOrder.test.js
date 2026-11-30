@@ -45,7 +45,7 @@ test('security and quick site checks run first, then each page completely, then 
 	// Security and the quick site-wide checks come before any page, so a long run never drops them.
 	const firstPage = order.findIndex(item => item.phase === 'page');
 	assert.deepEqual(order.slice(0, firstPage).map(item => item.phase), Array(firstPage).fill('site_first'));
-	for (const unit of ['security_origin', 'injection', 'redirects', 'links']) assert.ok(order.slice(0, firstPage).some(item => item.unit === unit), `${unit} runs first`);
+	for (const unit of ['security_origin', 'injection', 'redirects']) assert.ok(order.slice(0, firstPage).some(item => item.unit === unit), `${unit} runs first`);
 	const pagesInOrder = order.filter(item => item.phase === 'page').map(item => item.page);
 	// Contiguous: once a page is left, it never comes back.
 	const seen = [];
@@ -55,7 +55,8 @@ test('security and quick site checks run first, then each page completely, then 
 	// Within each page: audit, then its UI map, then the journey, then the rest.
 	for (const url of seen) {
 		const units = order.filter(item => item.page === url).map(item => item.unit);
-		assert.deepEqual(units.slice(0, 2), ['page_audit', 'ui_map'], `${url}: ${units.join(', ')}`);
+		assert.equal(units[0], 'page_audit', `${url}: ${units.join(', ')}`);
+		for (const later of ['forms', 'interactions', 'search']) if (units.includes(later)) assert.ok(units.indexOf('ui_map') < units.indexOf(later), `${url}: the page is mapped before ${later}`);
 		if (units.includes('explore')) assert.equal(units.at(-1), 'explore', `${url}: the journey runs last, after the measured checks`);
 	}
 	// Journeys only where there is something to use: not on a plain text page.
@@ -85,7 +86,7 @@ test('a page found while testing joins the queue and gets its own complete test'
 	assert.ok(pageAdded.length && pageAdded.every(entry => entry.page === 'https://app.test/settings'), 'only the new page gets page checks; nothing is repeated');
 	// Site-wide checks are extended with the new page only, still running once at the end.
 	assert.ok(added.filter(entry => entry.phase !== 'page').every(entry => entry.targets.length === 1 && entry.targets[0] === 'https://app.test/settings'));
-	assert.deepEqual(added.filter(entry => entry.phase === 'page').map(entry => entry.unit).slice(0, 2), ['page_audit', 'ui_map']);
+	assert.ok(['page_audit', 'ui_map'].every(unit => added.some(entry => entry.phase === 'page' && entry.unit === unit)));
 	// The first page is never re-run.
 	const rest = drain(plan);
 	assert.ok(!rest.some(entry => entry.page === 'https://app.test/' && entry.phase === 'page'));

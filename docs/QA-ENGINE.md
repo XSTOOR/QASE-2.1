@@ -344,7 +344,7 @@ readable; continuing one starts the engine.
 | `QASE_QA_MAX_ARTIFACTS` | 120 | Screenshots saved per run |
 | `QASE_QA_JOURNEYS` | 3 | User journeys the reasoner may plan |
 | `QASE_QA_MAX_SCENARIOS` | 200 (80 with `QASE_QA_ORDER=unit`) | Upper bound on planned scenarios (all revisions) |
-| `QASE_QA_ORDER` | `page` | `page`: a quick links-only map, then each page is tested completely (audit, its own menus/tabs/panels, a journey on it, forms, menus, search, viewports, keyboard, idle DOM) most important first, before the next; new pages join the queue; site-wide checks and cross-page journeys run once at the end. `unit`: the previous order (full map with UI walk, then each kind of check across all pages) |
+| `QASE_QA_ORDER` | `page` | `page`: no up-front map. The start page is opened, security and quick site-wide checks run (headers, redirects, injection probes, storage, permissions), then the start page is tested completely (audit, layouts on other viewports, its own menus/tabs/panels, forms, menus, search, keyboard, idle DOM, then a journey on it). The next page is taken from the links and screens found so far and tested completely, and so on, up to `QASE_QA_MAX_PAGES` or the page share of the run. Each page gets at least 90 s (150 s for the first): fewer pages fully tested rather than all half-done; pages not reached are reported. Then journeys across pages, the link check, performance and the rest, the visual review. `unit`: the previous order (full map with UI walk, then each kind of check across all pages) |
 | `QASE_QA_PAGE_SHARE` | 0.7 | Share of the execute time spent page by page (0.3–0.9); the rest is kept for site-wide checks and cross-page journeys |
 | `QASE_QA_MAX_REAUTH` | 3 | Re-authentications after session expiry per run |
 

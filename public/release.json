@@ -1,5 +1,5 @@
 {
-  "releaseId": "qase-2026-11-30-security-first-r18",
+  "releaseId": "qase-2026-11-30-page-by-page-r19",
   "uiVersion": "20261130-1",
   "productionOrigin": "https://qase.drytis.com",
   "source": "Push-SQA: JEV-driven QA, revalidated on a real run: no review after #anchor jumps or of an action the brain just judged, shared header controls tested once, settle waits for smooth scrolling, same-defect reports merged before verification, verification judges truth separately from severity."

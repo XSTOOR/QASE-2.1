@@ -86,6 +86,8 @@ const STAGE_SHARE = { observe: 5, signin: 8, discover: 22, plan: 3, execute: 56,
 const PAGE_STAGE_SHARE = { ...STAGE_SHARE, discover: 7, execute: 71 };
 const STAGE_IDS = STAGES.map(([id]) => id);
 const label = id => STAGES.find(([key]) => key === id)?.[1] ?? id;
+const PAGE_MIN_MS = 90_000;
+const FIRST_PAGE_MIN_MS = 150_000;
 const UNIT_WEIGHT = { explore: 4, interactions: 3, ui_map: 4, viewports: 2, forms: 2, search: 2, visual: 2 };
 // The least time a check needs to be worth starting (it still stops at the run's end).
 const UNIT_FLOOR_MS = { explore: 45_000, interactions: 30_000, ui_map: 45_000, viewports: 20_000, forms: 20_000, search: 20_000 };
@@ -127,7 +129,7 @@ export function engineOptions(env = process.env) {
 		order: env.QASE_QA_ORDER === 'unit' ? 'unit' : 'page',
 		// Share of the execute time spent page by page; the rest is for site-wide checks and cross-page journeys.
 		pageShare: Math.min(0.9, Math.max(0.3, Number(env.QASE_QA_PAGE_SHARE) || 0.7)),
-		maxReauth: positive(env.QASE_QA_MAX_REAUTH, 3, 10),
+		maxReauth: positive(env.QASE_QA_MAX_REAUTH, 5, 10),
 		// How long the agent waits for the owner to answer the sign-in question.
 		credentialWaitMs: positive(env.QASE_QA_CREDENTIAL_WAIT_MINUTES, 10, 120) * 60_000,
 		askForCredentials: env.QASE_QA_ASK_CREDENTIALS !== 'false'
@@ -577,15 +579,19 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		}
 	}
 	const depthOf = new Map();
+	// Page-by-page: links found on the pages tested so far, in the order found; the next page comes from here.
+	let pageFrontier;
 
 	/** Bounded crawl into the graph. */
 	async function crawlPass(deadline, starts, { maxPages = options.maxPages, discoveredBy = 'crawl', anonymous = false } = {}) {
 		const frontier = createFrontier({ start: starts[0], inScope: browser.inScope, maxPages });
 		for (const url of starts.slice(1)) frontier.add(url);
+		pageFrontier = frontier;
 		frontier.restore(state.visited);
 		let url;
 		let audited = 0;
-		while ((url = frontier.next()) && pages.size < maxPages && Date.now() < deadline && !stopped()) {
+		// Check the limits before taking a URL, so the next link is not lost from the queue.
+		while (pages.size < maxPages && Date.now() < deadline && !stopped() && (url = frontier.next())) {
 			if (state.visited.includes(url) && pages.has(url)) continue;
 			// /items/123 and /items/456 are one screen: audit a route template once.
 			if (!starts.includes(url) && model.hasTemplate(url) && !model.page(url)) { state.visited.push(url); continue; }
@@ -596,12 +602,56 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			await persist();
 		}
 		noteViewport(primary);
-		if (frontier.size > pages.size && pages.size >= maxPages) limitation('discover', `Mapped the first ${pages.size} pages (limit QASE_QA_MAX_PAGES=${options.maxPages}); ${frontier.size - pages.size} more discovered pages were not audited.`, true);
+		if (options.order !== 'page' && frontier.size > pages.size && pages.size >= maxPages) limitation('discover', `Mapped the first ${pages.size} pages (limit QASE_QA_MAX_PAGES=${options.maxPages}); ${frontier.size - pages.size} more discovered pages were not audited.`, true);
 		return audited;
 	}
 
 	const deriveScenarios = () => (options.order === 'page' ? scenariosByPage : scenariosFromGraph)({ graph: model, start: session.targetUrl, signedInUrl: state.signedInUrl, signedIn: Boolean(state.signedIn),
 		options: { ...options, journeysAvailable: Boolean(baseModels.reasonerAvailable() || baseModels.jevActionsAvailable?.()), plannedPages: [...new Set(plan.scenarios.filter(item => item.phase === 'page').map(item => item.page))] } });
+
+	/**
+	 * Page by page: when the current page is finished (and the quick site checks),
+	 * open the next page from the links found so far and plan its checks. Pages that
+	 * are sign-in forms, error pages or another instance of a tested route template
+	 * are skipped. Stops at QASE_QA_MAX_PAGES or when page testing used its share.
+	 */
+	async function openNextPage(deadline) {
+		if (!pageFrontier || stopped()) return;
+		const pending = plan.scenarios.filter(item => item.state === 'pending');
+		if (pending.some(item => item.phase === 'page' || item.phase === 'site_first')) return;
+		if (plan.pagePhaseEnd && Date.now() >= plan.pagePhaseEnd) return;
+		if (Date.now() >= deadline - 60_000) return;
+		let url;
+		while ((url = pageFrontier.next())) {
+			if (pages.size >= options.maxPages) {
+				if (!state.pageLimitNoted) { state.pageLimitNoted = true; limitation('execute', `Tested the first ${pages.size} pages (limit QASE_QA_MAX_PAGES=${options.maxPages}); more pages were linked but not tested.`, true); }
+				return;
+			}
+			if (state.visited.includes(url) || pages.has(url)) continue;
+			if (model.hasTemplate(url) && !model.page(url)) { state.visited.push(url); continue; }
+			await progress(`Opening the next page: ${pathOf(url)}`);
+			const outcome = await auditInto(url, { discoveredBy: state.signedIn ? 'signed-in' : 'crawl', depth: depthOf.get(url) ?? 1, frontier: pageFrontier, light: true });
+			state.visited.push(url);
+			if (state.reachedBy?.[url] && model.page(url)) model.page(url).via = state.reachedBy[url];
+			state.coverage.pages = pages.size;
+			if (outcome !== 'ok' || model.page(url)?.login || (model.page(url)?.status ?? 200) >= 400) continue;
+			const before = plan.scenarios.length;
+			await replan(`next page ${pathOf(url)}`);
+			if (plan.scenarios.length > before) return;
+		}
+	}
+
+	/** Page by page: once every page is tested, the brain plans journeys across them, from the whole site seen. */
+	async function planCrossPageJourneys(deadline) {
+		if (state.crossJourneysPlanned || stopped() || Date.now() >= deadline - 90_000) return;
+		state.crossJourneysPlanned = true;
+		if (router.decide('planning').model !== 'reasoner') return;
+		const proposal = await proposeJourneys({ models, model, focus: session.testCaseSnapshot?.title ?? session.messages?.find(message => message.role === 'user')?.text?.slice(0, 500), signal, max: Math.min(options.journeys, 4) }).catch(() => ({ journeys: [] }));
+		const journeys = (proposal.journeys ?? []).map(item => ({ ...item, origin: 'reasoner', phase: 'site' }));
+		if (!journeys.length) return;
+		const revision = revisePlan(plan, [], { trigger: `Journeys across the ${plural(model.stats().pages, 'page')} tested`, journeys });
+		if (revision) await say(`Every page is tested. Next, ${plural(journeys.length, 'journey')} across pages: ${journeys.slice(0, 3).map(item => item.goal).join('; ')}.`, { kind: 'qa-step' }).catch(() => {});
+	}
 
 	/** Re-derive the plan from the graph; records a revision when anything new is planned. */
 	const replan = async trigger => {
@@ -790,9 +840,8 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					await activityLog.note(`Found ${view.kind} · ${view.label}`, view.appeared?.length ? `shows ${view.appeared.slice(0, 6).join(', ')}` : view.heading, { type: 'discovery', toolName: 'qa_discover', scenarioId: scenario.id });
 					if (view.kind === 'route') {
 						model.addTransition(view.from, view.url, `click "${view.label}"`);
-						// A new screen joins the queue; it is tested completely when its turn comes.
-						await auditInto(view.url, { discoveredBy: state.signedIn ? 'signed-in' : 'crawl', depth: 1, from: view.from, light: true });
-						if (model.page(view.url)) model.page(view.url).via = { from: view.from, label: view.label };
+						// A new screen joins the queue unopened; it is opened and tested completely when its turn comes.
+						if (pageFrontier?.add(view.url, view.from)) { depthOf.set(view.url, 1); (state.reachedBy ??= {})[view.url] = { from: view.from, label: view.label }; }
 					} else model.addView(view);
 				}
 			});
@@ -854,7 +903,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			// Pages the journey reached that the crawl never saw join the graph (and get audited).
 			for (const url of result.summary.visited ?? []) {
 				const normalized = normalizeUrl(url, session.targetUrl);
-				if (normalized && browser.inScope(normalized) && !model.page(normalized) && !model.hasTemplate(normalized) && !isLoginUrl(normalized)) model.addPage(normalized, { discoveredBy: 'explore', audited: false, depth: 1, auth: state.signedIn ? 'signed-in' : 'public' });
+				if (!normalized || !browser.inScope(normalized) || model.page(normalized) || model.hasTemplate(normalized) || isLoginUrl(normalized)) continue;
+				// Page by page: it waits in the queue and is tested completely when its turn comes.
+				if (options.order === 'page' && pageFrontier) pageFrontier.add(normalized);
+				else model.addPage(normalized, { discoveredBy: 'explore', audited: false, depth: 1, auth: state.signedIn ? 'signed-in' : 'public' });
 			}
 			exploreSummaries.push(result.summary.summary);
 			// The step-by-step trail is kept so a run can be reviewed (and the agent improved) afterwards.
@@ -1048,7 +1100,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			pages.clear();
 			const share = state.signedIn ? 0.45 : 1;
 			const publicDeadline = Date.now() + (deadline - Date.now()) * share;
-			await crawlPass(publicDeadline, [session.targetUrl], { maxPages: state.signedIn ? Math.ceil(options.maxPages / 2) : options.maxPages, discoveredBy: 'crawl', anonymous: Boolean(state.signedIn) });
+			// Page by page: no up-front map. Only the start page is opened now; every
+			// other page is found through the links of the pages tested before it.
+			const firstPages = options.order === 'page' ? 1 : state.signedIn ? Math.ceil(options.maxPages / 2) : options.maxPages;
+			await crawlPass(publicDeadline, [session.targetUrl], { maxPages: firstPages, discoveredBy: 'crawl', anonymous: Boolean(state.signedIn) });
 			// A sign-in form found only while crawling: ask now (once), then map the signed-in area.
 			if (!state.signedIn && state.coverage.loginForm && !['done', 'skipped'].includes(state.phases.signin?.status)) {
 				model.setAuth({ detected: true });
@@ -1057,7 +1112,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			if (state.signedIn && !stopped()) {
 				const before = pages.size;
 				state.visited = state.visited.filter(url => pages.has(url));
-				await crawlPass(deadline, [state.signedInUrl, session.targetUrl].filter(Boolean), { maxPages: pages.size + Math.max(4, Math.ceil(options.maxPages / 2)), discoveredBy: 'signed-in' });
+				await crawlPass(deadline, [state.signedInUrl, session.targetUrl].filter(Boolean), { maxPages: pages.size + (options.order === 'page' ? 1 : Math.max(4, Math.ceil(options.maxPages / 2))), discoveredBy: 'signed-in' });
 				state.coverage.signedInPages = pages.size - before;
 			}
 			// Walk the UI itself: sidebars, tabs and menus that navigate without links.
@@ -1084,6 +1139,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			const stats = model.stats();
 			const features = Object.keys(stats.features).filter(key => !['external_links', 'third_party', 'navigation', 'headings'].includes(key));
 			const views = model.graph.views.slice(0, 8).map(view => view.label);
+			if (options.order === 'page') return `I'll test one page at a time, starting with ${pathOf(state.signedInUrl ?? session.targetUrl)}: everything on it first, then the next page from its links, most important first.${features.length ? ` This page has: ${features.join(', ')}.` : ''}`;
 			return `I mapped ${plural(stats.screens, 'screen')}${state.coverage.signedInPages ? ' including the signed-in area' : ''}${stats.views ? ` and ${plural(stats.views, 'panel/tab/dialog')} reached by clicking (${views.join(', ')}${stats.views > 8 ? '…' : ''})` : ''}. Features: ${features.join(', ') || 'basic pages only'}.`;
 		});
 		if (state.phases.signin?.status === 'pending') {
@@ -1097,13 +1153,15 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			const derived = deriveScenarios();
 			const choice = router.decide('planning');
 			let journeys = [];
-			if (choice.model === 'reasoner') {
+			// Page by page, only the first page is known now: journeys across pages are
+			// planned once every page has been tested (planCrossPageJourneys).
+			if (choice.model === 'reasoner' && options.order !== 'page') {
 				const proposal = await proposeJourneys({ models, model, focus: session.testCaseSnapshot?.title ?? session.messages?.find(message => message.role === 'user')?.text?.slice(0, 500), signal, max: options.journeys });
 				// Page-by-page: the proposed journeys cross pages, so they run after every page was tested.
 				journeys = proposal.journeys.map(item => ({ ...item, origin: 'reasoner', ...(options.order === 'page' ? { phase: 'site' } : {}) }));
 			}
 			if (!journeys.length && baseModels.reasonerAvailable() && options.order !== 'page') journeys = [{ ...fallbackJourney(model), origin: 'deterministic' }];
-			if (!journeys.length) {
+			if (!journeys.length && !(options.order === 'page' && baseModels.reasonerAvailable())) {
 				router.record({ task: 'planning', model: 'deterministic', reason: 'No reasoning model: journeys were not planned; every other scenario comes from the graph.', fallback: true });
 				limitation('plan', baseModels.state.reasoner.enabled ? `AI exploratory testing was unavailable (reasoning model error: ${baseModels.state.reasoner.lastError ?? 'no response'}); user journeys were not planned.` : 'AI exploratory testing was skipped: no reasoning model is configured, so user journeys were not planned.');
 			}
@@ -1120,7 +1178,12 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		await stage('execute', async deadline => {
 			let scenario;
 			let ran = 0;
-			while ((scenario = nextScenario(plan)) && !stopped()) {
+			while (!stopped()) {
+				if (options.order === 'page') {
+					await openNextPage(deadline);
+					if (!plan.scenarios.some(item => item.state === 'pending' && (item.phase === 'page' || item.phase === 'site_first'))) await planCrossPageJourneys(deadline);
+				}
+				if (!(scenario = nextScenario(plan))) break;
 				const remaining = deadline - Date.now();
 				if (remaining <= 0) break;
 				// Rough cost of each check, used to share time fairly.
@@ -1145,7 +1208,13 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 						const pagePending = plan.scenarios.filter(item => item.phase === 'page' && item.state === 'pending');
 						const mine = pagePending.filter(item => item.page === scenario.page).reduce((sum, item) => sum + weightOf(item), 0);
 						const all = pagePending.reduce((sum, item) => sum + weightOf(item), 0) || 1;
-						plan.pageDeadline = Math.min(plan.pagePhaseEnd, Date.now() + Math.max(30_000, (plan.pagePhaseEnd - Date.now()) * mine / all));
+						// Pages not opened yet are still to come: count them (up to the page limit) as
+						// pages like this one, so the first page cannot take the whole page phase.
+						const toCome = Math.max(0, Math.min(pageFrontier?.pending ?? 0, options.maxPages - pages.size));
+						// A page is tested completely or not at all: it gets at least PAGE_MIN_MS
+						// (more for the first page), so fewer pages are covered rather than all half-done.
+						const minimum = plan.pagesStarted ? PAGE_MIN_MS : FIRST_PAGE_MIN_MS;
+						plan.pageDeadline = Math.min(plan.pagePhaseEnd, Date.now() + Math.max(minimum, (plan.pagePhaseEnd - Date.now()) * mine / (all + mine * toCome)));
 						// The journey runs last on a page; let it use the page's remaining time.
 						plan.pageDeadline = Math.max(plan.pageDeadline, Date.now() + 30_000);
 						plan.pagesStarted = (plan.pagesStarted ?? 0) + 1;

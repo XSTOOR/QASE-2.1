@@ -235,3 +235,37 @@ test('a rejected test account is explained and asked for once more; the correcte
 		assert.equal(session.messages.filter(message => message.kind === 'qa-step' && /couldn't sign in/.test(message.text)).length, 0);
 	} finally { await lab.close(); }
 });
+
+test('page by page: no up-front map, security first, each page finished before the next, even with slow AI', { timeout: 600_000 }, async () => {
+	const lab = await startQaLab();
+	try {
+		const { session, runStore, artifactStore } = harness(lab.url);
+		const models = simulatedModels();
+		// Slow AI: every model call takes 1.5 s, so journeys are what costs the time.
+		const slowFetch = async (url, init) => { await new Promise(resolve => setTimeout(resolve, 1500)); return models.fetchImpl(url, init); };
+		await runQaEngine({ session, runStore, record: {}, env: { ...ENV, QASE_QA_MAX_MINUTES: '6', QASE_QA_MAX_PAGES: '6', QASE_QA_EXPLORE_STEPS: '30' }, settings: qaModelSettings({ QASE_API_KEY: 'test-key' }, {}), modelFetch: slowFetch, artifactStore });
+		assert.equal(session.status, 'done');
+		const texts = session.messages.map(item => item.text ?? '');
+		assert.ok(!texts.some(text => /^I mapped \d+ screen/.test(text)), 'nothing is mapped before testing starts');
+		assert.ok(texts.some(text => /test one page at a time/.test(text)));
+		const ran = session.hybrid.plan.scenarios.filter(item => item.startedAt).sort((a, b) => a.startedAt - b.startedAt);
+		const security = ran.find(item => item.unit === 'security_origin');
+		assert.ok(security && ['passed', 'failed'].includes(security.state), 'the security headers check ran');
+		const firstPageCheck = ran.find(item => item.phase === 'page');
+		assert.ok(security.startedAt < firstPageCheck.startedAt, 'security runs before the pages');
+		// Pages are contiguous: once the run moves to the next page it never returns.
+		const order = [];
+		for (const item of ran.filter(entry => entry.phase === 'page')) if (order.at(-1) !== item.page) { assert.ok(!order.includes(item.page), `${item.page} was revisited`); order.push(item.page); }
+		assert.ok(order.length >= 2, `at least two pages were tested (${order.length})`);
+		// The second page was only opened after the first one was finished.
+		const firstDone = Math.max(...ran.filter(item => item.page === order[0]).map(item => item.endedAt ?? item.startedAt));
+		const secondStart = Math.min(...ran.filter(item => item.page === order[1]).map(item => item.startedAt));
+		assert.ok(secondStart >= firstDone, 'page 2 starts after page 1 is finished');
+		assert.ok(session.hybrid.plan.revisions.some(revision => /^next page/.test(revision.trigger ?? '')), 'each next page is planned when its turn comes');
+		// On the first page the measured checks ran; its journey came last.
+		const firstUnits = ran.filter(item => item.page === order[0]).map(item => item.unit);
+		assert.equal(firstUnits[0], 'page_audit');
+		if (firstUnits.includes('explore')) assert.equal(firstUnits.at(-1), 'explore');
+		assert.ok(firstUnits.includes('viewports'), 'the responsive check ran on the first page');
+	} finally { await lab.close(); }
+});
