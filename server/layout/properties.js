@@ -101,6 +101,16 @@ const HARVEST_SCRIPT = String.raw`
       let id = '', classes = [];
       try { id = node.id || ''; } catch {}
       try { classes = Array.from(node.classList || []); } catch {}
+      // Parent reference (tag+id+classes) for sibling-group rules
+      // (alignment/spacing, #22117): describes the container without
+      // holding a live DOM reference across the evaluate boundary.
+      const parentRef = (function () {
+        try {
+          const p = node.parentElement;
+          if (!p || p === document.body || p === document.documentElement) return null;
+          return { tag: (p.tagName || '').toLowerCase(), id: p.id || '', classes: Array.from(p.classList || []) };
+        } catch { return null; }
+      })();
       let textLen = 0;
       try { textLen = (node.textContent || '').trim().length; } catch {}
       // Truncation intent: this element OR any ancestor set
@@ -162,7 +172,7 @@ const HARVEST_SCRIPT = String.raw`
       const intersectH = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
       const areaRatio = (r.width * r.height) > 0 ? (intersectW * intersectH) / (r.width * r.height) : 0;
       OUT.elements.push({
-        tag, id, classes,
+        tag, id, classes, parentRef,
         role: node.getAttribute && node.getAttribute('role') || '',
         rect: { x: r.x, y: r.y, width: r.width, height: r.height, top: r.top, right: r.right, bottom: r.bottom, left: r.left },
         docRect,
@@ -183,6 +193,9 @@ const HARVEST_SCRIPT = String.raw`
         })(),
         zeroSize: (r.width < 1 || r.height < 1),
         negativeDims: (r.width < 0 || r.height < 0),
+        scrollWidth: (function () { try { return node.scrollWidth || 0; } catch { return 0; } })(),
+        clientWidth: (function () { try { return node.clientWidth || 0; } catch { return 0; } })(),
+        scrollHeight: (function () { try { return node.scrollHeight || 0; } catch { return 0; } })(),
         covered: hitPoints.tested > 0 && hitPoints.blocked === hitPoints.tested,
         partiallyCovered: hitPoints.blocked > 0 && hitPoints.blocked < hitPoints.tested,
         inViewport: (r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth) ? 'in-viewport'

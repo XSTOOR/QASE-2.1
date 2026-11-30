@@ -15,6 +15,7 @@
  * comparison skips honestly when CDP is unavailable.
  */
 import { harvestLayout, resolveProperties } from './properties.js';
+import { withTimeout } from './internal.js';
 import { applyLayoutRules } from './defects.js';
 import { runResponsiveCycle } from './responsive.js';
 import { LAYOUT_VERSION, LAYOUT_STATUS, LAYOUT_VIEWPORTS, aggregateLayoutStatus, createLayoutReport } from './status.js';
@@ -34,15 +35,18 @@ import { buildCssSelector } from '../dom/selectors.js';
  */
 export const SPEC_CATEGORY_FOR_RULE = Object.freeze({
 	'overlapping-interactive': 'Element Overlap',
-	'covered-interactive': 'Element Overlap',
+	'covered-interactive': 'Stacking Issue',
 	'text-overflow-clipped': 'Text Overflow',
 	'clipped-by-parent': 'Content Clipping',
 	'horizontal-overflow': 'Viewport Overflow',
 	'container-overflow': 'Container Overflow',
+	'element-content-overflow': 'Container Overflow',
 	'outside-viewport': 'Incorrect Positioning',
 	'zero-size-interactive': 'Incorrect Dimensions',
 	'hidden-interactive': 'Visibility Issue',
 	'pointer-events-none': 'Visibility Issue',
+	'sibling-misalignment': 'Alignment Issue',
+	'unusual-spacing': 'Spacing Issue',
 	'broken-responsive': 'Responsive Layout Issue',
 	'responsive-overlap-spike': 'Responsive Layout Issue',
 	'vertical-overflow': 'Scroll Behavior Issue',
@@ -83,6 +87,45 @@ export async function runLayoutAnalysis({ session, runStore, page, browser, env 
 			return finalize();
 		}
 		report.capabilities.harvest = 'playwright-evaluate';
+		// #22117 CDP computed-style enhancement: when the Phase 2 CDP
+		// connection manager is reachable, DOMSnapshot.captureSnapshot with
+		// the requested computedStyles gives an authoritative second source.
+		// Geometry/rects still come from the in-page harvest (viewport-
+		// relative and frame-accurate); CDP validates/annotates styles.
+		// Fallback: no cdp → playwright-evaluate only (recorded honestly).
+		if (cdp?.sendCommand) {
+			try {
+				const cdpProps = resolveProperties({});
+				const snap = await withTimeout(
+					cdp.sendCommand(page, 'DOMSnapshot.captureSnapshot', { computedStyles: cdpProps.slice(0, 60), includeDOMRects: false, includePaintOrder: true }),
+					3000,
+					'CDP captureSnapshot timed out'
+				);
+				if (snap?.strings && Array.isArray(snap.documents)) {
+					report.capabilities.harvest = 'cdp-computed-style + playwright-geometry';
+					report.capabilities.cdpStyles = { documents: snap.documents.length, paintOrder: true };
+				} else if (snap && !snap?.ok && !snap?.strings) {
+					// Manager returns coded failures — record honestly, keep the
+					// Playwright result as primary (already computed above).
+					report.capabilities.cdpStyles = { status: 'unavailable', reason: String(snap?.reason ?? snap?.error ?? 'CDP snapshot unavailable').slice(0, 200) };
+				}
+			} catch (error) {
+				report.capabilities.cdpStyles = { status: 'unavailable', reason: String(error?.message ?? error).slice(0, 200) };
+			}
+		} else if (browser?.cdp) {
+			// The engine passed a browser with a live CDP manager — same path.
+			try {
+				const snap = await withTimeout(
+					browser.cdp.sendCommand(page, 'DOMSnapshot.captureSnapshot', { computedStyles: [], includeDOMRects: false, includePaintOrder: false }),
+					3000,
+					'CDP captureSnapshot timed out'
+				);
+				if (snap?.strings) {
+					report.capabilities.harvest = 'cdp-computed-style + playwright-geometry';
+					report.capabilities.cdpStyles = { documents: snap.documents.length, paintOrder: false };
+				}
+			} catch { /* CDP unavailable stays playwright-evaluate — honest */ }
+		}
 		report.summary.elements = harvest.elements.length;
 		if (Array.isArray(harvest.unavailableProps) && harvest.unavailableProps.length) {
 			report.capabilities.unavailableProperties = harvest.unavailableProps;

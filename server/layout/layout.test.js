@@ -11,6 +11,7 @@ import {
 	ruleOverlappingInteractive, ruleTextOverflowClipped, ruleOutsideViewport,
 	ruleHorizontalOverflow, ruleCoveredInteractive, ruleZeroSizeInteractive,
 	ruleResponsiveBreakage, applyLayoutRules,
+	ruleSiblingMisalignment, ruleUnusualSpacing, ruleElementContentOverflow,
 } from './defects.js';
 import { runLayoutAnalysis, SPEC_CATEGORY_FOR_RULE } from './engine.js';
 import { layoutEnabled, attachLayoutMonitor } from './layoutBridge.js';
@@ -283,4 +284,86 @@ test('records: candidate carries priority, specCategory and capturedAt', () => {
 	assert.equal(candidate.specCategory, 'Text Overflow');
 	assert.equal(candidate.capturedAt, '2026-11-30T20:00:00.000Z');
 	assert.ok(candidate.ts > 0);
+});
+
+// --- #22117: alignment / spacing / element-level overflow rules ---
+
+test('rule: sibling misalignment flagged for a group of 3+ with one outlier', () => {
+	const parent = { tag: 'div', id: 'form', classes: [] };
+	const harvest = {
+		viewport: { width: 1280, height: 800 },
+		elements: [
+			{ tag: 'input', id: 'a', classes: [], parentRef: parent, rect: rect(0, 100, 200, 30), style: { ...visible }, textLen: 0, inViewport: 'in-viewport' },
+			{ tag: 'input', id: 'b', classes: [], parentRef: parent, rect: rect(0, 100, 200, 30), style: { ...visible }, textLen: 0, inViewport: 'in-viewport' },
+			{ tag: 'input', id: 'off', classes: [], parentRef: parent, rect: rect(0, 115, 200, 30), style: { ...visible }, textLen: 0, inViewport: 'in-viewport' },
+		],
+	};
+	const findings = ruleSiblingMisalignment(harvest);
+	assert.equal(findings.length, 1, JSON.stringify(findings));
+	assert.ok(findings[0].key.includes('#off'));
+	assert.equal(findings[0].rule, 'sibling-misalignment');
+	assert.equal(findings[0].class, 'Potential Layout Defect');
+});
+
+test('rule: misalignment tolerance respected — 2px variance NOT flagged', () => {
+	const parent = { tag: 'div', id: 'form', classes: [] };
+	const harvest = {
+		viewport: { width: 1280, height: 800 },
+		elements: [
+			{ tag: 'input', id: 'a', classes: [], parentRef: parent, rect: rect(0, 100, 200, 30), style: { ...visible }, textLen: 0, inViewport: 'in-viewport' },
+			{ tag: 'input', id: 'b', classes: [], parentRef: parent, rect: rect(0, 101, 200, 30), style: { ...visible }, textLen: 0, inViewport: 'in-viewport' },
+			{ tag: 'input', id: 'c', classes: [], parentRef: parent, rect: rect(0, 102, 200, 30), style: { ...visible }, textLen: 0, inViewport: 'in-viewport' },
+		],
+	};
+	assert.equal(ruleSiblingMisalignment(harvest).length, 0);
+});
+
+test('rule: zero vertical gap between stacked controls flagged', () => {
+	const parent = { tag: 'div', id: 'stack', classes: [] };
+	const harvest = {
+		viewport: { width: 1280, height: 800 },
+		elements: [
+			{ tag: 'button', id: 's1', classes: [], parentRef: parent, rect: rect(0, 100, 200, 40), style: { ...visible }, textLen: 3, inViewport: 'in-viewport' },
+			{ tag: 'button', id: 's2', classes: [], parentRef: parent, rect: rect(0, 140, 200, 40), style: { ...visible }, textLen: 3, inViewport: 'in-viewport' },
+		],
+	};
+	const findings = ruleUnusualSpacing(harvest);
+	assert.equal(findings.length, 1, JSON.stringify(findings));
+	assert.equal(findings[0].class, 'Potential Layout Defect');
+	assert.ok(findings[0].key.includes('s1') && findings[0].key.includes('s2'));
+});
+
+test('rule: tight-but-nonzero gap is informational only', () => {
+	const parent = { tag: 'div', id: 'stack', classes: [] };
+	const harvest = {
+		viewport: { width: 1280, height: 800 },
+		elements: [
+			{ tag: 'button', id: 's1', classes: [], parentRef: parent, rect: rect(0, 100, 200, 40), style: { ...visible }, textLen: 3, inViewport: 'in-viewport' },
+			{ tag: 'button', id: 's2', classes: [], parentRef: parent, rect: rect(0, 144, 200, 40), style: { ...visible }, textLen: 3, inViewport: 'in-viewport' },
+		],
+	};
+	const findings = ruleUnusualSpacing(harvest);
+	assert.equal(findings.length, 1);
+	assert.equal(findings[0].class, 'Informational');
+});
+
+test('rule: element-level content overflow detected (scrollWidth > clientWidth)', () => {
+	const harvest = {
+		viewport: { width: 1280, height: 800 },
+		elements: [
+			{ tag: 'div', id: 'box', classes: [], rect: rect(0, 0, 200, 40), style: { ...visible, overflow: 'visible' }, textLen: 50, scrollWidth: 420, clientWidth: 200, clipped: false, inViewport: 'in-viewport' },
+			{ tag: 'div', id: 'scroller', classes: ['scrollable'], rect: rect(0, 100, 200, 40), style: { ...visible }, textLen: 50, scrollWidth: 420, clientWidth: 200, clipped: false, inViewport: 'in-viewport' },
+		],
+	};
+	const findings = ruleElementContentOverflow(harvest);
+	assert.equal(findings.length, 1, JSON.stringify(findings));
+	assert.ok(findings[0].key.includes('#box'));
+	assert.equal(findings[0].rule, 'element-content-overflow');
+});
+
+test('records: new rules map to Alignment/Spacing/Container/Stacking spec categories', () => {
+	assert.equal(SPEC_CATEGORY_FOR_RULE['sibling-misalignment'], 'Alignment Issue');
+	assert.equal(SPEC_CATEGORY_FOR_RULE['unusual-spacing'], 'Spacing Issue');
+	assert.equal(SPEC_CATEGORY_FOR_RULE['element-content-overflow'], 'Container Overflow');
+	assert.equal(SPEC_CATEGORY_FOR_RULE['covered-interactive'], 'Stacking Issue');
 });

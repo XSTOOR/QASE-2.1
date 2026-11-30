@@ -35,7 +35,7 @@ export function attachLayoutMonitor({ enabled = false, session, runStore, browse
 			const report = await runLayoutAnalysis({
 				session, runStore, page, browser, env, artifactStore,
 				bridge: options.bridge ?? bridge,
-				cdp: options.cdp ?? cdp,
+				cdp: options.cdp ?? cdp ?? browser?.cdp ?? null,
 				options: {
 					runResponsive: options.runResponsive !== false && String(env.QASE_LAYOUT_RESPONSIVE ?? 'false') === 'true',
 					viewports: options.viewports ?? LAYOUT_VIEWPORTS.slice(0, 3),

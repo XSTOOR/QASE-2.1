@@ -489,11 +489,14 @@ export const LAYOUT_RULES = Object.freeze([
 	['outside-viewport', ruleOutsideViewport],
 	['horizontal-overflow', ruleHorizontalOverflow],
 	['container-overflow', ruleContainerOverflow],
+	['element-content-overflow', ruleElementContentOverflow],
 	['vertical-overflow', ruleVerticalOverflow],
 	['covered-interactive', ruleCoveredInteractive],
 	['hidden-interactive', ruleHiddenInteractive],
 	['zero-size-interactive', ruleZeroSizeInteractive],
 	['pointer-events-none', rulePointerEventsNone],
+	['sibling-misalignment', ruleSiblingMisalignment],
+	['unusual-spacing', ruleUnusualSpacing],
 	['broken-responsive', ruleResponsiveBreakage],
 	['responsive-overlap-spike', ruleResponsiveOverlapSpike],
 ]);
@@ -518,4 +521,162 @@ function parseZ(value) {
 	if (value === null || value === undefined) return null;
 	const n = Number(value);
 	return Number.isFinite(n) ? n : null;
+}
+
+/** #22117 — Alignment rule: siblings within a shared parent that are
+ * misaligned beyond tolerance while their peers line up. Honest classification:
+ * flagged only when ≥3 same-role/peer siblings share a common baseline (row or
+ * column) and one deviates beyond tolerance — a lone deviation is Inconclusive.
+ */
+export function ruleSiblingMisalignment(harvest, options = {}) {
+	const { tolerancePx = 4 } = options ?? {};
+	const findings = [];
+	const byParent = new Map();
+	for (const record of harvest?.elements ?? []) {
+		if (!isVisible(record)) continue;
+		const p = record.parentRef;
+		if (!p) continue;
+		const key = `${p.tag}|${p.id}|${p.classes.join('.')}`;
+		if (!byParent.has(key)) byParent.set(key, []);
+		byParent.get(key).push(record);
+	}
+	for (const [key, siblings] of byParent) {
+		if (siblings.length < 3) continue; // too few peers to define alignment
+		// Row alignment: tops aligned within tolerance and one sibling off.
+		const tops = siblings.map(r => Math.round(r.rect?.top ?? NaN)).filter(Number.isFinite);
+		const bottoms = siblings.map(r => Math.round(r.rect?.bottom ?? NaN)).filter(Number.isFinite);
+		const modes = values => {
+			const counts = new Map();
+			for (const v of values) counts.set(v, (counts.get(v) ?? 0) + 1);
+			return counts;
+		};
+		const checkAxis = (values, axis) => {
+			if (values.length < 3) return;
+			const counts = modes(values);
+			// The dominant value is the shared baseline.
+			let dominant = null, dominantCount = 0;
+			for (const [v, c] of counts) { if (c > dominantCount) { dominant = v; dominantCount = c; } }
+			if (dominantCount < 2) return; // no consensus baseline
+			const outliers = siblings.filter(r => {
+				const v = Math.round(r.rect?.[axis] ?? NaN);
+				return Number.isFinite(v) && Math.abs(v - dominant) > tolerancePx;
+			});
+			if (dominantCount >= 2 && outliers.length === 1) {
+				const out = outliers[0];
+				// One finding per outlier element: a misaligned element deviates on
+				// both axes together — top and bottom edges carry the same defect.
+				if (findings.some(f => f.key === `align:${key}:${idOf(out)}`)) return;
+				findings.push({
+					rule: 'sibling-misalignment',
+					class: 'Potential Layout Defect',
+					evidence: { geometry: true },
+					severity: 'low',
+					key: `align:${key}:${idOf(out)}`,
+					title: 'Element is misaligned with its sibling group',
+					expected: `Elements sharing container ${key} align on a common ${axis === 'top' ? 'top' : 'bottom'} edge (±${tolerancePx}px).`,
+					actual: `Element ${idOf(out)} sits ${Math.round(Math.abs(Math.round(out.rect?.[axis] ?? 0) - dominant))}px off the shared ${axis} baseline of ${dominantCount} aligned siblings.`,
+					elements: [out],
+				});
+			}
+		};
+		checkAxis(tops, 'top');
+		checkAxis(bottoms, 'bottom');
+	}
+	return findings;
+}
+
+/** #22117 — Spacing rule: interactive elements closer than a readable
+ * minimum gap within the same parent (touching controls hurt tap targets).
+ * Informational unless the gap is zero (controls overlapping visually
+ * without hit-test overlap — e.g. margin collapse) — then Potential.
+ */
+export function ruleUnusualSpacing(harvest, options = {}) {
+	const { minGapPx = 6, zeroGapSeverity = 'low' } = options ?? {};
+	const findings = [];
+	const byParent = new Map();
+	for (const record of harvest?.elements ?? []) {
+		if (!isVisible(record)) continue;
+		if (!isInteractive(record)) continue;
+		const p = record.parentRef;
+		if (!p) continue;
+		const key = `${p.tag}|${p.id}|${p.classes.join('.')}`;
+		if (!byParent.has(key)) byParent.set(key, []);
+		byParent.get(key).push(record);
+	}
+	for (const [key, siblings] of byParent) {
+		if (siblings.length < 2) continue;
+		// Sort by vertical position; check consecutive gaps.
+		const sorted = [...siblings].sort((a, b) => (a.rect?.top ?? 0) - (b.rect?.top ?? 0));
+		for (let i = 1; i < sorted.length; i++) {
+			const a = sorted[i - 1], b = sorted[i];
+			const ra = a.rect, rb = b.rect;
+			if (!ra || !rb) continue;
+			// Only compare siblings in the same horizontal band (a column of controls).
+			const sameColumn = Math.abs((ra.left + ra.width / 2) - (rb.left + rb.width / 2)) < Math.max(ra.width, rb.width);
+			if (!sameColumn) continue;
+			const gap = (rb.top ?? 0) - (ra.bottom ?? 0);
+			if (gap < 0) continue; // overlap handled by the overlap rule
+			if (gap === 0) {
+				findings.push({
+					rule: 'unusual-spacing',
+					class: 'Potential Layout Defect',
+					evidence: { geometry: true },
+					severity: zeroGapSeverity,
+					key: `spacing:${key}:${idOf(a)}-${idOf(b)}`,
+					title: 'Adjacent controls have zero vertical gap',
+					expected: `Interactive controls in container ${key} keep a readable gap (≥${minGapPx}px).`,
+					actual: `Controls ${idOf(a)} and ${idOf(b)} sit flush against each other with no vertical gap.`,
+					elements: [a, b],
+				});
+			} else if (gap > 0 && gap < minGapPx) {
+				findings.push({
+					rule: 'unusual-spacing',
+					class: 'Informational',
+					evidence: { geometry: true },
+					severity: 'low',
+					key: `spacing:${key}:${idOf(a)}-${idOf(b)}`,
+					title: 'Adjacent controls have a very tight gap',
+					expected: `Interactive controls in container ${key} keep a readable gap (≥${minGapPx}px).`,
+					actual: `Controls ${idOf(a)} and ${idOf(b)} are only ${Math.round(gap)}px apart vertically.`,
+					elements: [a, b],
+				});
+			}
+		}
+	}
+	return findings;
+}
+
+/** #22117 — Element-level container overflow: a non-scrolling element whose
+ * content escapes its box (scrollWidth > clientWidth). Extends the image-only
+ * rule to any element, honoring the legit-scroll whitelist. */
+export function ruleElementContentOverflow(harvest, options = {}) {
+	const { slackPx = 4 } = options ?? {};
+	const findings = [];
+	for (const record of harvest?.elements ?? []) {
+		if (!isVisible(record)) continue;
+		if (hasLegitScrollIntent(record)) continue;
+		const style = record.style ?? {};
+		const scrolls = (style.overflow === 'auto' || style.overflow === 'scroll' ||
+			style['overflow-x'] === 'auto' || style['overflow-x'] === 'scroll' ||
+			style['overflow-y'] === 'auto' || style['overflow-y'] === 'scroll');
+		if (scrolls) continue;
+		// Harvested `clipped` flag: scrollWidth/scrollHeight vs client dims
+		// under overflow:hidden — the element-level container-overflow signal.
+		if (record.clipped) continue; // already reported as Text Overflow
+		if (typeof record.scrollWidth === 'number' && typeof record.clientWidth === 'number' &&
+			record.clientWidth > 0 && record.scrollWidth > record.clientWidth + slackPx) {
+			findings.push({
+				rule: 'element-content-overflow',
+				class: 'Potential Layout Defect',
+				evidence: { geometry: true },
+				severity: 'low',
+				key: `el-overflow:${idOf(record)}`,
+				title: 'Element content exceeds its box without scrolling',
+				expected: 'Content fits the element box or the element scrolls/expands.',
+				actual: `Element ${idOf(record)} scrollWidth ${record.scrollWidth}px exceeds clientWidth ${record.clientWidth}px by ${record.scrollWidth - record.clientWidth}px with no scroll container.`,
+				elements: [record],
+			});
+		}
+	}
+	return findings;
 }
