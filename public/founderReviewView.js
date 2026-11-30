@@ -137,7 +137,7 @@ function renderHero(session, doc, actions) {
 		if (actions.onDownloadMarkdown) bar.append(button(doc, 'Download .md', actions.onDownloadMarkdown));
 		if (actions.onCopyFixes && (session.findings?.length ?? 0) > 0) bar.append(button(doc, 'Copy do-now prompts', actions.onCopyFixes));
 		if (actions.onProvideFeedback) {
-			const feedback = button(doc, actions.feedbackRated ? 'View Feedback' : 'Provide Feedback', actions.onProvideFeedback);
+			const feedback = button(doc, actions.feedbackRated ? 'View feedback' : 'Give feedback', actions.onProvideFeedback);
 			feedback.title = actions.feedbackRated ? 'View your submitted feedback for this review.' : 'Rate this Founder review and tell us how it went.';
 			bar.append(feedback);
 		}

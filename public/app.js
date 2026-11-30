@@ -4192,7 +4192,7 @@ function renderReport() {
 	const provideFeedback = document.createElement('button');
 	provideFeedback.className = 'btn btn-ghost btn-sm';
 	provideFeedback.type = 'button';
-	provideFeedback.textContent = rated ? 'View Feedback' : 'Provide Feedback';
+	provideFeedback.textContent = rated ? 'View feedback' : 'Give feedback';
 	provideFeedback.title = rated
 		? 'View your submitted feedback for this run.'
 		: 'Rate this QASE testing run and tell us how it went.';

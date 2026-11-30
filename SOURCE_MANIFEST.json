@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "releaseId": "qase-2026-11-30-page-by-page-r19",
+  "releaseId": "qase-2026-12-01-glass-ui-r20",
   "files": [
     {
       "path": ".dockerignore",
@@ -88,7 +88,7 @@
     },
     {
       "path": "Dockerfile",
-      "sha256": "a1b37291e77b6f0cfe54f7012b5e972c0eed3ae24c06f6446fa0de1b3420c67b"
+      "sha256": "49441a3085be2addebf12c9d79b1038f9ff013358c25959e5c880cf2da84180f"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -176,7 +176,7 @@
     },
     {
       "path": "docs/QA-ENGINE.md",
-      "sha256": "07ff39d26635299fc8a7c607fc0b7db165d829e1a4a5827d89356b3a3bad8403"
+      "sha256": "8ac313fcfeea7a75d341a7f639b0e41b164801da496a052b7ffbc98a83a41207"
     },
     {
       "path": "docs/smtp-password-reset-setup.md",
@@ -244,7 +244,7 @@
     },
     {
       "path": "public/app.js",
-      "sha256": "759f0a79c0870ba286b18a41e2797b1fee2e1ed899072d62c7dee4148d1c2712"
+      "sha256": "a52bcd6538be160c57f77a4d4bd870eb307eb3017db74e7719f0f1f5bda0c4fb"
     },
     {
       "path": "public/auth.css",
@@ -444,11 +444,11 @@
     },
     {
       "path": "public/founderFeedbackUi.test.js",
-      "sha256": "64be8a2ff5c3583f1d34fc64bc669cc42768cd9a42f14e58f5d3101e79bb7077"
+      "sha256": "40d4fb9fa1664c14103c097d7cec193fa4dbc5f7b632d0af5bfb19cb2ea759a6"
     },
     {
       "path": "public/founderReviewView.js",
-      "sha256": "97289b95cc9cdd5fa15b49bb1866f24f2c1d7376da5358166df77863d49ca13b"
+      "sha256": "1e17d0257b1b421ef4874d782149250466c6ff9293346c29d028ca1b9357cb0b"
     },
     {
       "path": "public/founderReviewView.test.js",
@@ -464,7 +464,7 @@
     },
     {
       "path": "public/index.html",
-      "sha256": "32dd77184599aff06ac580ae6bd3346619fec76c555b4ae98944db51214da7c5"
+      "sha256": "9681b3b966e439836150047bee062b09f32c11b433b4eceb6508b2e8e7dbb2d7"
     },
     {
       "path": "public/jevExecutionView.js",
@@ -537,6 +537,10 @@
     {
       "path": "public/planPresentation.js",
       "sha256": "1cea30227c7d26ffde0424e5df0a0514eba4fe62b8b0b5eabd8023571ff3eea0"
+    },
+    {
+      "path": "public/polish.css",
+      "sha256": "296fb664856776fbaebbab5d40a59fb616c331507f05fb2d93df14f34c2aca20"
     },
     {
       "path": "public/previewLayout.js",
@@ -680,7 +684,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "bebe410540a9eeac86690d030eb74be200391aa8c8160a5002f9f26320433f6a"
+      "sha256": "3008837c3167cbc70c8ead16ef534b8da003e5ecd84ee3a6a4cbe34832aad277"
     },
     {
       "path": "public/renderHealth.js",

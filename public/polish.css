@@ -1,0 +1,159 @@
+/* QASE polish layer — loaded after fieldManual.css.
+   One bold move: the left sidebar is glass (smoked in dark, frosted milk in
+   light), lit from behind by a soft field of the signal blue. Everything else
+   here is quiet polish: focus, scrollbars, small consistency fixes. */
+
+/* ── Light field behind the sidebar ──────────────────────────────────── */
+html[data-theme="dark"] body.studio-workspace {
+  --glass-field:
+    radial-gradient(380px 320px at -40px 20px, #2148c080 0%, transparent 70%),
+    radial-gradient(340px 380px at 250px 104%, #3a4b7a59 0%, transparent 72%),
+    radial-gradient(260px 240px at 200px 44%, #1b2d6a40 0%, transparent 70%);
+  --glass-fill: linear-gradient(180deg, #16161599 0%, #0f0f0eb3 46%, #0c0c0bcc 100%);
+  --glass-sheen: linear-gradient(180deg, #ffffff0f 0%, #ffffff00 160px);
+  --glass-edge: #ffffff14;
+  --glass-edge-strong: #ffffff24;
+  --glass-highlight: inset 0 1px 0 #ffffff12;
+  --glass-chip: #ffffff0b;
+  --glass-chip-hover: #ffffff08;
+  --glass-chip-active: linear-gradient(180deg, #ffffff12, #ffffff07);
+  --glass-well: #00000038;
+  --glass-shadow: 0 1px 2px #0000004d, 0 8px 24px -12px #000000b3;
+}
+html[data-theme="light"] body.studio-workspace {
+  --glass-field:
+    radial-gradient(380px 320px at -40px 20px, #bccbf5 0%, transparent 70%),
+    radial-gradient(380px 420px at 260px 108%, #dfe5f3 0%, transparent 72%),
+    radial-gradient(300px 260px at 200px 45%, #e9edf8 0%, transparent 70%);
+  --glass-fill: linear-gradient(180deg, #ffffff8c 0%, #ffffff73 50%, #fafaf699 100%);
+  --glass-sheen: linear-gradient(180deg, #ffffffb3 0%, #ffffff00 140px);
+  --glass-edge: #14141214;
+  --glass-edge-strong: #14141221;
+  --glass-highlight: inset 0 1px 0 #ffffffd9;
+  --glass-chip: #ffffff99;
+  --glass-chip-hover: #ffffff73;
+  --glass-chip-active: linear-gradient(180deg, #ffffffeb, #ffffffb8);
+  --glass-well: #ffffff8c;
+  --glass-shadow: 0 1px 2px #1414120f, 0 10px 24px -14px #1e3a8a40;
+}
+
+
+/* ── The glass sidebar ───────────────────────────────────────────────── */
+html[data-theme] body.studio-workspace .app > .runs {
+  position: relative;
+  isolation: isolate;
+  /* Sheen, then the translucent glass, over the light field it sits on. */
+  background: var(--glass-sheen), var(--glass-fill), var(--glass-field), var(--bg);
+  border-right: 1px solid var(--glass-edge);
+  box-shadow: inset -1px 0 0 var(--glass-edge), 1px 0 0 #00000014;
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  backdrop-filter: blur(28px) saturate(160%);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  html[data-theme="dark"] body.studio-workspace .app > .runs { background: var(--glass-sheen), #121211; }
+  html[data-theme="light"] body.studio-workspace .app > .runs { background: var(--glass-sheen), #fbfbf8; }
+}
+
+/* Brand row */
+html[data-theme] body.studio-workspace .runs .panel-head { padding: 18px 14px 10px; }
+html[data-theme] body.studio-workspace .runs .sidebar-collapse-toggle {
+  border-radius: 8px; border: 1px solid transparent; color: var(--text-muted);
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+html[data-theme] body.studio-workspace .runs .sidebar-collapse-toggle:hover { background: var(--glass-chip); border-color: var(--glass-edge); color: var(--text); }
+
+/* Start testing: the one solid object on the glass */
+html[data-theme] body.studio-workspace .runs .sidebar-start {
+  min-height: 40px; border-radius: 10px;
+  background: linear-gradient(180deg, #ffffff1f, #ffffff00 55%), var(--brand-primary);
+  border: 1px solid #0000001f;
+  box-shadow: inset 0 1px 0 #ffffff38, 0 1px 1px #00000026, 0 10px 22px -12px var(--brand-primary);
+  font: 500 13px/1 var(--font-ui); letter-spacing: 0;
+  transition: filter 140ms ease, box-shadow 140ms ease, transform 120ms ease;
+}
+html[data-theme] body.studio-workspace .runs .sidebar-start:hover { filter: brightness(1.08); box-shadow: inset 0 1px 0 #ffffff47, 0 1px 1px #00000026, 0 14px 28px -12px var(--brand-primary); }
+html[data-theme="light"] body.studio-workspace .runs .sidebar-start { box-shadow: inset 0 1px 0 #ffffff2e, 0 1px 1px #14141233, 0 12px 24px -14px #141412b3; }
+
+/* Search: a recessed well in the glass */
+html[data-theme] body.studio-workspace .runs .journey-run-search { margin: 4px 0 8px; padding: 0 14px; }
+html:not([data-qase-sidebar="collapsed"])[data-theme] body.studio-workspace .runs .journey-run-search { display: block; }
+html[data-theme] body.studio-workspace .runs .journey-run-search input { width: 100%; box-sizing: border-box; }
+html[data-theme] body.studio-workspace .runs .journey-run-search input {
+  height: 36px; border-radius: 9px; background: var(--glass-well);
+  border: 1px solid var(--glass-edge); box-shadow: inset 0 1px 2px #00000014;
+  color: var(--text); font-size: 13px;
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+}
+html[data-theme] body.studio-workspace .runs .journey-run-search input::placeholder { color: var(--text-faint); }
+html[data-theme] body.studio-workspace .runs .journey-run-search input:focus {
+  outline: none; border-color: color-mix(in srgb, var(--fm-signal) 70%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--fm-signal) 22%, transparent), inset 0 1px 2px #00000014;
+}
+
+/* Runs: glass chips, the open one lifted */
+html[data-theme] body.studio-workspace .runs .run-list { padding: 6px 10px 10px; gap: 2px; }
+html[data-theme] body.studio-workspace .runs .run-row:first-child .run { border-top-color: transparent; }
+html[data-theme] body.studio-workspace .runs .run {
+  border-radius: 10px; border: 1px solid transparent; background: transparent;
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+html[data-theme] body.studio-workspace .runs .run:hover { background: var(--glass-chip-hover); border-color: var(--glass-edge); }
+html[data-theme] body.studio-workspace .runs .run.is-active {
+  background: var(--glass-chip-active); border-color: var(--glass-edge-strong);
+  box-shadow: var(--glass-highlight), var(--glass-shadow);
+}
+html[data-theme] body.studio-workspace .runs .run.is-active::before { left: -1px; top: 12px; bottom: 12px; width: 2px; border-radius: 2px; background: var(--fm-signal); box-shadow: 0 0 10px var(--fm-signal); }
+html[data-theme="light"] body.studio-workspace .runs .run.is-active::before { box-shadow: none; }
+html[data-theme] body.studio-workspace .runs .run-del { border-radius: 7px; background: var(--panel-sidebar); box-shadow: 0 0 0 4px var(--panel-sidebar); }
+html[data-theme] body.studio-workspace .runs .run-row:has(.run.is-active) .run-del { background: color-mix(in srgb, var(--panel-sidebar) 70%, var(--surface-3)); box-shadow: none; }
+
+/* Footer: navigation and the account card */
+html[data-theme] body.studio-workspace .runs .sidebar-foot { padding: 10px 10px 14px; border-top: 1px solid var(--glass-edge); background: linear-gradient(180deg, transparent, #00000010); }
+html[data-theme="light"] body.studio-workspace .runs .sidebar-foot { background: linear-gradient(180deg, transparent, #ffffff52); }
+html[data-theme] body.studio-workspace .runs .sidebar-foot-btn { border-radius: 9px; border: 1px solid transparent; transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease; }
+html[data-theme] body.studio-workspace .runs .sidebar-foot-btn:hover { background: var(--glass-chip-hover); border-color: var(--glass-edge); }
+html[data-theme] body.studio-workspace .runs .sidebar-foot-btn[aria-current="page"] { background: var(--glass-chip-active); border-color: var(--glass-edge-strong); box-shadow: var(--glass-highlight); }
+html[data-theme] body.studio-workspace .runs .sidebar-account {
+  margin-top: 8px; border-radius: 12px; background: var(--glass-chip);
+  border: 1px solid var(--glass-edge); box-shadow: var(--glass-highlight), var(--glass-shadow);
+}
+html[data-theme] body.studio-workspace .runs .sidebar-avatar { border-radius: 8px; box-shadow: inset 0 1px 0 #ffffff33; }
+html[data-qase-sidebar="collapsed"] body.studio-workspace .runs .sidebar-account { background: transparent; border-color: transparent; box-shadow: none; }
+/* Collapsed: each run is a square glass key with its mode's initial over the status dot. */
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run { display: grid; place-items: center; align-content: center; gap: 3px; margin-inline: auto; }
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs :is(.run-title, .run-progress, .run-device-pill) { display: none; }
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run-context { display: grid; place-items: center; margin: 0; }
+/* fieldManual.css sets the badge font with !important, so the collapsed initial must too. */
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run-mode-badge { display: block; font: 600 0/1 var(--font-ui) !important; color: var(--text-secondary) !important; }
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run-mode-badge::first-letter { font-size: 12px; text-transform: uppercase; }
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run-meta > :not(.dot) { display: none; }
+
+/* Scrollbar inside the glass */
+html[data-theme] body.studio-workspace .runs .run-list { scrollbar-width: thin; scrollbar-color: var(--glass-edge-strong) transparent; }
+
+/* ── Quiet polish across the app ─────────────────────────────────────── */
+
+/* Headings focused for screen readers after opening a run do not draw a box. */
+html[data-theme] body.studio-workspace :is(h1, h2, h3, [role="region"], main, section)[tabindex="-1"]:focus { outline: none; box-shadow: none; }
+
+/* One visible, consistent keyboard focus ring. */
+html[data-theme] body.studio-workspace :is(button, a, input, select, textarea, [role="tab"], summary):focus-visible {
+  outline: 2px solid var(--fm-signal); outline-offset: 2px;
+}
+html[data-theme="dark"] body.studio-workspace :is(button, a, input, select, textarea, [role="tab"], summary):focus-visible { outline-color: var(--fm-signal-text); }
+
+/* Thin, quiet scrollbars everywhere. */
+html[data-theme] body.studio-workspace * { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+html[data-theme] body.studio-workspace ::-webkit-scrollbar { width: 10px; height: 10px; }
+html[data-theme] body.studio-workspace ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 10px; border: 3px solid transparent; background-clip: content-box; }
+html[data-theme] body.studio-workspace ::-webkit-scrollbar-track { background: transparent; }
+
+/* Numbers that change while a run is live do not make the layout jitter. */
+html[data-theme] body.studio-workspace :is(.run-meta, .chat-timer, .run-elapsed, .sidebar-foot-count, .count) { font-variant-numeric: tabular-nums; }
+
+/* Selection in the signal colour. */
+html[data-theme] body.studio-workspace ::selection { background: color-mix(in srgb, var(--fm-signal) 32%, transparent); }
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-theme] body.studio-workspace .runs :is(.run, .sidebar-start, .sidebar-foot-btn, .sidebar-collapse-toggle, .journey-run-search input) { transition: none; }
+}
