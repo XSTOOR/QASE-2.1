@@ -146,8 +146,7 @@ export function runtimePlan(session, dependencies) {
 	return resolveRunRuntime({ environment: session.environmentSnapshot, engine: session.engine ?? 'chromium', permissionScenario: session.permissionScenario }, dependencies);
 }
 
-export async function createQaBrowser({ session, allowWrites = false, publishFrame, onBlocked, diagnostics = createRuntimeDiagnostics({ session }), runId, logger, env = process.env, headless = env.QASE_HEADLESS !== 'false' } = {}) {
-	// One plan for every mode: the engine follows the selected browser, an
+export async function createQaBrowser({ session, allowWrites = false, publishFrame, onBlocked, diagnostics = createRuntimeDiagnostics({ session }), runId, logger, env = process.env, headless = env.QASE_HEADLESS !== 'false' } = {}) {	// One plan for every mode: the engine follows the selected browser, an
 	// unrunnable selection is refused, a branded binary or device farm is used
 	// when available (server/runRuntime.js).
 	const plan = await runtimePlan(session);
@@ -166,8 +165,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		}
 	} else browser = await engine.type.launch({ headless, ...engine.launch });
 	let closing = false;
-	browser.once('disconnected', () => { if (!closing) diagnostics.issue('Browser disconnected'); });
-	// DOM Engine (Phase 2): one CDP connection manager per run-browser, attached
+	browser.once('disconnected', () => { if (!closing) diagnostics.issue('Browser disconnected'); });	// DOM Engine (Phase 2): one CDP connection manager per run-browser, attached
 	// to the existing Chromium pages. Non-Chromium engines and remote
 	// (connectOverCDP) farms report `unsupported` instead of ever throwing.
 	const cdp = createCdpConnectionManager({ browser, engineId: engine.id, plan, runId, logger });

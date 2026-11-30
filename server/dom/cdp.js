@@ -10,6 +10,16 @@
  * Deviation note: the request cites a completed "Phase 2 CDP Connection
  * Manager" — no such module exists in this tree; this module is that
  * foundation.
+ *
+ * Consolidation (DOM Intelligence Engine Phase 2): when the bridge exposes
+ * the QA engine's own connection manager as `bridge.cdp` (the
+ * createCdpConnectionManager wired by qa/browser.js), this manager routes
+ * commands and subscriptions through it instead of opening a second DevTools
+ * session for the same page — one CDP session per page across the whole run.
+ * The Phase 2 layer's sendCommand returns raw CDP results (or throws coded
+ * errors), so the adapter wraps both paths into the coded-result shape this
+ * module's consumers already expect. Without `bridge.cdp`, or when the page
+ * is not owned by it, behavior is exactly the legacy path.
  */
 import { createOperationalLogger } from '../operationalLogger.js';
 
@@ -42,6 +52,29 @@ export function createCdpManager({ bridge }) {
 
 	/** True when the run's engine can speak CDP (Chromium only, honestly). */
 	const available = () => Boolean(bridge && bridge.engine === 'chromium');
+
+	// --- Consolidation path (bridge.cdp present) ---------------------------
+	// The Phase 2 manager (server/qa/cdp/connectionManager.js) is exposed by
+	// qa/browser.js as `cdp`. When present, commands route through it. Pages
+	// opened by this layer's consumers (DOM/functional/dynamic) are still
+	// bridge pages, so the manager recognizes them.
+	const external = bridge?.cdp ?? null;
+	const useExternal = () => Boolean(external && available());
+
+	/** Routes a command through the Phase 2 manager, keeping coded results. */
+	async function externalSend(page, command, params) {
+		try {
+			const result = await external.sendCommand(page, command, params ?? {});
+			return { status: 'completed', result };
+		} catch (error) {
+			return {
+				status: 'failed',
+				reason: `CDP ${command} failed: ${String(error?.message).split('\n')[0].slice(0, 200)}`,
+				code: DOM_CDP_CODES.COMMAND_FAILED,
+			};
+		}
+	}
+
 
 	/**
 	 * Acquires (and caches) the CDP session for a page the bridge already
@@ -95,6 +128,7 @@ export function createCdpManager({ bridge }) {
 	async function send(page, command, params) {
 		ensure();
 		if (!available()) return skipped('CDP needs Chromium');
+		if (useExternal()) return externalSend(page, command, params);
 		let entry = sessions.get(page);
 		if (!entry || entry.detached) {
 			const failure = await openSession(page);
@@ -123,6 +157,22 @@ export function createCdpManager({ bridge }) {
 	 */
 	function subscribe(page, event, handler) {
 		if (!available()) return false;
+		if (useExternal()) {
+			// Route through the Phase 2 manager's subscription layer. It wraps
+			// handlers so a consumer throw never breaks the transport, and
+			// removes them with its own session lifecycle.
+			try {
+				external.subscribeToEvents(page, event, handler);
+				let pageSubs = subscriptions.get(page);
+				if (!pageSubs) { pageSubs = new Set(); subscriptions.set(page, pageSubs); }
+				pageSubs.add({ event, handler, external: true });
+				return true;
+			} catch {
+				// Unknown page or closed session on the external layer: fall
+				// through to the legacy self-managed path so the subscription
+				// still lands on a page we can open a session for.
+			}
+		}
 		const entry = sessions.get(page);
 		if (!entry) {
 			// Register for later attach; openSession replays it when a session is created.
@@ -146,8 +196,12 @@ export function createCdpManager({ bridge }) {
 		for (const sub of pageSubs) {
 			if (sub.event === event && sub.handler === handler) {
 				pageSubs.delete(sub);
-				const entry = sessions.get(page);
-				if (entry) { try { entry.cdp.off(event, handler); } catch { /* already gone */ } }
+				if (sub.external) {
+					try { external.removeEventListeners(page, event, handler); } catch { /* already gone */ }
+				} else {
+					const entry = sessions.get(page);
+					if (entry) { try { entry.cdp.off(event, handler); } catch { /* already gone */ } }
+				}
 				break;
 			}
 		}
@@ -194,6 +248,16 @@ export function createCdpManager({ bridge }) {
 	async function dispose() {
 		if (disposed) return;
 		disposed = true;
+		// External subscriptions are owned by the Phase 2 manager's lifecycle
+		// (cleanupAll in the bridge's own dispose path); only remove our own
+		// registrations from it, never its sessions.
+		for (const [page, subs] of subscriptions) {
+			for (const sub of subs) {
+				if (sub.external) {
+					try { external.removeEventListeners(page, sub.event, sub.handler); } catch { /* already gone */ }
+				}
+			}
+		}
 		for (const [page, domains] of enabledDomains) {
 			for (const domain of domains) {
 				const entry = sessions.get(page);

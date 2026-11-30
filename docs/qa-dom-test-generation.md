@@ -33,7 +33,7 @@ The repeatable regression suite uses a controlled model response so tests exerci
 | `QASE_DOM_CASE_WRITE_ORIGINS` | Comma-separated exact staging origins for replaying a verified form submission. The operator must also select an assigned environment and enable test writes for that individual run. |
 | `QASE_AUTOGEN_TIMEOUT_MS` | Timeout for a model batch. The reasoner's call and token limits also apply. |
 
-Deploy migration `046_dom_case_generation.sql` before enabling the updated server against PostgreSQL. Local JSON storage supports a single QASE application process. Distributed operation uses PostgreSQL. Older report-only runs continue to use their existing generation path. The Phase 10 evidence and approval guarantees apply to DOM-generated records.
+Deploy migration `051_dom_case_generation.sql` (renumbered from 046 to avoid a version collision with `046_dom_inspections.sql` on this line) before enabling the updated server against PostgreSQL. Local JSON storage supports a single QASE application process. Distributed operation uses PostgreSQL. Older report-only runs continue to use their existing generation path. The Phase 10 evidence and approval guarantees apply to DOM-generated records.
 
 ## Completion criteria
 
@@ -71,7 +71,7 @@ Deploy migration `046_dom_case_generation.sql` before enabling the updated serve
 |---|---|
 | Inspection and evidence | `server/qa/domCaseEvidence.js`, `server/qa/appGraph.js`, `server/qa/report.js` |
 | Scenario generation and model integration | `server/domCaseGenerator.js`, `server/testCaseAutogen.js`, `server/serviceFactory.js` |
-| Review, storage and permissions | `server/testCaseService.js`, `server/testCaseApi.js`, `server/postgres/testCaseRepository.js`, `server/postgres/migrations/046_dom_case_generation.sql` |
+| Review, storage and permissions | `server/testCaseService.js`, `server/testCaseApi.js`, `server/postgres/testCaseRepository.js`, `server/postgres/migrations/051_dom_case_generation.sql` |
 | Run launch, execution and persistence | `server/app.js`, `server/matrixApi.js`, `server/matrixService.js`, `server/qa/engine.js`, `server/qa/domCaseReplay.js`, `server/hybridPersistence.js` |
 | Review UI and launch form | `public/testCaseView.js`, `public/app.js` |
 | Verification and handoff | `server/domCaseGeneration.integration.test.js`, `docs/qa-dom-test-generation.md` |

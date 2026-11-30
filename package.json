@@ -13,8 +13,7 @@
     "worker": "node server/worker.js",
     "control-plane": "node server/controlPlane/index.js",
     "cell-heartbeat": "node server/cellHeartbeatController.js",
-    "test": "node --test --test-concurrency=2 server/*.test.js server/qa/*.test.js server/sqa/*.test.js server/founder/*.test.js server/dom/*.test.js server/functional/*.test.js server/dynamic/*.test.js server/postgres/*.test.js server/controlPlane/*.test.js public/*.test.js",
-    "validate:matrix": "node scripts/validate-matrix.mjs",
+    "test": "node --test --test-concurrency=2 server/*.test.js server/admin/*.test.js server/qa/*.test.js server/sqa/*.test.js server/founder/*.test.js server/dom/*.test.js server/functional/*.test.js server/dynamic/*.test.js server/layout/*.test.js server/postgres/*.test.js server/controlPlane/*.test.js public/*.test.js",    "validate:matrix": "node scripts/validate-matrix.mjs",
     "db:migrate": "node scripts/migrate.mjs",
     "control:db:migrate": "node scripts/migrate-control-plane.mjs",
     "db:import": "node scripts/import-sessions.mjs",
@@ -50,13 +49,14 @@
   },
   "dependencies": {
     "@cleanslate/sdk": "^0.1.0",
-    "axe-core": "4.14.1",
-    "compression": "^1.8.2",
+    "axe-core": "4.14.1",    "compression": "^1.8.2",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
     "nodemailer": "^10.3.1",
     "pg": "^8.22.0",
+    "pixelmatch": "^5.3.0",
     "playwright": "1.62.0",
+    "pngjs": "^7.0.0",
     "redis": "6.2.0"
   }
 }
