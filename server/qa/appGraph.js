@@ -11,17 +11,26 @@
  *   history      observations that changed the model (they trigger replanning)
  */
 
+import { inspectCaseControls } from './domCaseEvidence.js';
 import { routeTemplate } from './uiCrawl.js';
 
 /** DOM features of the open page; runs in the browser. */
-export async function observeFeatures(page) {
-	return page.evaluate(() => {
+export async function observeFeatures(page, casePaths) {
+	const features = await page.evaluate(() => {
 		const visible = element => { const r = element.getBoundingClientRect(); const s = getComputedStyle(element); return r.width > 1 && r.height > 1 && s.visibility !== 'hidden' && s.display !== 'none'; };
 		const count = selector => [...document.querySelectorAll(selector)].filter(visible).length;
 		const text = (document.body?.innerText ?? '').slice(0, 20000);
 		const links = [...document.querySelectorAll('a[href]')];
 		const sameOrigin = links.filter(a => { try { return new URL(a.href).origin === location.origin; } catch { return false; } });
 		const params = [...new URLSearchParams(location.search).keys()];
+		const recordForm = [...document.forms].find(form => {
+			if (form.method !== 'post' || !URL.canParse(form.action) || new URL(form.action).origin !== location.origin ||
+				form.querySelector('input[type=password],input[type=file],[autocomplete^="cc-"]')) return false;
+			if (![...form.querySelectorAll('input[required],textarea[required]')].some(field => field.name && visible(field))) return false;
+			return [...form.querySelectorAll('button:not([type]),button[type=submit],input[type=submit]')].some(button =>
+				visible(button) && !button.disabled && !button.matches('[formaction],[formmethod],[formtarget]') &&
+				/^(?:add|create|save) (?:a |new )?(?:note|record|project|entry|item)$/i.test((button.innerText || button.value || '').trim()));
+		});
 		return {
 			navigation: count('nav, [role=navigation], header a') > 0 ? 1 : 0,
 			search: count('input[type=search], [role=search] input, input[name=q], input[name*=search i], input[placeholder*=search i]'),
@@ -30,6 +39,7 @@ export async function observeFeatures(page) {
 			pagination: count('[aria-label*=pagination i] a, .pagination a, a[rel=next], nav a[href*="page="]'),
 			table: count('table'),
 			forms: count('form'),
+			recordForm: recordForm ? [...document.forms].indexOf(recordForm) + 1 : 0,
 			upload: count('input[type=file]'),
 			dates: count('input[type=date], input[type=datetime-local]'),
 			media: count('video, audio'),
@@ -52,6 +62,8 @@ export async function observeFeatures(page) {
 			controls: count('button, a[href], input, select, textarea, [role=button]')
 		};
 	}).catch(() => ({}));
+	if (casePaths) features.caseInspection = await inspectCaseControls(page, casePaths).catch(() => ({ unavailable: 'DOM inspection failed.' }));
+	return features;
 }
 
 const FEATURE_KEYS = ['navigation', 'search', 'filter', 'sort', 'pagination', 'table', 'forms', 'upload', 'dates', 'media', 'menus', 'dialogs', 'accordion', 'carousel', 'tabs', 'draggable', 'checkout', 'external_links', 'third_party', 'manifest', 'i18n', 'restricted', 'websocket', 'protected'];

@@ -110,7 +110,8 @@ test('adaptive run: observes, signs in (two steps), maps, plans, replans, re-aut
 
 		// Seeded defects across the workspace.
 		const detectors = new Set(session.findings.map(item => item.detector));
-		for (const expected of ['authz.protected_page_public', 'search.pagination_error', 'security.reflected_xss', 'page.failed_request', 'forms.no_validation']) assert.ok(detectors.has(expected), `found ${expected}`);
+		for (const expected of ['authz.protected_page_public', 'search.pagination_error', 'security.reflected_xss', 'forms.no_validation']) assert.ok(detectors.has(expected), `found ${expected}`);
+		assert.ok(qa.runtimeDiagnostics.events.some(event => event.status === 500 && event.resourceType === 'fetch'), 'records failed API observations');
 		assert.ok(session.findings.some(item => item.detector === 'authz.protected_page_public' && item.url.endsWith('/workspace/app/reports')));
 		assert.ok(!session.findings.some(item => item.detector === 'state.session_lost'), 'ordinary expiry is not reported as a persistence bug');
 		for (const finding of session.findings) assert.ok(finding.actual && (finding.steps?.length || finding.evidence), `${finding.title} has evidence`);
@@ -202,7 +203,7 @@ test('a button-navigated app behind a welcome tour is walked screen by screen, t
 	const lab = await startQaLab();
 	try {
 		const { session, runStore, artifactStore } = harness(`${lab.url}workspace/rail/`);
-		await runQaEngine({ session, runStore, record: {}, env: { ...ENV, QASE_QA_MAX_MINUTES: '8', QASE_QA_MAX_PAGES: '6' }, settings: qaModelSettings({}, {}), artifactStore });
+		await runQaEngine({ session, runStore, record: {}, env: { ...ENV, QASE_QA_RUNTIME_DIAGNOSTICS: JSON.stringify({ publicPaths: ['/workspace/rail/meeting'], maxEvents: 5000 }), QASE_QA_MAX_MINUTES: '8', QASE_QA_MAX_PAGES: '6' }, settings: qaModelSettings({}, {}), artifactStore });
 		const graph = session.hybrid.graph;
 		const paths = Object.keys(graph.pages).map(url => new URL(url).pathname);
 		for (const path of ['/workspace/rail/projects', '/workspace/rail/meeting', '/workspace/rail/about', '/workspace/rail/projects/42']) assert.ok(paths.includes(path), `reached ${path} by clicking (got ${paths.join(', ')})`);
@@ -215,7 +216,7 @@ test('a button-navigated app behind a welcome tour is walked screen by screen, t
 		assert.ok(!graph.views.some(view => /Welcome to Rail/.test(view.heading)), 'a returning tour is not mistaken for a feature');
 		assert.ok(session.hybrid.overlaysDismissed?.some(item => /Welcome to Rail/.test(item) && /Skip/.test(item)), 'the tour was closed with Skip');
 		assert.ok(session.hybrid.graph.transitions.some(item => /click "Projects"/.test(item.via)));
-		assert.ok(session.hybrid.candidates.some(item => item.detector === 'page.failed_request' && item.url.includes('/workspace/rail/meeting')), 'the failing API on a click-only screen was found');
+		assert.ok(session.report.qaEngine.runtimeDiagnostics.events.some(event => event.resourceType === 'fetch' && event.status === 500 && event.pageUrl.endsWith('/workspace/rail/meeting')), 'the failing API on a click-only screen was recorded');
 		// In place: Back restores the screen; page loads are rare.
 		assert.ok(session.hybrid.uiWalk.backs >= 3, `went back with history (${JSON.stringify(session.hybrid.uiWalk)})`);
 		assert.ok(session.hybrid.uiWalk.reloads <= 2, `reloads stay rare (${JSON.stringify(session.hybrid.uiWalk)})`);
@@ -232,7 +233,8 @@ test('explorer: sees what each action changed, recovers from stale refs, and get
 	const toolResults = [];
 	let step = 0;
 	const models = {
-		reasonerAvailable: () => true, visionAvailable: () => false, jevAvailable: () => false, state: { reasoner: {}, jev: {} },
+		reasonerAvailable: () => true, visionAvailable: () => false, jevAvailable: () => true, state: { reasoner: {}, jev: {} },
+		async decide() { return { next: { type: 'choice', choice: 'step0' } }; },
 		async chat(messages) {
 			prompts.push(messages[1].content);
 			const last = messages.at(-1);
@@ -326,7 +328,8 @@ test('explorer: a toast covering a control is cleared, and newly revealed contro
 	const results = [];
 	let step = 0;
 	const models = {
-		reasonerAvailable: () => true, visionAvailable: () => false, jevAvailable: () => false, state: { reasoner: {}, jev: {} },
+		reasonerAvailable: () => true, visionAvailable: () => false, jevAvailable: () => true, state: { reasoner: {}, jev: {} },
+		async decide() { return { next: { type: 'choice', choice: 'step0' } }; },
 		async chat(messages) {
 			const last = messages.at(-1);
 			if (last.role === 'tool') results.push(last.content);
@@ -354,7 +357,8 @@ test('explorer: revealed answer text and expanded state count as a change (no fa
 	const results = [];
 	let step = 0;
 	const models = {
-		reasonerAvailable: () => true, visionAvailable: () => false, jevAvailable: () => false, state: { reasoner: {}, jev: {} },
+		reasonerAvailable: () => true, visionAvailable: () => false, jevAvailable: () => true, state: { reasoner: {}, jev: {} },
+		async decide() { return { next: { type: 'choice', choice: 'step0' } }; },
 		async chat(messages) {
 			const last = messages.at(-1);
 			if (last.role === 'tool') results.push(last.content);
@@ -386,7 +390,8 @@ test('explorer: sees every action, presses what it means, and re-plans when the 
 	let images = 0;
 	let step = 0;
 	const models = {
-		reasonerAvailable: () => true, visionAvailable: () => true, jevAvailable: () => false, state: { reasoner: {}, jev: {} },
+		reasonerAvailable: () => true, visionAvailable: () => true, jevAvailable: () => true, state: { reasoner: {}, jev: {} },
+		async decide() { return { next: { type: 'choice', choice: 'step0' } }; },
 		async chat(messages) {
 			images = messages.filter(message => Array.isArray(message.content) && message.content.some(part => part.type === 'image_url')).length || images;
 			const answered = [];
@@ -411,7 +416,7 @@ test('explorer: sees every action, presses what it means, and re-plans when the 
 		assert.match(first, /Appeared: .*Conversation with Asha Rao is open/, 'the row itself was pressed, not the Remove button at its centre');
 		assert.doesNotMatch(first, /Conversation removed/);
 		assert.match(second, /Workspace settings panel is open/, 'an unlabeled icon is reachable by its ref and position');
-		assert.match(skipped, /^Skipped: the screen changed/, 'actions planned for the old screen do not run');
+		assert.match(skipped, /^Skipped\. A different browser action was selected/, 'only the selected action runs');
 		assert.ok(images >= 1, 'a screenshot follows the actions');
 		const ashaRefs = observations.map(text => /(e\d+) div\(button\) "Asha Rao/.exec(text)?.[1]).filter(Boolean);
 		assert.ok(ashaRefs.length >= 2 && new Set(ashaRefs).size === 1, `refs are stable across observations (${ashaRefs.join(', ')})`);
