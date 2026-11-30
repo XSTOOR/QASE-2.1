@@ -60,7 +60,13 @@ const pathOf = url => { try { const parsed = new URL(url); return `${parsed.path
  * injection, performance, SEO, storage, offline…) run once at the end, then
  * cross-page journeys and the visual review.
  */
-const PAGE_ORDER = { page_audit: 0, ui_map: 1, explore: 2, forms: 3, interactions: 4, search: 5, media: 6, websocket: 7, viewports: 8, keyboard: 9, dom_idle: 10, hover: 11, reduced_motion: 12, dark_mode: 13 };
+// The measured checks of a page run first; the journey (the open-ended, costliest
+// part) runs last and gets whatever time the page has left, so it can never
+// starve the checks that cost seconds.
+const PAGE_ORDER = { page_audit: 0, ui_map: 1, forms: 2, interactions: 3, search: 4, media: 5, websocket: 6, viewports: 7, keyboard: 8, dom_idle: 9, hover: 10, reduced_motion: 11, dark_mode: 12, explore: 13 };
+// Site-wide checks that take seconds and carry the security results run right
+// after the quick map, before any page, so a long run can never drop them.
+export const SITE_FIRST = new Set(['security_origin', 'redirects', 'injection', 'links', 'seo', 'storage', 'permissions']);
 
 export function scenariosByPage({ graph: model, start, signedInUrl, signedIn, options }) {
 	const graph = model.graph;
@@ -71,7 +77,7 @@ export function scenariosByPage({ graph: model, start, signedInUrl, signedIn, op
 	const key = new Set(pages.slice(0, options.secondaryPages));
 	const site = scenariosFromGraph({ graph: model, start, signedInUrl, signedIn, options })
 		.filter(item => !['page_audit', 'interactions', 'forms', 'search', 'media', 'websocket', 'viewports', 'keyboard', 'dom_idle', 'hover', 'reduced_motion', 'dark_mode', 'visual'].includes(item.unit))
-		.map(item => ({ ...item, phase: 'site' }));
+		.map(item => ({ ...item, phase: SITE_FIRST.has(item.unit) ? 'site_first' : 'site' }));
 	const out = [];
 	pages.forEach((url, rank) => {
 		const page = graph.pages[url] ?? {};
@@ -233,6 +239,8 @@ export function revisePlan(plan, derived, { trigger, journeys = [] } = {}) {
 export function nextScenario(plan) {
 	const pending = plan.scenarios.filter(item => item.state === 'pending');
 	if (!pending.length) return undefined;
+	const first = pending.filter(item => item.phase === 'site_first');
+	if (first.length) return first.reduce((best, item) => ((PRIORITY[item.unit] ?? 5) < (PRIORITY[best.unit] ?? 5) ? item : best), first[0]);
 	const pagePending = pending.filter(item => item.phase === 'page');
 	if (pagePending.length) {
 		const current = pagePending.filter(item => item.page === plan.currentPage);

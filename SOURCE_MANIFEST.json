@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "releaseId": "qase-2026-11-30-hardening-r17",
+  "releaseId": "qase-2026-11-30-security-first-r18",
   "files": [
     {
       "path": ".dockerignore",
@@ -88,7 +88,7 @@
     },
     {
       "path": "Dockerfile",
-      "sha256": "64a1fd09a479e06535ab501358315489a6c020e978990eb37f8366bc61f3b374"
+      "sha256": "cb77a7a7e25df87559de26f421c3f1fe4f4c0e66ea33bfadab8a623588967585"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -680,7 +680,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "125cf6f56b9a7848efd4b7840629d4c39b78dd3d54e5f6111abb37b79a89c913"
+      "sha256": "12c092403d5606ae69288accab6f261a2a70bdd2a1933c8178699880f93e3ed8"
     },
     {
       "path": "public/renderHealth.js",
@@ -2220,7 +2220,7 @@
     },
     {
       "path": "server/qa/engine.js",
-      "sha256": "be21748bb38366fa970a714c5ebf25fa4d7e9199e51bfdb8b42956d8fd27e8bc"
+      "sha256": "b14dfdec4ac9e74896c71ae1ed02a3b9c075340044307aa1d10c4d7859339050"
     },
     {
       "path": "server/qa/executors.js",
@@ -2264,11 +2264,11 @@
     },
     {
       "path": "server/qa/pageOrder.test.js",
-      "sha256": "408434ffea53fb2e480ae55fc590edab33d33b0bcf0859bdd428cfda60d4a1b9"
+      "sha256": "bf4a960136cd065b15a400217b825d176e0db73899df8e8e672847412833f0a6"
     },
     {
       "path": "server/qa/planner.js",
-      "sha256": "1b95f2feab6a67d99be5e052b9905f364ab0473c90bd1c78c7ca6d5beef8c159"
+      "sha256": "91b01eed2e6d4ae6cac91d8d4c873dfd90e11184bfc211082db744a7e88c0384"
     },
     {
       "path": "server/qa/qa.test.js",
@@ -2288,7 +2288,11 @@
     },
     {
       "path": "server/qa/triage.js",
-      "sha256": "a74247bccfa0f39ce2e483e62711239a8c3508d9343bb6b7e0a92465d26eefb1"
+      "sha256": "8d4e778eccb3e06d14dc48622c28297bf5dca9007fdf62694f846a04b010f4dd"
+    },
+    {
+      "path": "server/qa/triageSecondLook.test.js",
+      "sha256": "386f9518a829a6f80cec53f5c200b4869b860ca616a99ef261b8e097bb0563ae"
     },
     {
       "path": "server/qa/uiCrawl.js",

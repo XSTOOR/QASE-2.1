@@ -88,7 +88,7 @@ const STAGE_IDS = STAGES.map(([id]) => id);
 const label = id => STAGES.find(([key]) => key === id)?.[1] ?? id;
 const UNIT_WEIGHT = { explore: 4, interactions: 3, ui_map: 4, viewports: 2, forms: 2, search: 2, visual: 2 };
 // The least time a check needs to be worth starting (it still stops at the run's end).
-const UNIT_FLOOR_MS = { explore: 60_000, interactions: 30_000, ui_map: 45_000, viewports: 20_000, forms: 20_000, search: 20_000 };
+const UNIT_FLOOR_MS = { explore: 45_000, interactions: 30_000, ui_map: 45_000, viewports: 20_000, forms: 20_000, search: 20_000 };
 const UNIT_LABEL = scenario => String(scenario.title ?? scenario.unit).replace(/ — .*$/, '');
 
 const plural = (count, word, many = `${word}s`) => `${count} ${count === 1 ? word : many}`;
@@ -255,11 +255,16 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		}
 	};
 	const ACTIVITY_STATUS = { passed: 'done', failed: 'done', not_applicable: 'done', inconclusive: 'blocked', blocked: 'blocked', not_executed: 'cancelled', unsupported: 'blocked' };
+	// Evidence screenshots kept in memory for the run, so triage can show a doubted
+	// visual result to the brain (bounded by maxArtifacts).
+	const evidenceBytes = new Map();
 	const save = async (bytes, text) => {
 		if (!bytes || artifacts >= options.maxArtifacts) return undefined;
 		try {
 			artifacts++;
-			return artifactStore.save(session, { type: 'screenshot', fileName: 'evidence.jpg', bytes, label: String(text).slice(0, 200) }).artifactId;
+			const artifactId = artifactStore.save(session, { type: 'screenshot', fileName: 'evidence.jpg', bytes, label: String(text).slice(0, 200) }).artifactId;
+			if (artifactId && evidenceBytes.size < 200) evidenceBytes.set(artifactId, bytes);
+			return artifactId;
 		} catch { return undefined; }
 	};
 	const usage = [];
@@ -1122,15 +1127,27 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				const weightOf = item => UNIT_WEIGHT[item.unit] ?? 1;
 				let slice;
 				if (scenario.phase === 'page') {
+					// Page testing has a fixed share of the run, so site-wide checks and
+					// cross-page journeys always get theirs, however many pages there are.
+					plan.pagePhaseEnd ??= Date.now() + remaining * (plan.scenarios.some(item => item.phase !== 'page' && item.state === 'pending') ? options.pageShare : 1);
+					if (plan.currentPage !== scenario.page && Date.now() >= plan.pagePhaseEnd) {
+						const left = plan.scenarios.filter(item => item.phase === 'page' && item.state === 'pending');
+						const pagesLeft = [...new Set(left.map(item => item.page))];
+						for (const item of left) { item.state = 'not_executed'; item.reason = 'Page-by-page testing used its share of the run; the site-wide checks and cross-page journeys ran instead.'; }
+						limitation('execute', `${plural(pagesLeft.length, 'page')} (${pagesLeft.slice(0, 4).map(pathOf).join(', ')}${pagesLeft.length > 4 ? '…' : ''}) were not tested page by page: the page testing time was used up. Raise QASE_QA_MAX_MINUTES or lower QASE_QA_MAX_PAGES to cover them.`);
+						await persist({ checkpoint: true });
+						continue;
+					}
 					// A new page: give it its share of the page-by-page time, then test it completely.
 					if (plan.currentPage !== scenario.page) {
 						plan.currentPage = scenario.page;
 						// Its share follows how much it has to test: a page with forms, menus and a journey gets more than a plain one.
 						const pagePending = plan.scenarios.filter(item => item.phase === 'page' && item.state === 'pending');
-						const siteReserve = plan.scenarios.some(item => item.phase !== 'page' && item.state === 'pending') ? 1 - options.pageShare : 0;
 						const mine = pagePending.filter(item => item.page === scenario.page).reduce((sum, item) => sum + weightOf(item), 0);
 						const all = pagePending.reduce((sum, item) => sum + weightOf(item), 0) || 1;
-						plan.pageDeadline = Date.now() + Math.max(30_000, remaining * (1 - siteReserve) * mine / all);
+						plan.pageDeadline = Math.min(plan.pagePhaseEnd, Date.now() + Math.max(30_000, (plan.pagePhaseEnd - Date.now()) * mine / all));
+						// The journey runs last on a page; let it use the page's remaining time.
+						plan.pageDeadline = Math.max(plan.pageDeadline, Date.now() + 30_000);
 						plan.pagesStarted = (plan.pagesStarted ?? 0) + 1;
 						await activityLog.note(`Page ${plan.pagesStarted} · ${pathOf(scenario.page)}`, `Testing this page completely (${Math.round((plan.pageDeadline - Date.now()) / 1000)}s), then the next.`, { type: 'plan', toolName: 'qa_page' });
 					}
@@ -1144,6 +1161,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					}
 					const weights = samePage.reduce((sum, item) => sum + weightOf(item), 0) || 1;
 					slice = Math.max(UNIT_FLOOR_MS[scenario.unit] ?? 15_000, pageLeft * weightOf(scenario) / weights);
+				} else if (scenario.phase === 'site_first') {
+					// Quick site-wide checks before the pages: together at most ~15% of the run.
+					const firstLeft = plan.scenarios.filter(item => item.phase === 'site_first' && item.state === 'pending').length;
+					slice = Math.max(30_000, remaining * 0.15 / Math.max(1, firstLeft));
 				} else {
 					const pending = plan.scenarios.filter(item => item.state === 'pending').length;
 					slice = Math.max(scenario.unit === 'explore' ? 180_000 : 20_000, remaining * weightOf(scenario) / (pending + 2));
@@ -1197,7 +1218,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	let triaged = false;
 	router.decide('verification');
 	try {
-		result = await triage({ candidates: state.candidates, models, context: { target: session.targetUrl, pages: state.coverage.pages, viewports: state.coverage.viewports, blocked: blockedContext }, deadline: Date.now() + 240_000, onDecision: entry => router.record(entry), threshold: models.threshold ?? 0.7, escalationBand: [models.band ?? ESCALATION_BAND[0], models.threshold ?? ESCALATION_BAND[1]] });
+		result = await triage({ candidates: state.candidates, models, context: { target: session.targetUrl, pages: state.coverage.pages, viewports: state.coverage.viewports, blocked: blockedContext, evidenceImage: id => evidenceBytes.get(id) }, deadline: Date.now() + 240_000, onDecision: entry => router.record(entry), threshold: models.threshold ?? 0.7, escalationBand: [models.band ?? ESCALATION_BAND[0], models.threshold ?? ESCALATION_BAND[1]] });
 		state.phases.triage = { status: 'done', detail: `${result.findings.length} confirmed of ${result.stats.merged}${result.stats.escalated ? `, ${result.stats.escalated} escalated` : ''}`, startedAt: state.phases.triage.startedAt, endedAt: Date.now() };
 		triaged = true;
 	} catch (error) {
@@ -1223,7 +1244,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	}
 	const verifier = result.stats.verifiedBy?.includes('jev') ? 'JEV' : result.stats.verifiedBy?.includes('reasoner') ? 'The reasoning model' : '';
 	await say(verifier
-		? `${verifier} checked ${plural(result.stats.merged ?? 0, 'possible issue')} (duplicates across pages and viewports merged): **${result.findings.length} confirmed** at a ${Math.round((result.stats.threshold ?? 0.7) * 100)}% threshold, ${result.dismissed.length} dismissed as false positives, test side-effects or not certain enough${result.stats.escalated ? `; ${result.stats.escalated} verdict(s) between ${Math.round((result.stats.band ?? 0.5) * 100)}% and ${Math.round((result.stats.threshold ?? 0.7) * 100)}% got the brain's second opinion` : ''}.`
+		? `${verifier} checked ${plural(result.stats.merged ?? 0, 'possible issue')} (duplicates across pages and viewports merged): **${result.findings.length} confirmed** at a ${Math.round((result.stats.threshold ?? 0.7) * 100)}% threshold, ${result.dismissed.length} dismissed as false positives, test side-effects or not certain enough${result.stats.escalated ? `; ${result.stats.escalated} verdict(s) between ${Math.round((result.stats.band ?? 0.5) * 100)}% and ${Math.round((result.stats.threshold ?? 0.7) * 100)}% got the brain's second opinion` : ''}${result.stats.secondLook ? `; the brain checked ${plural(result.stats.secondLook, 'doubted visual result')} against its screenshot` : ''}.`
 		: `I grouped ${plural(result.stats.merged ?? 0, 'possible issue')} and kept the ${result.findings.length} backed by high-confidence automated checks (no model was available to verify the rest).`, { id: `qa-step-triage-${state.startedAt}` });
 
 	state.phase = 'publish';
@@ -1237,7 +1258,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			const finding = redact(session.id, {
 				id: randomUUID(), ts: Date.now(), title: item.title, severity: item.severity, category: item.category, url: item.url,
 				steps: item.steps, expected: item.expected || 'The page behaves correctly.', actual: item.actual,
-				evidence: [item.evidence, item.viewports?.length ? `Reproduced at: ${item.viewports.join(', ')}` : '', item.urls?.length > 1 ? `Also on: ${item.urls.slice(1, 6).join(', ')}` : '', item.verification ? `Verified by ${item.verification.by} (p=${item.verification.probability}${item.verification.escalatedFrom ? `, escalated from JEV p=${item.verification.escalatedFrom.probability}` : ''})${item.verification.reason ? `: ${item.verification.reason}` : ''}` : 'Not model-verified (detector confidence)'].filter(Boolean).join('\n'),
+				evidence: [item.evidence, item.viewports?.length ? `Reproduced at: ${item.viewports.join(', ')}` : '', item.urls?.length > 1 ? `Also on: ${item.urls.slice(1, 6).join(', ')}` : '', item.verification ? `Verified by ${item.verification.by} (p=${item.verification.probability}${item.verification.escalatedFrom ? `, escalated from JEV p=${item.verification.escalatedFrom.probability}${item.verification.screenshot ? ', judged on the screenshot' : ''}` : ''})${item.verification.reason ? `: ${item.verification.reason}` : ''}` : 'Not model-verified (detector confidence)'].filter(Boolean).join('\n'),
 				engine: session.engine, status: 'open', statusTs: Date.now(), statusNote: '',
 				selector: item.selector, viewports: item.viewports, fix, artifactId: item.artifactId, source: item.source, detector: item.detector, score: item.score, scenarioIds: item.scenarioIds
 			});

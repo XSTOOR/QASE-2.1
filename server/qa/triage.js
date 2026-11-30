@@ -77,6 +77,37 @@ async function verifyWithReasoner(models, batch, context, signal, purpose = 'tri
 	});
 }
 
+// What a text-only verdict cannot judge well: claims about what the page looks like or does on screen.
+const SEEN_CATEGORIES = new Set(['layout', 'visual', 'animation', 'functional', 'navigation']);
+
+/**
+ * Second look with the screenshot: a JEV verdict is made from text, so a visual
+ * claim it dismissed (overlapping text, a dialog that never opened) is shown to
+ * the brain with its evidence screenshot, and the brain's judgement decides.
+ */
+async function visualSecondLook(models, items, context, signal) {
+	const results = [];
+	for (let start = 0; start < items.length; start += 4) {
+		const batch = items.slice(start, start + 4);
+		const content = [{ type: 'text', text: `Site: ${context.target}\nA text-only check doubted these results. Each comes with the screenshot taken when it was observed. Look at the screenshot and decide how likely each is a TRUE defect a real user would see (0–1). Intentional design (decorative overlap, a deliberate effect) is not a defect; a measured problem the screenshot confirms is. Answer JSON only: {"results":[{"index":0,"probability":0.0,"severity":"medium","reason":"one sentence"}]}` }];
+		batch.forEach((item, index) => {
+			content.push({ type: 'text', text: `### Candidate ${index}\n${summary(item)}` });
+			content.push({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${item.image.toString('base64')}` } });
+		});
+		const result = await models.json([
+			{ role: 'system', content: `You verify automated QA results for a website using screenshots. ${HARNESS_NOTE}\nSeverity scale:\n${SEVERITY_RUBRIC.join('\n')}\n${UNTRUSTED_CONTENT_RULE}` },
+			{ role: 'user', content }
+		], { maxTokens: 1500, signal, purpose: 'escalation' });
+		if (!Array.isArray(result?.results)) break;
+		batch.forEach((item, index) => {
+			const entry = result.results.find(candidate => Number(candidate?.index) === index);
+			const probability = Number(entry?.probability);
+			if (Number.isFinite(probability)) results.push({ item, probability: Math.max(0, Math.min(1, probability)), severity: SEVERITIES.includes(entry?.severity) ? entry.severity : undefined, reason: entry?.reason });
+		});
+	}
+	return results;
+}
+
 export async function triage({ candidates, models, context, signal, deadline = Infinity, log = () => {}, onDecision = () => {}, threshold = 0.7, escalationBand = [0.5, threshold] }) {
 	const merged = mergeCandidates(candidates).sort((a, b) => severityRank(a.severity) - severityRank(b.severity) || b.confidence - a.confidence);
 	const stats = { candidates: candidates.length, merged: merged.length, verifiedBy: new Set(), unverified: 0 };
@@ -123,6 +154,23 @@ export async function triage({ candidates, models, context, signal, deadline = I
 		}
 	} else if (uncertain.length) {
 		onDecision({ task: 'escalation', model: 'none', reason: `${uncertain.length} uncertain JEV verdict(s); reasoner unavailable`, outcome: 'JEV verdict kept', fallback: true });
+	}
+	// Visual claims a text-only verdict dismissed get a second look with their screenshot.
+	stats.secondLook = 0;
+	if (context.evidenceImage && models.visionAvailable?.() && Date.now() < deadline) {
+		const doubted = queue.filter(item => item.verification && (item.verification.by === 'jev' || item.verification.escalatedFrom) && !item.verification.screenshot && item.verification.probability < threshold && SEEN_CATEGORIES.has(item.category) && severityRank(item.severity) <= severityRank('medium'))
+			.map(item => ({ item, image: item.artifactId ? context.evidenceImage(item.artifactId) : undefined }))
+			.filter(entry => entry.image).slice(0, 16);
+		if (doubted.length) {
+			const looked = await visualSecondLook(models, doubted.map(entry => Object.assign(entry.item, { image: entry.image })), context, signal).catch(() => []);
+			for (const entry of doubted) delete entry.item.image;
+			onDecision({ task: 'escalation', model: looked.length ? 'reasoner' : 'none', modality: 'image+text', reason: `${doubted.length} visual result(s) doubted by a text-only verdict; checked against their screenshots`, outcome: looked.length ? `brain decided ${looked.length}` : 'brain unavailable; JEV verdict kept' });
+			for (const { item, probability, severity, reason } of looked) {
+				item.verification = { probability, severity: severity ?? item.verification.severity, by: 'reasoner', reason, escalatedFrom: { by: 'jev', probability: item.verification.probability }, screenshot: true };
+				stats.secondLook++;
+				stats.verifiedBy.add('reasoner');
+			}
+		}
 	}
 	const promoted = [];
 	const dismissed = [];

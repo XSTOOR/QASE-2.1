@@ -37,11 +37,15 @@ test('page order is the default; QASE_QA_ORDER=unit keeps the previous order', (
 	assert.ok(engineOptions({}).maxScenarios >= 150, 'one group of checks per page needs room in the plan');
 });
 
-test('each page is tested completely before the next, then site-wide checks run once', () => {
+test('security and quick site checks run first, then each page completely, then the rest once', () => {
 	const model = graph();
 	const plan = createPlan();
 	revisePlan(plan, scenariosByPage({ graph: model, start: 'https://app.test/', signedIn: false, options: OPTIONS }), { journeys: [{ goal: 'Cross-page flow', phase: 'site' }] });
 	const order = drain(plan);
+	// Security and the quick site-wide checks come before any page, so a long run never drops them.
+	const firstPage = order.findIndex(item => item.phase === 'page');
+	assert.deepEqual(order.slice(0, firstPage).map(item => item.phase), Array(firstPage).fill('site_first'));
+	for (const unit of ['security_origin', 'injection', 'redirects', 'links']) assert.ok(order.slice(0, firstPage).some(item => item.unit === unit), `${unit} runs first`);
 	const pagesInOrder = order.filter(item => item.phase === 'page').map(item => item.page);
 	// Contiguous: once a page is left, it never comes back.
 	const seen = [];
@@ -52,15 +56,15 @@ test('each page is tested completely before the next, then site-wide checks run 
 	for (const url of seen) {
 		const units = order.filter(item => item.page === url).map(item => item.unit);
 		assert.deepEqual(units.slice(0, 2), ['page_audit', 'ui_map'], `${url}: ${units.join(', ')}`);
-		if (units.includes('explore')) assert.equal(units[2], 'explore', `${url}: the journey follows the map`);
+		if (units.includes('explore')) assert.equal(units.at(-1), 'explore', `${url}: the journey runs last, after the measured checks`);
 	}
 	// Journeys only where there is something to use: not on a plain text page.
 	assert.ok(order.some(item => item.page === 'https://app.test/' && item.unit === 'explore'));
 	assert.ok(!order.some(item => item.page === 'https://app.test/privacy' && item.unit === 'explore'));
 	assert.ok(order.some(item => item.page === 'https://app.test/contact' && item.unit === 'forms'), 'the contact form is tested with its page');
-	// Site-wide checks come after every page, each exactly once; the visual review is last.
-	const firstSite = order.findIndex(item => item.phase !== 'page');
-	assert.ok(order.slice(firstSite).every(item => item.phase !== 'page'));
+	// The other site-wide checks come after every page, each exactly once; the visual review is last.
+	const firstSite = order.findIndex(item => item.phase === 'site');
+	assert.ok(order.slice(firstSite).every(item => item.phase === 'site'));
 	for (const unit of ['security_origin', 'links', 'redirects', 'seo']) assert.equal(order.filter(item => item.unit === unit).length, 1, unit);
 	assert.ok(order.slice(firstSite).some(item => item.goal === 'Cross-page flow'), 'cross-page journeys run after the pages');
 	assert.equal(order.at(-1).unit, 'visual');
@@ -72,7 +76,7 @@ test('a page found while testing joins the queue and gets its own complete test'
 	revisePlan(plan, scenariosByPage({ graph: model, start: 'https://app.test/', signedIn: false, options: OPTIONS }));
 	// Test the first page, then the UI walk finds a new screen.
 	let item;
-	while ((item = nextScenario(plan)) && item.page === 'https://app.test/') { plan.currentPage = item.page; item.state = 'passed'; }
+	while ((item = nextScenario(plan)) && (item.phase === 'site_first' || item.page === 'https://app.test/')) { if (item.page) plan.currentPage = item.page; item.state = 'passed'; }
 	model.addPage('https://app.test/settings', { status: 200, heading: 'Settings', features: { forms: 2 }, discoveredBy: 'crawl', audited: false, auth: 'public' });
 	const revision = revisePlan(plan, scenariosByPage({ graph: model, start: 'https://app.test/', signedIn: false, options: OPTIONS }), { trigger: 'new page' });
 	assert.ok(revision);
@@ -81,7 +85,7 @@ test('a page found while testing joins the queue and gets its own complete test'
 	assert.ok(pageAdded.length && pageAdded.every(entry => entry.page === 'https://app.test/settings'), 'only the new page gets page checks; nothing is repeated');
 	// Site-wide checks are extended with the new page only, still running once at the end.
 	assert.ok(added.filter(entry => entry.phase !== 'page').every(entry => entry.targets.length === 1 && entry.targets[0] === 'https://app.test/settings'));
-	assert.deepEqual(added.filter(entry => entry.phase === 'page').map(entry => entry.unit).slice(0, 3), ['page_audit', 'ui_map', 'explore']);
+	assert.deepEqual(added.filter(entry => entry.phase === 'page').map(entry => entry.unit).slice(0, 2), ['page_audit', 'ui_map']);
 	// The first page is never re-run.
 	const rest = drain(plan);
 	assert.ok(!rest.some(entry => entry.page === 'https://app.test/' && entry.phase === 'page'));
@@ -97,7 +101,9 @@ test('a page whose time share ran out is closed so the next page can start', () 
 	const model = graph();
 	const plan = createPlan();
 	revisePlan(plan, scenariosByPage({ graph: model, start: 'https://app.test/', signedIn: false, options: OPTIONS }));
+	for (const entry of plan.scenarios.filter(entry => entry.phase === 'site_first')) entry.state = 'passed';
 	const first = nextScenario(plan);
+	assert.equal(first.phase, 'page');
 	plan.currentPage = first.page;
 	for (const entry of plan.scenarios.filter(entry => entry.page === first.page)) { entry.state = 'not_executed'; }
 	assert.notEqual(nextScenario(plan).page, first.page);
