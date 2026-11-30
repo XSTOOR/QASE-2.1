@@ -5,13 +5,13 @@
 /* ── Glass tokens ─────────────────────────────────────────────────────── */
 html[data-theme="dark"] body.studio-workspace {
   --glass-base: #0a0b0f;
-  /* The light behind the glass: soft orbs of the signal blue, violet and cyan. */
+  /* The light behind the glass: soft greys, with one faint blue. */
   --glass-orbs:
-    radial-gradient(46% 30% at 10% 8%, #2f5bff 0%, #2f5bff00 100%),
-    radial-gradient(52% 34% at 100% 38%, #6a46e8 0%, #6a46e800 100%),
-    radial-gradient(44% 26% at 14% 70%, #12a6cf 0%, #12a6cf00 100%),
-    radial-gradient(60% 30% at 76% 100%, #2148c0 0%, #2148c000 100%);
-  --glass-orbs-opacity: .9;
+    radial-gradient(46% 30% at 10% 8%, #6b7078 0%, #6b707800 100%),
+    radial-gradient(52% 34% at 100% 38%, #474a51 0%, #474a5100 100%),
+    radial-gradient(44% 26% at 14% 70%, #3a3d44 0%, #3a3d4400 100%),
+    radial-gradient(60% 30% at 76% 100%, #34466e 0%, #34466e00 100%);
+  --glass-orbs-opacity: .75;
   --glass-tint: #0a0b1080;
   --glass-surface: linear-gradient(180deg, #ffffff10 0%, #ffffff04 34%, #ffffff00 100%);
   --glass-specular: linear-gradient(118deg, #ffffff26 0%, #ffffff0d 14%, #ffffff00 36%);
@@ -26,7 +26,7 @@ html[data-theme="dark"] body.studio-workspace {
   --glass-chip-fill: linear-gradient(180deg, #ffffff1f 0%, #ffffff0a 100%);
   --glass-well: #00000038;
   --glass-shadow: 0 1px 1px #0000004d, 0 14px 30px -16px #000000d9;
-  --glass-signal-glow: 0 0 12px #4f7bff;
+  --glass-signal-glow: 0 0 10px #4f7bff99;
 }
 html[data-theme="light"] body.studio-workspace {
   --glass-base: #eceff6;
