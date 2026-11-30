@@ -21,19 +21,20 @@ export function bounded(value, fallback, min, max) {
 	return Math.max(min, Math.min(max, Math.round(n)));
 }
 
-/** True when two rects overlap by more than `overlapRatio` of the smaller. */
-export function rectsOverlap(a, b, overlapRatio = 0.2) {
-	if (!a || !b) return 0;
+/** Overlap ratio of two rects (and px² area when `withArea`). */
+export function rectsOverlap(a, b, withArea = false) {
+	if (!a || !b) return withArea ? { ratio: 0, areaPx: 0 } : 0;
 	const x = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
 	const y = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
 	const inter = x * y;
-	if (inter <= 0) return 0;
+	if (inter <= 0) return withArea ? { ratio: 0, areaPx: 0 } : 0;
 	const smaller = Math.min(
 		(a.right - a.left) * (a.bottom - a.top),
 		(b.right - b.left) * (b.bottom - b.top),
 	);
-	if (smaller <= 0) return 0;
-	return inter / smaller;
+	if (smaller <= 0) return withArea ? { ratio: 0, areaPx: 0 } : 0;
+	const ratio = inter / smaller;
+	return withArea ? { ratio, areaPx: inter } : ratio;
 }
 
 /** True when a contains b (with tolerance). */

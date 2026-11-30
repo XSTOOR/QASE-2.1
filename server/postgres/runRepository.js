@@ -47,6 +47,7 @@ const EVENT_CHILD_GROUPS = new Map([
 	['finding', Object.freeze(['findings'])],
 	['finding_status', Object.freeze(['findings'])],
 	['report', Object.freeze(['reports'])],
+	['layout-analysis', Object.freeze(['findings', 'records'])],
 	['browser', Object.freeze([])],
 	['context', Object.freeze([])],
 	['usage', Object.freeze([])],

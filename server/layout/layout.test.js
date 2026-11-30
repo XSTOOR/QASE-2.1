@@ -12,8 +12,9 @@ import {
 	ruleHorizontalOverflow, ruleCoveredInteractive, ruleZeroSizeInteractive,
 	ruleResponsiveBreakage, applyLayoutRules,
 } from './defects.js';
-import { runLayoutAnalysis } from './engine.js';
+import { runLayoutAnalysis, SPEC_CATEGORY_FOR_RULE } from './engine.js';
 import { layoutEnabled, attachLayoutMonitor } from './layoutBridge.js';
+import { candidate as candidateFactory } from '../qa/findings.js';
 
 const rect = (x, y, w, h) => ({ left: x, top: y, right: x + w, bottom: y + h, width: w, height: h });
 const visible = { display: 'block', visibility: 'visible', opacity: '1' };
@@ -87,7 +88,7 @@ test('rule: clipped text flagged, ellipsis intent NOT', () => {
 		viewport: { width: 1280, height: 800 },
 		elements: [
 			{ tag: 'div', id: 'clipped', classes: [], rect: rect(0, 0, 100, 20), style: { ...visible, overflow: 'hidden' }, textLen: 500, clipped: true, inViewport: 'in-viewport' },
-			{ tag: 'div', id: 'ellipsis', classes: [], rect: rect(0, 40, 100, 20), style: { ...visible, overflow: 'hidden', 'text-overflow': 'ellipsis' }, textLen: 500, clipped: true, inViewport: 'in-viewport' },
+			{ tag: 'div', id: 'ellipsis', classes: [], rect: rect(0, 40, 100, 20), style: { ...visible, overflow: 'hidden', 'text-overflow': 'ellipsis' }, textLen: 500, clipped: true, truncIntent: true, inViewport: 'in-viewport' },
 		],
 	};
 	const findings = ruleTextOverflowClipped(harvest);
@@ -244,8 +245,42 @@ test('bridge: capture failure is guarded, never throws', async () => {
 	const report = await monitor.captureLayout({ page: {} });
 	assert.equal(report?.status, 'failed', 'honest failed report surfaced through the bridge, not swallowed');
 	const stats = monitor.stats();
-	assert.equal(stats.version, '1.0.0');
+	assert.equal(stats.version, monitor.version);
 	assert.equal(stats.cycles, 1);
 	await monitor.dispose();
 	assert.equal(monitor.stats().cycles, 0);
+});
+
+// --- #22116: complete finding records (spec §4: category, severity, priority, capturedAt) ---
+
+test('records: every rule maps to a spec §3 defect category', () => {
+	const SPEC_CATEGORIES = [
+		'Element Overlap', 'Text Overflow', 'Content Clipping', 'Viewport Overflow', 'Container Overflow',
+		'Incorrect Positioning', 'Incorrect Dimensions', 'Visibility Issue', 'Responsive Layout Issue',
+		'Alignment Issue', 'Spacing Issue', 'CSS Inconsistency', 'Stacking Issue', 'Scroll Behavior Issue',
+	];
+	const mapped = Object.values(SPEC_CATEGORY_FOR_RULE);
+	for (const category of mapped) {
+		assert.ok(SPEC_CATEGORIES.includes(category), `unknown spec category "${category}"`);
+	}
+	// The 12 rules implemented at this point map to 10 distinct categories;
+	// alignment/spacing/stacking-interactive land with #22117.
+	assert.ok(new Set(mapped).size >= 10, 'expected the implemented rules to cover at least 10 distinct spec categories');
+});
+
+test('records: candidate carries priority, specCategory and capturedAt', () => {
+	const candidate = candidateFactory({
+		detector: 'layout:text-overflow-clipped',
+		category: 'layout',
+		severity: 'low',
+		priority: 'low',
+		specCategory: 'Text Overflow',
+		capturedAt: '2026-11-30T20:00:00.000Z',
+		title: 'Text is clipped',
+		actual: 'clips',
+	});
+	assert.equal(candidate.priority, 'low');
+	assert.equal(candidate.specCategory, 'Text Overflow');
+	assert.equal(candidate.capturedAt, '2026-11-30T20:00:00.000Z');
+	assert.ok(candidate.ts > 0);
 });

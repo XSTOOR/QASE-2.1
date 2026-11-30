@@ -11,9 +11,12 @@
 import { rectsOverlap, rectContains } from './internal.js';
 
 /** Elements that legitimately overlay others (data-driven noise rules). */
-const OVERLAY_INTENT_CLASSES = [/^dropdown|^menu|^-menu$|submenu|popover|tooltip|modal|overlay|combobox|listbox|autocomplete|suggestion/i];
-const OVERLAY_INTENT_ROLES = ['menu', 'menu', 'listbox', 'tooltip', 'dialog', 'alertdialog', 'combobox', 'tree', 'grid', 'popup'];
-const ANCESTOR_OVERLAY_CLASSES = [/dropdown|menu|popover|tooltip|modal|overlay|combobox|listbox|nav/i];
+const OVERLAY_INTENT_CLASSES = [/^dropdown|^menu|^-menu$|submenu|popover|tooltip|modal|overlay|combobox|listbox|autocomplete|suggestion|sticky|floating|fixed-nav|navbar-fixed/i];
+const OVERLAY_INTENT_ROLES = ['menu', 'listbox', 'tooltip', 'dialog', 'alertdialog', 'combobox', 'tree', 'grid', 'popup'];
+const ANCESTOR_OVERLAY_CLASSES = [/dropdown|menu|popover|tooltip|modal|overlay|combobox|listbox|nav|sticky|floating/i];
+/** Overflow containers that legitimately scroll (data-driven whitelist). */
+const LEGIT_SCROLL_CLASSES = [/scrollable|scroll-area|table-wrap|code-block|pre-wrap|carousel|feed|timeline/i];
+const LEGIT_SCROLL_ROLES = ['region', 'grid', 'table'];
 
 /** Interactive elements the overlap rule applies to. */
 const INTERACTIVE_TAGS = new Set(['a', 'button', 'input', 'select', 'textarea', 'summary']);
@@ -53,16 +56,27 @@ export function ruleOverlappingInteractive(harvest, options = {}) {
 		for (let j = i + 1; j < elements.length; j++) {
 			const a = elements[i];
 			const b = elements[j];
-			const ratio = rectsOverlap(a.rect, b.rect);
+			const { ratio, areaPx } = rectsOverlap(a.rect, b.rect, true);
 			if (ratio >= overlapRatio && isInteractive(a) && isInteractive(b) && !isContainerPair(a, b)) {
+				const zIndexA = parseZ(a.style?.['z-index']);
+				const zIndexB = parseZ(b.style?.['z-index']);
+				const stacking = zIndexA === zIndexB
+					? `same z-index (${zIndexA === null ? 'auto/none' : zIndexA}) — paint order decides`
+					: `z-index ${Math.max(zIndexA ?? 0, zIndexB ?? 0)} on top`;
+				const hitA = a.hitPoints?.tested > 0 ? (a.hitPoints.blocked === a.hitPoints.tested ? 'blocked' : 'partially blocked') : 'untested';
+				const hitB = b.hitPoints?.tested > 0 ? (b.hitPoints.blocked === b.hitPoints.tested ? 'blocked' : 'partially blocked') : 'untested';
 				findings.push({
 					rule: 'overlapping-interactive',
-					severity: 'medium',
+					class: 'Verified Layout Defect',
+					evidence: { geometry: true, hitTest: hitA !== 'untested' || hitB !== 'untested' },
+					severity: hitA === 'blocked' || hitB === 'blocked' ? 'high' : 'medium',
 					key: `overlap:${idOf(a)}:${idOf(b)}`,
 					title: 'Two interactive elements overlap',
 					expected: 'Interactive elements do not overlap each other on screen.',
-					actual: `Element ${idOf(a)} and ${idOf(b)} overlap by ${Math.round(ratio * 100)}% of the smaller element.`,
+					actual: `Element ${idOf(a)} and ${idOf(b)} overlap by ${Math.round(ratio * 100)}% of the smaller element (${Math.round(areaPx)}px²); ${stacking}; hit-tests: ${idOf(a)} ${hitA}, ${idOf(b)} ${hitB}.`,
 					elements: [a, b],
+					overlapAreaPx: Math.round(areaPx),
+					stacking,
 				});
 			}
 		}
@@ -77,22 +91,54 @@ export function ruleTextOverflowClipped(harvest, options = {}) {
 	for (const record of harvest?.elements ?? []) {
 		if (!isVisible(record)) continue;
 		const style = record.style ?? {};
-		const textOverflow = style['text-overflow'];
-		const whiteSpace = style['white-space'];
 		const textLenOk = record.textLen > 0;
-		if (record.clipped && textLenOk && textOverflow !== 'ellipsis' && whiteSpace !== 'nowrap') {
+		if (record.clipped && textLenOk && !record.truncIntent) {
 			findings.push({
 				rule: 'text-overflow-clipped',
+				class: 'Verified Layout Defect',
+				evidence: { geometry: true },
 				severity: 'low',
 				key: `clip:${idOf(record)}`,
 				title: 'Text is clipped without an ellipsis or scroll',
 				expected: 'Text content is fully visible or visibly truncated (ellipsis).',
-				actual: `Element ${idOf(record)} clips its text content.`,
+				actual: `Element ${idOf(record)} clips its text content (scrollWidth exceeds clientWidth under overflow hidden).`,
 				elements: [record],
 			});
 		}
-		if (record.clipped && textLenOk && (textOverflow === 'ellipsis' || whiteSpace === 'nowrap')) {
-			// truncation intent — not a defect
+	}
+	return findings;
+}
+
+/** R2b: element extends beyond a non-scrolling ancestor (clipped by parent). */
+export function ruleClippedByParent(harvest) {
+	const findings = [];
+	for (const record of harvest?.elements ?? []) {
+		if (!isVisible(record)) continue;
+		if (record.clippedByAncestor !== true) continue;
+		if (isInteractive(record)) {
+			findings.push({
+				rule: 'clipped-by-parent',
+				class: 'Verified Layout Defect',
+				evidence: { geometry: true },
+				severity: 'medium',
+				key: `clip-parent:${idOf(record)}`,
+				title: 'Interactive element extends beyond an overflow-hidden ancestor',
+				expected: 'Interactive elements remain fully visible within their containers.',
+				actual: `Element ${idOf(record)} extends beyond the bounds of an overflow-hidden ancestor.`,
+				elements: [record],
+			});
+		} else if (record.textLen > 0) {
+			findings.push({
+				rule: 'clipped-by-parent',
+				class: 'Potential Layout Defect',
+				evidence: { geometry: true },
+				severity: 'low',
+				key: `clip-parent:${idOf(record)}`,
+				title: 'Content extends beyond an overflow-hidden ancestor',
+				expected: 'Content is fully visible within its container or intentionally truncated.',
+				actual: `Element ${idOf(record)} extends beyond an overflow-hidden ancestor (content may be visually cut).`,
+				elements: [record],
+			});
 		}
 	}
 	return findings;
@@ -157,6 +203,8 @@ export function ruleHorizontalOverflow(harvest, options = {}) {
 	if (doc && vw && doc.scrollWidth > vw + slackPx) {
 		findings.push({
 			rule: 'horizontal-overflow',
+			class: 'Verified Layout Defect',
+			evidence: { geometry: true },
 			severity: 'medium',
 			key: 'h-overflow:document',
 			title: 'Page scrolls horizontally',
@@ -168,7 +216,64 @@ export function ruleHorizontalOverflow(harvest, options = {}) {
 	return findings;
 }
 
-/** R5: interactive element covered by a non-ancestor (elementFromPoint hit test). */
+/** R4b: element-level container overflow (child wider/taller than its
+ * non-scrolling parent) and vertical document overflow. */
+export function ruleContainerOverflow(harvest, options = {}) {
+	const { slackPx = 2 } = options ?? {};
+	const findings = [];
+	for (const record of harvest?.elements ?? []) {
+		if (!isVisible(record)) continue;
+		const style = record.style ?? {};
+		const scrolls = (style.overflow === 'auto' || style.overflow === 'scroll' ||
+			style['overflow-x'] === 'auto' || style['overflow-x'] === 'scroll' ||
+			style['overflow-y'] === 'auto' || style['overflow-y'] === 'scroll');
+		if (scrolls) continue; // a scroll container is a legitimate pattern
+		if (hasLegitScrollIntent(record)) continue;
+		if (record.clippedByAncestor) continue; // reported by ruleClippedByParent
+		// Images wider than their rendered box.
+		if (record.tag === 'img' && record.naturalWidth > 0 && record.rect?.width > 0 &&
+			record.naturalWidth > record.rect.width + 4 && !/contain|cover/.test(String(style['object-fit'] ?? ''))) {
+			findings.push({
+				rule: 'image-overflow',
+				class: 'Potential Layout Defect',
+				evidence: { geometry: true },
+				severity: 'low',
+				key: `img-overflow:${idOf(record)}`,
+				title: 'Image is wider than its container',
+				expected: 'Images scale to fit their containers unless intentionally cropped.',
+				actual: `Image ${idOf(record)} natural width ${Math.round(record.naturalWidth)}px exceeds its rendered width ${Math.round(record.rect.width)}px.`,
+				elements: [record],
+			});
+		}
+	}
+	return findings;
+}
+
+/** R4c: document-level vertical overflow beyond a sane bound — page
+ * genuinely longer than the content (e.g. runaway growth). Reported as an
+ * observation only: long pages are legitimate. */
+export function ruleVerticalOverflow(harvest, options = {}) {
+	const { factor = 4 } = options ?? {};
+	const findings = [];
+	const doc = harvest?.document;
+	const vh = harvest?.viewport?.height ?? 0;
+	if (doc && vh && doc.scrollHeight > vh * factor + 400) {
+		findings.push({
+			rule: 'vertical-overflow',
+			class: 'Informational',
+			evidence: { geometry: true },
+			severity: 'low',
+			key: `v-overflow:document:${Math.round(doc.scrollHeight)}`,
+			title: 'Page is unusually tall relative to the viewport',
+			expected: 'Vertical length is intentional for long content.',
+			actual: `Document scrollHeight ${doc.scrollHeight}px is more than ${factor}× the viewport height ${vh}px.`,
+			elements: [],
+		});
+	}
+	return findings;
+}
+
+/** R5: interactive element covered by a non-ancestor (multi-point hit test). */
 export function ruleCoveredInteractive(harvest) {
 	const findings = [];
 	for (const record of harvest?.elements ?? []) {
@@ -177,14 +282,50 @@ export function ruleCoveredInteractive(harvest) {
 		if (record.covered === true) {
 			findings.push({
 				rule: 'covered-interactive',
-				severity: 'medium',
+				class: 'Verified Layout Defect',
+				evidence: { hitTest: true },
+				impact: 'blocked-interaction',
+				severity: 'high',
 				key: `covered:${idOf(record)}`,
 				title: 'Interactive element is covered by another element',
 				expected: 'Interactive elements receive their own pointer events.',
-				actual: `Hit-testing ${idOf(record)} lands on a different element that is not its descendant.`,
+				actual: `Hit-testing ${idOf(record)} at ${record.hitPoints?.tested ?? 0} point(s) landed on other elements at every point (interaction blocked).`,
 				elements: [record],
 			});
 		}
+	}
+	return findings;
+}
+
+/** R5b: hidden interactive elements (display:none / visibility:hidden /
+ * opacity:0 / zero-size) recorded by the hidden-subtree harvest pass. */
+export function ruleHiddenInteractive(harvest) {
+	const findings = [];
+	for (const record of harvest?.hiddenElements ?? []) {
+		if (record.intentional) {
+			findings.push({
+				rule: 'hidden-interactive',
+				class: 'Expected Behavior',
+				evidence: { intent: true },
+				key: `hidden:${idOf(record)}`,
+				title: 'Interactive element is intentionally hidden',
+				expected: 'The element is hidden by design (hidden/aria-hidden).',
+				actual: `Element ${idOf(record)} is hidden (${record.hiddenReason}) with an intentional hidden marker.`,
+				elements: [record],
+			});
+			continue;
+		}
+		findings.push({
+			rule: 'hidden-interactive',
+			class: 'Potential Layout Defect',
+			evidence: { ambiguous: true },
+			severity: 'low',
+			key: `hidden:${idOf(record)}`,
+			title: 'Interactive element is hidden without an intentional marker',
+			expected: 'Interactive elements are visible, or hidden intentionally (hidden/aria-hidden).',
+			actual: `Element ${idOf(record)} is not rendered (${record.hiddenReason}) and carries no intentional-hidden marker — manual review.`,
+			elements: [record],
+		});
 	}
 	return findings;
 }
@@ -200,7 +341,9 @@ export function ruleZeroSizeInteractive(harvest) {
 		if (record.zeroSize === true) {
 			findings.push({
 				rule: 'zero-size-interactive',
-				severity: 'low',
+				class: 'Verified Layout Defect',
+				evidence: { geometry: true },
+				severity: 'medium',
 				key: `zero:${idOf(record)}`,
 				title: 'Interactive element has zero width or height',
 				expected: 'Interactive elements are large enough to see and tap.',
@@ -208,6 +351,43 @@ export function ruleZeroSizeInteractive(harvest) {
 				elements: [record],
 			});
 		}
+		// Negative or invalid measurements: flagged for validation, never
+		// auto-defects (a transform can produce a transient negative rect).
+		if (record.negativeDims === true) {
+			findings.push({
+				rule: 'negative-dimensions',
+				class: 'Inconclusive',
+				evidence: { ambiguous: true },
+				severity: 'low',
+				key: `neg:${idOf(record)}`,
+				title: 'Element reports negative rendered dimensions',
+				expected: 'Rendered dimensions are zero or positive.',
+				actual: `Element ${idOf(record)} renders at ${Math.round(record.rect.width)}×${Math.round(record.rect.height)} — negative dimensions suggest a broken layout or mid-transition measurement.`,
+				elements: [record],
+			});
+		}
+	}
+	return findings;
+}
+
+/** R6b: interactive element visible but non-interactable (pointer-events:none). */
+export function rulePointerEventsNone(harvest) {
+	const findings = [];
+	for (const record of harvest?.elements ?? []) {
+		if (!isVisible(record)) continue;
+		if (!isInteractive(record)) continue;
+		if (String(record.style?.['pointer-events'] ?? '') !== 'none') continue;
+		findings.push({
+			rule: 'pointer-events-none',
+			class: 'Potential Layout Defect',
+			evidence: { ambiguous: true },
+			severity: 'medium',
+			key: `penone:${idOf(record)}`,
+			title: 'Visible interactive element ignores pointer events',
+			expected: 'Visible interactive elements respond to pointer input.',
+			actual: `Element ${idOf(record)} is visible but has pointer-events: none — it cannot be clicked while shown (intentional overlay triggers do this).`,
+			elements: [record],
+		});
 	}
 	return findings;
 }
@@ -222,6 +402,8 @@ export function ruleResponsiveBreakage(harvest, viewport) {
 		if (minWidth && vw && minWidth > vw + 2) {
 			findings.push({
 				rule: 'broken-responsive',
+				class: 'Verified Layout Defect',
+				evidence: { geometry: true },
 				severity: 'high',
 				key: `resp-min:${idOf(record)}:${vw}`,
 				title: 'Element minimum width exceeds the viewport',
@@ -231,6 +413,52 @@ export function ruleResponsiveBreakage(harvest, viewport) {
 				viewport: viewport?.name,
 			});
 		}
+		// Fixed width breaking responsive: width set in px larger than viewport
+		// (only when the element does not fit at all).
+		const width = parsePx(record.style?.width);
+		if (width && vw && width > vw + 2 && isInteractive(record)) {
+			findings.push({
+				rule: 'fixed-width-break',
+				class: 'Potential Layout Defect',
+				evidence: { geometry: true },
+				severity: 'medium',
+				key: `resp-fix:${idOf(record)}:${vw}`,
+				title: 'Fixed-width interactive element exceeds the viewport',
+				expected: 'Interactive elements fit the viewport width.',
+				actual: `Element ${idOf(record)} has fixed width ${width}px which exceeds the ${vw}px viewport.`,
+				elements: [record],
+				viewport: viewport?.name,
+			});
+		}
+	}
+	return findings;
+}
+
+/** R7b: overlap-rate spike at small viewports (responsive collapse). */
+export function ruleResponsiveOverlapSpike(harvest, viewport) {
+	const findings = [];
+	const elements = (harvest?.elements ?? []).filter(e => isVisible(e) && isInteractive(e));
+	if (elements.length < 2) return findings;
+	let overlapping = 0;
+	for (let i = 0; i < elements.length; i++) {
+		for (let j = i + 1; j < elements.length; j++) {
+			if (rectsOverlap(elements[i].rect, elements[j].rect) >= 0.2 && !isContainerPair(elements[i], elements[j])) overlapping++;
+		}
+	}
+	const rate = overlapping / elements.length;
+	if (rate >= 0.3) {
+		findings.push({
+			rule: 'responsive-overlap-spike',
+			class: 'Verified Layout Defect',
+			evidence: { geometry: true },
+			severity: 'high',
+			key: `resp-spike:${viewport?.name ?? harvest?.viewport?.width}:${Math.round(rate * 100)}`,
+			title: 'Interactive elements collapse onto each other at this viewport',
+			expected: 'Responsive layouts keep interactive elements separate at every viewport.',
+			actual: `${overlapping} of ${elements.length} interactive elements overlap (${Math.round(rate * 100)}%) at ${viewport?.name ?? `${harvest?.viewport?.width}px`} — layout does not adapt.`,
+			elements: [],
+			viewport: viewport?.name,
+		});
 	}
 	return findings;
 }
@@ -257,11 +485,17 @@ function idOf(record) {
 export const LAYOUT_RULES = Object.freeze([
 	['overlapping-interactive', ruleOverlappingInteractive],
 	['text-overflow-clipped', ruleTextOverflowClipped],
+	['clipped-by-parent', ruleClippedByParent],
 	['outside-viewport', ruleOutsideViewport],
 	['horizontal-overflow', ruleHorizontalOverflow],
+	['container-overflow', ruleContainerOverflow],
+	['vertical-overflow', ruleVerticalOverflow],
 	['covered-interactive', ruleCoveredInteractive],
+	['hidden-interactive', ruleHiddenInteractive],
 	['zero-size-interactive', ruleZeroSizeInteractive],
+	['pointer-events-none', rulePointerEventsNone],
 	['broken-responsive', ruleResponsiveBreakage],
+	['responsive-overlap-spike', ruleResponsiveOverlapSpike],
 ]);
 
 export function applyLayoutRules(harvest, viewport, options = {}) {
@@ -273,4 +507,15 @@ export function applyLayoutRules(harvest, viewport, options = {}) {
 		} catch { /* a rule failure never fails the analysis */ }
 	}
 	return findings;
+}
+
+function hasLegitScrollIntent(record) {
+	return classList(record).some(c => LEGIT_SCROLL_CLASSES.some(rx => rx.test(c))) ||
+		LEGIT_SCROLL_ROLES.includes(record.role) || record.tag === 'pre';
+}
+
+function parseZ(value) {
+	if (value === null || value === undefined) return null;
+	const n = Number(value);
+	return Number.isFinite(n) ? n : null;
 }

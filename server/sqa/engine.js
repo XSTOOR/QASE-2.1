@@ -246,7 +246,7 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 		});
 		layoutBridge = attachLayoutMonitor({
 			enabled: layoutEnabled(env, 'sqa'),
-			session, runStore, browser, env,
+			session, runStore, browser, env, artifactStore,
 		});
 		a11yBridge = attachAccessibilityMonitor({
 			enabled: accessibilityEnabled(env, 'sqa'),

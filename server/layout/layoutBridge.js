@@ -9,7 +9,7 @@
 import { runLayoutAnalysis } from './engine.js';
 import { LAYOUT_VIEWPORTS } from './status.js';
 
-const LAYOUT_BRIDGE_VERSION = '1.0.0';
+const LAYOUT_BRIDGE_VERSION = '1.1.0';
 
 export function layoutEnabled(env = process.env, mode = 'qa') {
 	const flag = { qa: 'QASE_QA_LAYOUT_ANALYSIS', sqa: 'QASE_SQA_LAYOUT_ANALYSIS', founder: 'QASE_FOUNDER_LAYOUT_ANALYSIS' }[mode];
@@ -17,20 +17,31 @@ export function layoutEnabled(env = process.env, mode = 'qa') {
 	return String(env[flag] ?? '') === 'true';
 }
 
-export function attachLayoutMonitor({ enabled = false, session, runStore, browser, env = process.env, artifactStore = null, options = {} } = {}) {
+export function layoutComparisonEnabled(env = process.env, mode = 'qa') {
+	const flag = { qa: 'QASE_QA_LAYOUT_COMPARE', sqa: 'QASE_SQA_LAYOUT_COMPARE', founder: 'QASE_FOUNDER_LAYOUT_COMPARE' }[mode];
+	if (!flag) return false;
+	return String(env[flag] ?? '') === 'true';
+}
+
+export function attachLayoutMonitor({ enabled = false, session, runStore, browser, env = process.env, artifactStore = null, cdp = null, bridge = null, options = {} } = {}) {
 	if (!enabled) return null;
 
 	const state = { cycles: 0, reports: [], findings: 0 };
 
 	/** Runs one analysis cycle on the given page. Fire-and-guarded. */
-	async function captureLayout({ page, url } = {}) {
+	async function captureLayout({ page, url, previousSnapshot = null, expectedKeys = [] } = {}) {
 		if (!page) return null;
 		try {
 			const report = await runLayoutAnalysis({
 				session, runStore, page, browser, env, artifactStore,
+				bridge: options.bridge ?? bridge,
+				cdp: options.cdp ?? cdp,
 				options: {
 					runResponsive: options.runResponsive !== false && String(env.QASE_LAYOUT_RESPONSIVE ?? 'false') === 'true',
 					viewports: options.viewports ?? LAYOUT_VIEWPORTS.slice(0, 3),
+					runComparison: options.runComparison ?? layoutComparisonEnabled(env, options.mode ?? 'qa'),
+					previousSnapshot,
+					expectedKeys,
 					...options,
 				},
 			});

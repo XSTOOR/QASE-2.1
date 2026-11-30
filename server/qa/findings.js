@@ -45,6 +45,9 @@ export function candidate(input) {
 		steps: Array.isArray(input.steps) ? input.steps.map(step => text(step, 400)).filter(Boolean).slice(0, 12) : [],
 		fix: text(input.fix, 2500) || undefined,
 		artifactId: input.artifactId,
+		priority: text(input.priority, 20) || undefined,
+		specCategory: text(input.specCategory, 60) || undefined,
+		capturedAt: input.capturedAt ?? undefined,
 		data: input.data && typeof input.data === 'object' ? input.data : undefined,
 		ts: Date.now()
 	};

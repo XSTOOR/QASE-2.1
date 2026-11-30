@@ -272,7 +272,7 @@ export async function runFounderEngine({ session, runStore, record, signal, env 
 		});
 		layoutBridge = attachLayoutMonitor({
 			enabled: layoutEnabled(env, 'founder'),
-			session, runStore, browser, env,
+			session, runStore, browser, env, artifactStore,
 		});
 		a11yBridge = attachAccessibilityMonitor({
 			enabled: accessibilityEnabled(env, 'founder'),
