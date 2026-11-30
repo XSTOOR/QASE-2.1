@@ -60,6 +60,7 @@ import { attachSnapshotMonitor } from '../dom/snapshotBridge.js';
 import { attachFunctionalMonitor } from '../functional/functionalBridge.js';
 import { attachDynamicMonitor, dynamicEnabled } from '../dynamic/dynamicBridge.js';
 import { attachLayoutMonitor, layoutEnabled } from '../layout/layoutBridge.js';
+import { attachRuntimeMonitor, runtimeEnabled } from '../runtime/runtimeBridge.js';
 import { attachAccessibilityMonitor, accessibilityEnabled } from '../accessibility/accessibilityBridge.js';
 import { dismissOverlays } from './overlays.js';
 import { discoverViews, routeTemplate } from './uiCrawl.js';
@@ -932,6 +933,11 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		// default OFF. Read-only CSS/layout defect analysis — never changes
 		// run outcomes.
 		let layoutBridge = null;
+		// Runtime diagnostics monitor (DOM Intelligence Phase 9): opt-in only,
+		// default OFF. Passive network/console diagnostics — never changes run
+		// outcomes. Declared here so the finally-block teardown below can never
+		// hit an undeclared reference.
+		let runtimeBridge = null;
 		// Accessibility analysis monitor (DOM Intelligence Phase 6): opt-in
 		// only, default OFF. axe-core + custom WCAG checks — never changes
 		// run outcomes.
@@ -981,6 +987,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		});
 		layoutBridge = attachLayoutMonitor({
 			enabled: layoutEnabled(env, 'qa'),
+			session, runStore, browser, env, artifactStore,
+		});
+		runtimeBridge = attachRuntimeMonitor({
+			enabled: runtimeEnabled(env, 'qa'),
 			session, runStore, browser, env,
 		});
 		a11yBridge = attachAccessibilityMonitor({
