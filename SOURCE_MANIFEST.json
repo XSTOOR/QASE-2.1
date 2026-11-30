@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "releaseId": "qase-2026-12-01-glass-ui-r20",
+  "releaseId": "qase-2026-12-01-glass-ui-r21",
   "files": [
     {
       "path": ".dockerignore",
@@ -88,7 +88,7 @@
     },
     {
       "path": "Dockerfile",
-      "sha256": "49441a3085be2addebf12c9d79b1038f9ff013358c25959e5c880cf2da84180f"
+      "sha256": "d64f21dca9298e7820172960661a60d8e58f6333ed3c01aab755da3715fa254d"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -464,7 +464,7 @@
     },
     {
       "path": "public/index.html",
-      "sha256": "9681b3b966e439836150047bee062b09f32c11b433b4eceb6508b2e8e7dbb2d7"
+      "sha256": "61f0e5a597daa5585985ebdf610261026aa81ec7c04acc560aa8bfc7630582b2"
     },
     {
       "path": "public/jevExecutionView.js",
@@ -540,7 +540,7 @@
     },
     {
       "path": "public/polish.css",
-      "sha256": "296fb664856776fbaebbab5d40a59fb616c331507f05fb2d93df14f34c2aca20"
+      "sha256": "c3d772e07fe68d0b0eb9ef5a20fe0d2c483b80e6c980909b5ebf3f7b2b144ec6"
     },
     {
       "path": "public/previewLayout.js",
@@ -684,7 +684,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "3008837c3167cbc70c8ead16ef534b8da003e5ecd84ee3a6a4cbe34832aad277"
+      "sha256": "91a88a7507aaec560831dcbf7ed616f92eb106bfc5a2db04cb139aad5643e191"
     },
     {
       "path": "public/renderHealth.js",
