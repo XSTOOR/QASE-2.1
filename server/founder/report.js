@@ -7,7 +7,7 @@
  * priority, then impact, then effort (quick wins first), get stable ids
  * (R1, R2…) and carry the fields the Drytis Studio handoff reads.
  */
-import { LENSES, SIGNAL_KINDS, heuristicLensScore, lensName, verdictFor } from './catalog.js';
+import { LENSES, SIGNAL_KINDS, heuristicLensScore, lensName, verdictFor, VERDICTS } from './catalog.js';
 
 export const DISCLAIMER = 'An automated product review of the publicly observable product from a business perspective. Scores and recommendations are informed judgement, not market research or a guarantee of results; validate the biggest bets with real users.';
 const ORDER = { priority: ['now', 'next', 'later'], impact: ['high', 'medium', 'low'], effort: ['small', 'medium', 'large'] };
@@ -70,18 +70,23 @@ export function buildFounderReport(session) {
 	const state = session.founder;
 	const lenses = lensScores(state);
 	const readiness = readinessScore(lenses);
-	const verdict = verdictFor(readiness);
 	const recommendations = orderedRecommendations(state);
+	// "Ready to grow" cannot stand next to changes that must be made before acquisition.
+	const mustFix = recommendations.filter(item => item.priority === 'now' && item.kind !== 'avoid').length;
+	let verdict = verdictFor(readiness);
+	if (verdict.id === 'ready' && mustFix) verdict = VERDICTS.find(item => item.id === 'polish');
+	// A score from measured signals alone is a floor of what a person would judge; say so.
+	const basis = lenses.some(lens => lens.scoredBy === 'agent') ? 'review' : lenses.some(lens => lens.scoredBy === 'measured') ? 'measured' : 'none';
 	const journeys = state.journeys ?? [];
 	const weakest = lenses.filter(lens => lens.score !== null).sort((a, b) => a.score - b.score).slice(0, 3);
 	const ts = Date.now();
 	const summary = state.summary ?? [
-		`${state.business?.name ?? 'The product'} scores ${readiness ?? '—'}/100 for readiness: ${verdict.label.toLowerCase()}.`,
+		`${state.business?.name ?? 'The product'} scores ${readiness ?? '—'}/100 for readiness: ${verdict.label.toLowerCase()}${basis === 'measured' ? ' (from measured signals only — the AI review did not run, so messaging, positioning and journeys were not judged)' : ''}.`,
 		weakest.length ? `The weakest areas are ${weakest.map(lens => `${lens.name.toLowerCase()} (${lens.score}/10)`).join(', ')}.` : '',
 		recommendations.filter(item => item.priority === 'now').length ? `${recommendations.filter(item => item.priority === 'now').length} changes should be made now, before spending on acquisition.` : ''
 	].filter(Boolean).join(' ');
 	return {
-		ts, engine: 'qase-founder', readiness, verdict: verdict.id, verdictLabel: verdict.label, verdictLine: verdict.line, summary,
+		ts, engine: 'qase-founder', readiness, basis, verdict: verdict.id, verdictLabel: verdict.label, verdictLine: verdict.line, summary,
 		positioning: state.positioning, headlineOptions: state.headlineOptions ?? [],
 		lenses, recommendations, keep: state.keep ?? [],
 		priorities: recommendations.filter(item => item.priority === 'now').slice(0, 5).map(item => item.title),

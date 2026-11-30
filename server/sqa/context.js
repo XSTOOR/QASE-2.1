@@ -106,8 +106,26 @@ export function contextBrief(context) {
 	return `Project context from the owner (their claims: use them, but verify each against the product; where the product shows otherwise, say so and go with the evidence):\n${lines.map(line => `- ${line}`).join('\n')}`;
 }
 
-const lower = list => (list ?? []).map(item => String(item).toLowerCase());
 const splitPlaces = value => String(value ?? '').split(/[,;/]|\band\b/).map(item => item.trim()).filter(Boolean);
+
+// Names people use for the same place, so "US" and "United States" are one region.
+const PLACE_ALIASES = [
+	[/^(us|u\.s\.a?\.?|usa|united states( of america)?|america)$/i, 'united states'],
+	[/^(uk|u\.k\.|united kingdom|great britain|britain|england)$/i, 'united kingdom'],
+	[/^(eu|e\.u\.|european union|europe)$/i, 'european union'],
+	[/^(uae|u\.a\.e\.|united arab emirates)$/i, 'united arab emirates'],
+	[/^(ksa|saudi|saudi arabia|kingdom of saudi arabia)$/i, 'saudi arabia'],
+	[/^(in|bharat|india)$/i, 'india']
+];
+const placeKey = place => {
+	const clean = String(place).trim().replace(/\s+/g, ' ');
+	return PLACE_ALIASES.find(([pattern]) => pattern.test(clean))?.[1] ?? clean.toLowerCase();
+};
+const samePlace = (a, b) => {
+	const x = placeKey(a), y = placeKey(b);
+	return x === y || (x.length > 3 && y.length > 3 && (x.includes(y) || y.includes(x)));
+};
+const uniquePlaces = places => places.filter((place, index) => places.findIndex(other => samePlace(other, place)) === index);
 
 /**
  * Combines the identified product with the owner's context. Returns the merged
@@ -121,11 +139,11 @@ export function reconcileProduct(product, context) {
 	const notes = [];
 	const merged = { ...product, audience: { ...product.audience }, regions: [...(product.regions ?? [])], dataHandled: [...(product.dataHandled ?? [])], sources: { ...(product.sources ?? {}) } };
 	// Regions: the owner's markets and business location both bring their laws into scope.
-	const ownerPlaces = [...splitPlaces(context.regions), ...splitPlaces(context.businessLocation)];
-	const seen = lower(merged.regions);
-	for (const place of ownerPlaces) if (!seen.some(item => item.includes(place.toLowerCase()) || place.toLowerCase().includes(item))) { merged.regions.push(place); seen.push(place.toLowerCase()); }
+	const ownerPlaces = uniquePlaces([...splitPlaces(context.regions), ...splitPlaces(context.businessLocation)]);
+	merged.regions = uniquePlaces(merged.regions);
+	for (const place of ownerPlaces) if (!merged.regions.some(region => samePlace(region, place))) merged.regions.push(place);
 	if (ownerPlaces.length && product.regions?.length) {
-		const siteOnly = product.regions.filter(region => !ownerPlaces.some(place => place.toLowerCase().includes(region.toLowerCase()) || region.toLowerCase().includes(place.toLowerCase())));
+		const siteOnly = uniquePlaces(product.regions).filter(region => !ownerPlaces.some(place => samePlace(place, region)));
 		if (siteOnly.length) notes.push({ field: 'regions', owner: ownerPlaces.join(', '), site: product.regions.join(', '), resolution: `The site also points to ${siteOnly.join(', ')}; its laws are in scope too.` });
 	}
 	merged.businessLocation = context.businessLocation;

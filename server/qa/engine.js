@@ -263,7 +263,17 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		} catch { return undefined; }
 	};
 	const usage = [];
-	const baseModels = createQaModels({ settings, state: state.models, fetchImpl: modelFetch, onUsage: entry => usage.push(entry), log: line => console.warn(`[qa-engine] ${line}`) });
+	// Model outages are told to the owner at once, not only in the final report.
+	const outageNotes = [];
+	const onOutage = ({ role, down, error, retryInMs, downForMs }) => {
+		const name = role === 'jev' ? 'JEV' : 'The reasoning model (the brain)';
+		outageNotes.push(down
+			? `${name} is not responding (${error ?? 'no answer'}). I'll keep testing with the automated checks and try it again in ${Math.round(retryInMs / 60_000) || 1} min; AI journeys wait until it is back.`
+			: `${name} is back after ${Math.max(1, Math.round(downForMs / 60_000))} min; AI testing continues.`);
+		if (down) state.modelOutages = (state.modelOutages ?? 0) + 1;
+	};
+	const sayOutages = async () => { while (outageNotes.length) await say(outageNotes.shift(), { kind: 'qa-step' }).catch(() => {}); };
+	const baseModels = createQaModels({ settings, state: state.models, fetchImpl: modelFetch, onUsage: entry => usage.push(entry), log: line => console.warn(`[qa-engine] ${line}`), onOutage });
 	const router = createRouter({ models: baseModels, log: state.routing });
 	const models = router.models;
 	const flushUsage = async () => {
@@ -766,6 +776,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			const url = scenario.targets[0];
 			const stats = (state.uiWalk ??= {});
 			const before = model.graph.views.length;
+			const clicksBefore = stats.clicks ?? 0;
 			const views = await discoverViews({
 				browser, open: target => openPage(target), prepare: page => dismissOverlays(page, { includeToasts: true, cursor: (target, text) => browser.pointAt(page, target, text) }).catch(() => []),
 				starts: [url], inScope: browser.inScope, deadline, maxScreens: 1, memory: uiMemory,
@@ -781,6 +792,8 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				}
 			});
 			state.coverage.uiViews = (state.coverage.uiViews ?? 0) + views.length;
+			// Controls the walk operated count as exercised controls in the report.
+			state.coverage.interactions += Math.max(0, (stats.clicks ?? 0) - clicksBefore);
 			const found = model.graph.views.length - before;
 			const routes = views.filter(view => view.kind === 'route').length;
 			return { tested: Math.max(1, views.length), evidence: [`${plural(found, 'panel/tab/dialog')} found on ${pathOf(url)}${routes ? `, ${plural(routes, 'new screen')} queued` : ''}.`] };
@@ -791,9 +804,13 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			const left = settings.reasoner.maxCalls - baseModels.state.reasoner.calls;
 			// JEV drives the actions and the reasoner is the brain (QASE_QA_DRIVER=jev, the default).
 			const jevDrives = (settings.driver ?? 'jev') === 'jev' && Boolean(baseModels.jevActionsAvailable?.());
+			// Models down for now (not out of budget): run this journey later, after the other checks.
+			const modelsDown = !jevDrives && !baseModels.reasonerAvailable() && (baseModels.temporarilyDown?.('jev') || baseModels.temporarilyDown?.('reasoner'));
+			if (modelsDown && !scenario.deferredForModels) return { defer: 'The AI models are not responding; this journey runs again at the end.' };
 			if ((settings.driver ?? 'jev') === 'jev' && !jevDrives && !state.jevDriverNoted) {
 				state.jevDriverNoted = true;
-				limitation('execute', `JEV could not drive the browser actions (${baseModels.state.jev.enabled ? baseModels.state.jev.lastError ?? 'JEV action budget reached' : 'no JEV key configured'}); the reasoning model drove them instead.`);
+				const why = baseModels.state.jev.enabled ? baseModels.state.jev.lastError ?? 'JEV action budget reached' : 'no JEV key configured';
+				limitation('execute', baseModels.reasonerAvailable() ? `JEV could not drive the browser actions (${why}); the reasoning model drove them instead.` : `JEV could not drive the browser actions (${why}), and the reasoning model was unavailable too.`);
 			}
 			if (jevDrives) {
 				router.decide('action', { reason: `JEV chooses every action in "${scenario.goal}"; the brain (${baseModels.reasonerAvailable() ? 'reasoner' : 'unavailable'}) reviews each new screen.` });
@@ -884,6 +901,14 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			const unit = units[scenario.unit];
 			if (!unit) { scenario.state = 'unsupported'; scenario.reason = `No executor for "${scenario.unit}".`; return; }
 			const result = await unit(scenario, deadline) ?? {};
+			if (result.defer && !stopped()) {
+				// Back of the queue: it runs after the remaining checks, when the model may be back.
+				scenario.state = 'pending';
+				scenario.deferredForModels = true;
+				scenario.phase = 'site';
+				scenario.reason = result.defer;
+				return;
+			}
 			scenario.tested = result.tested ?? 0;
 			scenario.evidence = (result.evidence ?? []).slice(0, 12).map(text => redact(session.id, String(text).slice(0, 400)));
 			const added = state.candidates.length - before;
@@ -902,6 +927,11 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			}
 		} finally {
 			currentScenario = undefined;
+			await sayOutages();
+			if (scenario.state === 'pending') {
+				await activityLog.end(scenario.activityId, 'blocked', `Deferred · ${scenario.reason}`, { outcome: 'deferred' });
+				return;
+			}
 			scenario.endedAt = Date.now();
 			const crashed = scenario.state === 'inconclusive' && /executor failed/.test(scenario.reason ?? '');
 			await activityLog.end(scenario.activityId, crashed ? 'failed' : ACTIVITY_STATUS[scenario.state] ?? 'done',

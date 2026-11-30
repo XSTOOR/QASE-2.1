@@ -148,3 +148,22 @@ test('model settings: reasoning model only, and a SearXNG base URL', () => {
 	assert.equal(sqaModelSettings(settings, { QASE_SQA_MAX_TURNS: '9999' }).maxTurns, 200);
 	assert.ok(!JSON.stringify(model).includes('jev'), 'JEV is never part of compliance testing');
 });
+
+test('one problem that breaks several laws is one finding naming every law', () => {
+	const sqa = { ...fresh(), product: { name: 'Bright' },
+		frameworks: [{ id: 'F1', name: 'EU GDPR' }, { id: 'F2', name: 'California CCPA' }, { id: 'F3', name: 'WCAG 2.2' }],
+		requirements: [
+			{ id: 'R1', frameworkId: 'F1', clause: 'Art. 7', title: 'Consent before tracking', check: 'c', status: 'fail', severity: 'high', evidenceIds: ['E1'] },
+			{ id: 'R2', frameworkId: 'F2', clause: '1798.120', title: 'Consent before tracking', check: 'c', status: 'fail', severity: 'critical', evidenceIds: ['E1'] },
+			{ id: 'R3', frameworkId: 'F3', clause: '1.1.1', title: 'Images have text alternatives', check: 'alt', status: 'fail', severity: 'high' }
+		],
+		evidence: [{ id: 'E1', title: '_ga before consent', detail: 'cookie', urls: ['https://b.test/'] }] };
+	const findings = requirementFindings({ targetUrl: 'https://b.test/', sqa });
+	assert.equal(findings.length, 2);
+	const consent = findings.find(item => item.requirementIds.length === 2);
+	assert.deepEqual(consent.requirementIds, ['R1', 'R2']);
+	assert.equal(consent.severity, 'critical', 'the most severe law decides');
+	assert.match(consent.title, /^Consent before tracking — 2 laws: EU GDPR Art\. 7; California CCPA 1798\.120/);
+	assert.match(consent.evidence, /EU GDPR[\s\S]*California CCPA/);
+	assert.equal(buildSqaReport({ targetUrl: 'https://b.test/', sqa }).counts.fail, 3, 'the report still counts each law');
+});

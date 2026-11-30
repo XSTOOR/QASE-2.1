@@ -151,3 +151,18 @@ test('the finished report carries everything a founder and the Studio handoff ne
 	assert.match(markdown, /R1/);
 	assert.doesNotMatch(markdown, /undefined/);
 });
+
+test('the verdict never says "ready to grow" next to must-fix changes, and a measured-only score is labelled', async () => {
+	const { buildFounderReport } = await import('./report.js');
+	const { createFounderRunState } = await import('./engine.js');
+	const state = createFounderRunState({});
+	state.business = { name: 'Bright' };
+	// Mostly good measured signals, one missing heavy one (HTTPS) → a high score with a "do now" item.
+	state.signals = Object.keys(SIGNAL_KINDS).map((kind, index) => ({ id: `S${index + 1}`, kind, status: kind === 'trust.https' ? 'missing' : 'good', title: SIGNAL_KINDS[kind].title, detail: 'x' }));
+	const report = buildFounderReport({ targetUrl: 'https://bright.example/', founder: state });
+	assert.ok(report.readiness >= 80, `score ${report.readiness}`);
+	assert.ok(report.counts.now >= 1);
+	assert.equal(report.verdict, 'polish');
+	assert.equal(report.basis, 'measured');
+	assert.match(report.summary, /measured signals only/);
+});

@@ -65,19 +65,36 @@ export function buildSqaReport(session) {
 }
 
 /** Failed and partial requirements as findings, so the Findings tab and fix prompts work. */
+/**
+ * Open findings for the Bugs board. One problem that breaks several laws (no
+ * cookie consent: GDPR, CCPA, DPDP…) is ONE finding that names every law and
+ * clause, not one per law; the report still scores each law separately.
+ */
 export function requirementFindings(session) {
 	const state = session.sqa;
-	return state.requirements.filter(item => ['fail', 'partial'].includes(item.status)).map(item => {
-		const framework = state.frameworks.find(entry => entry.id === item.frameworkId);
-		const evidence = item.evidenceIds?.map(id => state.evidence.find(entry => entry.id === id)).filter(Boolean) ?? [];
+	const RANK = ['critical', 'high', 'medium', 'low', 'info'];
+	const groups = new Map();
+	for (const item of state.requirements.filter(entry => ['fail', 'partial'].includes(entry.status))) {
+		const key = `${String(item.title).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}|${item.status}`;
+		if (!groups.has(key)) groups.set(key, []);
+		groups.get(key).push(item);
+	}
+	return [...groups.values()].map(items => {
+		const [item] = items;
+		const frameworks = items.map(entry => ({ entry, framework: state.frameworks.find(candidate => candidate.id === entry.frameworkId) }));
+		const evidenceIds = [...new Set(items.flatMap(entry => entry.evidenceIds ?? []))];
+		const evidence = evidenceIds.map(id => state.evidence.find(entry => entry.id === id)).filter(Boolean);
+		const severity = items.map(entry => (entry.status === 'partial' && entry.severity === 'critical' ? 'high' : entry.severity)).sort((a, b) => RANK.indexOf(a) - RANK.indexOf(b))[0];
+		const laws = frameworks.map(({ entry, framework }) => `${framework?.name ?? 'Compliance'} ${entry.clause}`.trim());
 		return {
-			title: `${framework?.name ?? 'Compliance'} ${item.clause}: ${item.title}`.slice(0, 240),
-			severity: item.status === 'partial' && item.severity === 'critical' ? 'high' : item.severity,
+			title: (items.length === 1 ? `${laws[0]}: ${item.title}` : `${item.title} — ${laws.length} laws: ${laws.join('; ')}`).slice(0, 240),
+			severity,
 			category: 'compliance', url: item.url || evidence.flatMap(entry => entry.urls)[0] || session.targetUrl,
 			steps: [`Open ${item.url || session.targetUrl}`, `Check: ${item.check}`],
 			expected: item.check, actual: item.observed || evidence.map(entry => entry.detail).join(' | ') || 'Not met.',
-			evidence: [framework ? `Framework: ${framework.name}${framework.url ? ` (${framework.url})` : ''}` : '', ...evidence.map(entry => `${entry.id} ${entry.title}: ${entry.detail}`)].filter(Boolean).join('\n'),
-			fix: item.fix, artifactId: evidence.find(entry => entry.artifactId)?.artifactId, requirementId: item.id
+			evidence: [...frameworks.filter(({ framework }) => framework).map(({ framework }) => `Framework: ${framework.name}${framework.url ? ` (${framework.url})` : ''}`), ...evidence.map(entry => `${entry.id} ${entry.title}: ${entry.detail}`)].join('\n'),
+			fix: item.fix, artifactId: evidence.find(entry => entry.artifactId)?.artifactId,
+			requirementId: item.id, requirementIds: items.map(entry => entry.id)
 		};
 	});
 }

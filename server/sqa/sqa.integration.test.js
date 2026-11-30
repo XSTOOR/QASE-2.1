@@ -113,3 +113,27 @@ test('the owner\'s context steers the assessment without replacing what the agen
 		assert.ok(session.messages.some(message => /Your context and the site differ/.test(message.text)));
 	} finally { await lab.close(); }
 });
+
+test('a short model-server outage is waited out instead of dropping the AI assessment', { timeout: 600_000 }, async () => {
+	const lab = await startQaLab();
+	const model = await startScriptedModel({ failFirst: 3 });
+	const restore = stubWebSearch();
+	const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sqa-ws-'));
+	try {
+		const { session, runStore, artifactStore } = harness(`${lab.url}edu/`);
+		const settings = { reasoner: { enabled: true, model: 'scripted-analyst', baseUrl: model.url, apiKey: 'test-key' } };
+		await runSqaEngine({ session, runStore, record: {}, env: ENV, settings, artifactStore, rootDir });
+		const state = session.sqa;
+		assert.equal(session.status, 'done');
+		assert.ok(model.log.filter(entry => entry.failed).length === 3, 'the outage happened');
+		assert.ok(!state.product.heuristic, 'the product was still identified by the model, not by the keyword fallback');
+		assert.match(state.product.subcategory, /Online live classes/);
+		assert.ok(!state.frameworks.every(item => item.baseline), 'the frameworks were still researched');
+		// The SDK retries some failures itself; whenever QASE had to wait one out, the owner was told.
+		if (state.modelRetries) assert.ok(session.messages.some(item => /model server returned an error/.test(item.text ?? '')), 'the owner was told at once');
+	} finally {
+		restore();
+		await model.close();
+		await lab.close();
+	}
+});

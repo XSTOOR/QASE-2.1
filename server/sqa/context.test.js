@@ -118,3 +118,11 @@ test('context rows skip empty answers', () => {
 	assert.deepEqual(contextRows(undefined), []);
 	assert.deepEqual(contextRows(normalizeSqaContext({ regions: 'EU' })).map(([label]) => label), ['Users are in']);
 });
+
+test('the same region written two ways is one region, not a difference', () => {
+	const { product: merged, notes } = reconcileProduct(product({ regions: ['India', 'US'] }), normalizeSqaContext({ businessLocation: 'India', regions: 'India, United States' }));
+	assert.deepEqual(merged.regions, ['India', 'US']);
+	assert.ok(!notes.some(note => note.field === 'regions'), 'US and United States are the same');
+	const eu = reconcileProduct(product({ regions: ['EU', 'UK'] }), normalizeSqaContext({ regions: 'European Union, United Kingdom, Singapore' })).product.regions;
+	assert.deepEqual(eu, ['EU', 'UK', 'Singapore']);
+});

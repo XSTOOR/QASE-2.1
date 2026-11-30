@@ -99,18 +99,47 @@ export function parseModelJson(text) {
  * Creates the per-run model layer. `state` is persisted run state; usage
  * survives restarts so budgets stay honest across a resume.
  */
-export function createQaModels({ settings = qaModelSettings(), state = {}, fetchImpl = fetch, onUsage, log = () => {} } = {}) {
+export function createQaModels({ settings = qaModelSettings(), state = {}, fetchImpl = fetch, onUsage, log = () => {}, onOutage = () => {}, now = Date.now } = {}) {
 	state.reasoner ??= { model: settings.reasoner.model, calls: 0, failures: 0, inputTokens: 0, outputTokens: 0 };
 	state.jev ??= { model: settings.jev.model, calls: 0, failures: 0, inputTokens: 0, outputTokens: 0 };
 	state.reasoner.enabled = settings.reasoner.enabled;
 	state.jev.enabled = settings.jev.enabled;
 	// Consecutive failures open a circuit so a dead gateway costs seconds, not minutes.
+	// The circuit is not permanent: after a cool-down (1 min, doubling to 8 min) one
+	// call probes again, so a short gateway outage does not remove AI from the rest
+	// of the run. onOutage reports when a model goes down and when it is back.
 	const circuit = { reasoner: 0, jev: 0 };
+	const outage = { reasoner: undefined, jev: undefined };
+	const COOL_DOWN_MS = settings.outageCoolDownMs ?? 60_000;
+	const closed = role => {
+		if (circuit[role] < 3) return true;
+		const down = outage[role];
+		return Boolean(down) && now() - down.probeAt >= down.coolDown;
+	};
+	const opened = (role, error) => {
+		if (circuit[role] < 3) return;
+		const down = outage[role];
+		if (!down) {
+			outage[role] = { since: now(), probeAt: now(), coolDown: COOL_DOWN_MS, error: state[role].lastError, httpStatus: error?.httpStatus };
+			state[role].outages = (state[role].outages ?? 0) + 1;
+			onOutage({ role, down: true, error: state[role].lastError, httpStatus: error?.httpStatus, retryInMs: COOL_DOWN_MS });
+		} else {
+			down.probeAt = now();
+			down.coolDown = Math.min(down.coolDown * 2, 8 * COOL_DOWN_MS);
+		}
+	};
+	const recovered = role => {
+		circuit[role] = 0;
+		const down = outage[role];
+		if (!down) return;
+		outage[role] = undefined;
+		onOutage({ role, down: false, downForMs: now() - down.since });
+	};
 
-	const reasonerAvailable = () => settings.reasoner.enabled && circuit.reasoner < 3 &&
+	const reasonerAvailable = () => settings.reasoner.enabled && closed('reasoner') &&
 		state.reasoner.calls < settings.reasoner.maxCalls &&
 		state.reasoner.inputTokens + state.reasoner.outputTokens < settings.reasoner.maxTokens;
-	const jevAvailable = () => settings.jev.enabled && circuit.jev < 3 && state.jev.calls < settings.jev.maxCalls;
+	const jevAvailable = () => settings.jev.enabled && closed('jev') && state.jev.calls < settings.jev.maxCalls;
 	// Exploration actions stop before the triage reserve, so findings can always be verified.
 	const jevActionsAvailable = () => jevAvailable() && state.jev.calls < settings.jev.maxCalls - (settings.jev.triageReserve ?? 0);
 
@@ -166,6 +195,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 		state[role].failures++;
 		state[role].lastError = String(error?.message || error).slice(0, 300);
 		circuit[role]++;
+		opened(role, error);
 		log(`${role === 'jev' ? 'JEV' : 'Reasoner'} ${purpose} attempt ${attempt + 1} failed: ${state[role].lastError}`);
 	}
 
@@ -177,6 +207,8 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 		jevAvailable,
 		jevActionsAvailable,
 		driver: settings.driver ?? 'jev',
+		/** True while a model is down but will be retried (not out of budget, not unconfigured). */
+		temporarilyDown: role => Boolean(outage[role]),
 		threshold: settings.threshold ?? 0.7,
 		band: settings.band ?? 0.5,
 		// Vision is used only after the run's self-check proved the model reads images (visionOk).
@@ -198,7 +230,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 					state.reasoner.inputTokens += inputTokens;
 					state.reasoner.outputTokens += outputTokens;
 					onUsage?.({ model: settings.reasoner.model, inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, estimated: !usage.prompt_tokens && !usage.input_tokens });
-					circuit.reasoner = 0;
+					recovered('reasoner');
 					const message = body?.choices?.[0]?.message ?? {};
 					const text = typeof message.content === 'string' ? message.content
 						: Array.isArray(message.content) ? message.content.map(part => part?.text ?? '').join('') : '';
@@ -226,7 +258,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 				state.jev.calls++;
 				try {
 					const answers = await jevRequest(context, questions, signal);
-					circuit.jev = 0;
+					recovered('jev');
 					return answers;
 				} catch (error) {
 					if (signal?.aborted) throw signal.reason;

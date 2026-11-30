@@ -229,6 +229,11 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 		if (model.enabled) {
 			agent = createComplianceAgent({
 				session, model, rootDir,
+				// A model-server blip is waited out; the owner hears about it once, not at the end.
+				onTransient: ({ error, retryInMs, retry }) => {
+					state.modelRetries = (state.modelRetries ?? 0) + 1;
+					if (retry === 1) void say(`The AI model server returned an error (${error}). Retrying in ${Math.round(retryInMs / 1000)} s; the assessment continues either way.`).catch(() => {});
+				},
 				tools: [...browse.tools, recordProductTool(state), selectFrameworksTool(state), defineRequirementsTool(state), recordResultTool(state), finishTool(state)],
 				onUsage: usage => { state.models.reasoner.calls++; void flushUsage({ ...usage, model: model.model }); },
 				onPart: part => { if (part.type === 'reasoning' || part.type === 'chat_text') void progress(String(part.content).replace(/\s+/g, ' ').slice(-150)); },
@@ -420,7 +425,10 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 			return `${plural(state.requirements.length - left, 'requirement')} decided${left ? `, ${left} not tested` : ''}`;
 		});
 		const tested = state.requirements.filter(item => item.decidedBy === 'agent').length;
-		await say(`Browser testing done: I checked ${plural(tested, 'requirement')} by using the product.`, { id: `sqa-test-${state.startedAt}` });
+		await say(tested ? `Browser testing done: I checked ${plural(tested, 'requirement')} by using the product.`
+			: !state.requirements.some(item => item.method === 'browser') ? 'Nothing was left for browser testing: the measured checks decided every requirement.'
+			: agent ? 'Browser testing did not check any requirement: the reasoning model did not respond. The measured checks decided the rest.'
+				: 'Browser testing of the remaining requirements needs the reasoning model, which is not configured; the measured checks decided the rest.', { id: `sqa-test-${state.startedAt}` });
 	} catch (error) {
 		if (error?.policyBlocked) limitation('open', error.message);
 		else if (error?.expected) limitation('open', 'The product could not be loaded, so nothing could be assessed.');
@@ -461,9 +469,24 @@ export async function runSqaEngine({ session, runStore, record, signal, env = pr
 		await syncTodos();
 		await persist({ checkpoint: true });
 		await runStore.commit(session, 'report', { report });
-		const ordered = [...findings].sort((a, b) => ['critical', 'high', 'medium', 'low', 'info'].indexOf(a.severity) - ['critical', 'high', 'medium', 'low', 'info'].indexOf(b.severity));
-		for (const finding of ordered.slice(0, 10)) await say(`**${finding.severity.toUpperCase()}** · ${finding.title}`, { kind: 'qa-finding', id: `qaf-${finding.id}` });
-		if (ordered.length > 10) await say(`…and ${plural(ordered.length - 10, 'more gap')} in the SQA tab and the report.`, { id: `sqa-more-${report.ts}` });
+		// One problem often breaks several laws (cookies before consent: GDPR, CCPA, DPDP…).
+		// The chat lists each problem once with the laws it affects; the report keeps one row per law.
+		const RANK = ['critical', 'high', 'medium', 'low', 'info'];
+		const groups = [];
+		for (const finding of findings) {
+			const requirements = (finding.requirementIds ?? [finding.requirementId]).map(id => state.requirements.find(item => item.id === id)).filter(Boolean);
+			const key = String(requirements[0]?.title ?? finding.title).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+			let group = groups.find(item => item.key === key);
+			if (!group) groups.push(group = { key, title: requirements[0]?.title ?? finding.title, severity: finding.severity, frameworks: [], id: finding.id });
+			if (RANK.indexOf(finding.severity) < RANK.indexOf(group.severity)) group.severity = finding.severity;
+			for (const requirement of requirements) {
+				const name = state.frameworks.find(item => item.id === requirement.frameworkId)?.name?.replace(/\s*\(.*\)$/, '');
+				if (name && !group.frameworks.includes(name)) group.frameworks.push(name);
+			}
+		}
+		groups.sort((a, b) => RANK.indexOf(a.severity) - RANK.indexOf(b.severity) || b.frameworks.length - a.frameworks.length);
+		for (const group of groups.slice(0, 10)) await say(`**${group.severity.toUpperCase()}** · ${group.title}${group.frameworks.length ? ` — ${group.frameworks.slice(0, 4).join(', ')}${group.frameworks.length > 4 ? ` +${group.frameworks.length - 4}` : ''}` : ''}`, { kind: 'qa-finding', id: `qaf-${group.id}` });
+		if (groups.length > 10) await say(`…and ${plural(groups.length - 10, 'more gap')} in the SQA tab and the report.`, { id: `sqa-more-${report.ts}` });
 		await say(report.summary, { kind: 'sqa-report', id: `sqa-report-${report.ts}` });
 		await runStore.setStatus(session, 'done');
 	} catch (error) {

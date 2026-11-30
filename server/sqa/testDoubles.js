@@ -26,12 +26,15 @@ export async function startSearchStub(results = SEARCH_RESULTS) {
 }
 
 /** An OpenAI-compatible streaming server that plays the compliance analyst. */
-export async function startScriptedModel() {
+export async function startScriptedModel({ failFirst = 0 } = {}) {
 	const log = [];
+	let failures = failFirst;
 	const server = http.createServer((request, response) => {
 		let raw = '';
 		request.on('data', chunk => { raw += chunk; });
 		request.on('end', () => {
+			// Simulates a gateway outage: the first `failFirst` requests get 502.
+			if (failures > 0) { failures--; log.push({ failed: 502 }); response.writeHead(502, { 'content-type': 'text/plain' }); return response.end('Bad Gateway'); }
 			const body = JSON.parse(raw || '{}');
 			const tools = (body.tools ?? []).map(item => item.function?.name);
 			const messages = body.messages ?? [];

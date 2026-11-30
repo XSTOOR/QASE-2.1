@@ -43,7 +43,9 @@ export function stageModelSettings(settings, env = process.env, prefix = 'SQA') 
  * onPart(part): every SDK stream part (for activities and the live strip).
  * onUsage(usage): provider-reported or estimated token usage.
  */
-export function createStageAgent({ session, model, tools, onPart = () => {}, onUsage = () => {}, onWebResult = () => {}, onToolResult = () => {}, rootDir }) {
+const TRANSIENT = /\b(5\d\d|429)\b|timed? ?out|timeout|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|network|overloaded|bad gateway|service unavailable/i;
+
+export function createStageAgent({ session, model, tools, onPart = () => {}, onUsage = () => {}, onWebResult = () => {}, onToolResult = () => {}, onTransient, rootDir }) {
 	const rootPath = path.join(rootDir ?? path.join(process.cwd(), '.qase', 'workspaces'), session.id);
 	fs.mkdirSync(rootPath, { recursive: true });
 	const configuration = createNodeProviderConfiguration({ provider: 'custom', model: model.model, apiKey: model.apiKey, baseUrl: model.baseUrl, reasoningLevel: model.reasoning, maxTurns: model.maxTurns });
@@ -113,6 +115,9 @@ export function createStageAgent({ session, model, tools, onPart = () => {}, onU
 			runtime.clearConversation();
 			let error;
 			let turns = 0;
+			// A gateway blip (5xx, 429, timeout, dropped connection) is waited out with
+			// backoff instead of spending the stage's nudges in the same second.
+			let transientRetries = 0;
 			for (let attempt = 0; attempt <= nudges && !isDone() && Date.now() < deadline; attempt++) {
 				const controller = new AbortController();
 				const timer = setTimeout(() => controller.abort(new Error('stage deadline')), Math.max(1000, deadline - Date.now()));
@@ -135,6 +140,17 @@ export function createStageAgent({ session, model, tools, onPart = () => {}, onU
 					signal?.removeEventListener('abort', stop);
 				}
 				if (error && /401|403|api key|unauthori[sz]ed|model .*not found|base url/i.test(error)) break; // not recoverable by retrying
+				if (error && !isDone() && transientRetries < 4 && TRANSIENT.test(error)) {
+					const wait = Math.min(2000 * 2 ** transientRetries, Math.max(0, deadline - Date.now() - 5000));
+					if (wait <= 0) break;
+					transientRetries++;
+					onTransient?.({ error, retryInMs: wait, retry: transientRetries });
+					await new Promise(resolve => { const timer = setTimeout(resolve, wait); timer.unref?.(); signal?.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true }); });
+					if (signal?.aborted) throw signal.reason;
+					error = undefined;
+					if (!turns) runtime.clearConversation(); // nothing was answered: start the stage cleanly
+					attempt--; // the retry does not use up a nudge
+				}
 			}
 			allowed = new Set();
 			return { done: isDone(), error, turns };

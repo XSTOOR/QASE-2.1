@@ -1,0 +1,64 @@
+/**
+ * A model gateway outage does not remove AI from the rest of the run: after a
+ * cool-down one call probes again, and the owner is told when it goes down and
+ * when it is back.
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createQaModels, qaModelSettings } from './models.js';
+
+function setup(statuses) {
+	let clock = 1_000_000;
+	const events = [];
+	const calls = [];
+	const settings = qaModelSettings({ QASE_API_KEY: 'test-key', QASE_REASONER_BASE_URL: 'https://llm.test/v1' }, {});
+	settings.outageCoolDownMs = 60_000;
+	const fetchImpl = async url => {
+		calls.push(url);
+		const status = statuses.length ? statuses.shift() : 200;
+		if (status !== 200) return new Response('bad gateway', { status });
+		return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 3, completion_tokens: 1 } }), { status: 200, headers: { 'content-type': 'application/json' } });
+	};
+	const models = createQaModels({ settings, state: {}, fetchImpl, now: () => clock, onOutage: event => events.push(event) });
+	return { models, events, calls, advance: ms => { clock += ms; } };
+}
+
+test('three gateway failures pause the model, the owner is told, and it is probed again after the cool-down', async () => {
+	const { models, events, calls, advance } = setup([502, 502, 502, 502]);
+	// Retries are real sleeps; keep them short by stubbing setTimeout delays.
+	const originalSetTimeout = globalThis.setTimeout;
+	globalThis.setTimeout = (fn, _ms, ...args) => originalSetTimeout(fn, 0, ...args);
+	try {
+		assert.equal(await models.chat([{ role: 'user', content: 'hi' }]), undefined);
+		assert.equal(calls.length, 3);
+		assert.equal(models.reasonerAvailable(), false, 'paused after three failures');
+		assert.equal(models.temporarilyDown('reasoner'), true);
+		assert.deepEqual(events.map(event => [event.role, event.down]), [['reasoner', true]]);
+		assert.match(events[0].error, /502/);
+
+		advance(30_000);
+		assert.equal(models.reasonerAvailable(), false, 'still cooling down');
+		advance(30_000);
+		assert.equal(models.reasonerAvailable(), true, 'probe allowed after the cool-down');
+		assert.equal(await models.chat([{ role: 'user', content: 'hi' }]), undefined, 'the probe fails');
+		assert.equal(calls.length, 4, 'one probe, not three retries');
+		advance(60_000);
+		assert.equal(models.reasonerAvailable(), false, 'the cool-down doubled');
+		advance(60_000);
+		const answer = await models.chat([{ role: 'user', content: 'hi' }]);
+		assert.equal(answer.text, 'ok');
+		assert.equal(models.temporarilyDown('reasoner'), false);
+		assert.deepEqual(events.map(event => [event.role, event.down]), [['reasoner', true], ['reasoner', false]], 'one "down" and one "back" notice');
+		assert.equal(models.reasonerAvailable(), true);
+	} finally { globalThis.setTimeout = originalSetTimeout; }
+});
+
+test('a single failure does not pause the model', async () => {
+	const { models, events } = setup([502]);
+	const originalSetTimeout = globalThis.setTimeout;
+	globalThis.setTimeout = (fn, _ms, ...args) => originalSetTimeout(fn, 0, ...args);
+	try {
+		assert.equal((await models.chat([{ role: 'user', content: 'hi' }])).text, 'ok');
+		assert.deepEqual(events, []);
+	} finally { globalThis.setTimeout = originalSetTimeout; }
+});

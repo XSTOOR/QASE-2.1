@@ -243,6 +243,11 @@ export async function runFounderEngine({ session, runStore, record, signal, env 
 		if (model.enabled) {
 			agent = createStageAgent({
 				session, model, rootDir,
+				// A model-server blip is waited out; the owner hears about it once, not at the end.
+				onTransient: ({ error, retryInMs, retry }) => {
+					state.modelRetries = (state.modelRetries ?? 0) + 1;
+					if (retry === 1) void say(`The AI model server returned an error (${error}). Retrying in ${Math.round(retryInMs / 1000)} s; the assessment continues either way.`).catch(() => {});
+				},
 				tools: [...browse.tools, recordBusinessTool(state), recordMarketTool(state), recordJourneyTool(state), scoreLensTool(state), recordRecommendationsTool(state), finishTool(state)],
 				onUsage: usage => { state.models.reasoner.calls++; void flushUsage({ ...usage, model: model.model }); },
 				onPart: part => { if (part.type === 'reasoning' || part.type === 'chat_text') void progress(String(part.content).replace(/\s+/g, ' ').slice(-150)); },

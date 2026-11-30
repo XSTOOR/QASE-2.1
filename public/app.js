@@ -4470,7 +4470,7 @@ function sqaViewActions() {
 	const session = state.session;
 	return {
 		artifactUrl: id => `/api/sessions/${encodeURIComponent(session.id)}/artifacts/${encodeURIComponent(id)}`,
-		findingFor: requirementId => session.findings?.find(item => item.requirementId === requirementId),
+		findingFor: requirementId => session.findings?.find(item => item.requirementId === requirementId || item.requirementIds?.includes(requirementId)),
 		onOpenFinding: finding => openFindingDetail(finding.id),
 		onDownloadPdf: async () => { try { await downloadReportPdf('qase-compliance-report.pdf'); } catch (error) { exportError(error, 'The PDF export failed.'); } },
 		onDownloadMarkdown: async () => {

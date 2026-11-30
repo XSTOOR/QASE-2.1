@@ -86,6 +86,36 @@ export function normalizeFindingStatus(finding) {
 }
 
 let saveTimer;
+
+/*
+ * Serialized sessions, reused between saves. A history of thousands of runs
+ * (matrix runs create one per device and test case) made every save
+ * re-serialize everything: ~100 MB of JSON, synchronously, several times a
+ * second while a run was active. A session is re-serialized only when it
+ * changed (every change goes through emit(), which marks it dirty), or is
+ * live. As a safety net against a change that skipped emit(), everything is
+ * re-serialized at least every SERIALIZE_REFRESH_MS while no run is active.
+ */
+const serialized = new Map();
+const dirty = new Set();
+const SERIALIZE_REFRESH_MS = 120_000;
+let fullSerializeAt = 0;
+
+function serializeSessions() {
+	const full = live.size === 0 && Date.now() - fullSerializeAt > SERIALIZE_REFRESH_MS;
+	if (full) fullSerializeAt = Date.now();
+	const parts = [];
+	for (const [id, session] of sessions) {
+		const cached = serialized.get(id);
+		if (!full && cached && cached.session === session && !dirty.has(id) && !live.has(id)) { parts.push(cached.json); continue; }
+		const json = JSON.stringify(session);
+		serialized.set(id, { session, json });
+		parts.push(json);
+	}
+	for (const id of serialized.keys()) if (!sessions.has(id)) serialized.delete(id);
+	dirty.clear();
+	return `[${parts.join(',')}]`;
+}
 const windowsRenameDelays = [10, 25, 50];
 
 function replaceSessionFile(temporary, target) {
@@ -110,7 +140,7 @@ function persistNow({ strict = false } = {}) {
 		// nonce because a killed/corrupted process can leave its old PID path as
 		// a directory; PID reuse must never disable all future persistence.
 		tmp = `${stateFile}.tmp-${process.pid}-${randomUUID()}`;
-		fs.writeFileSync(tmp, JSON.stringify([...sessions.values()], undefined, '\t'), { mode: 0o600 });
+		fs.writeFileSync(tmp, serializeSessions(), { mode: 0o600 });
 		replaceSessionFile(tmp, stateFile);
 	} catch (error) {
 		if (tmp) {
@@ -588,6 +618,7 @@ const EPHEMERAL = new Set(['frame', 'cursor', 'reasoning', 'message_delta', 'tur
 export function emit(session, type, payload = {}, { durable = false } = {}) {
 	if (!EPHEMERAL.has(type)) {
 		session.updatedAt = Date.now();
+		dirty.add(session.id);
 		if (durable) flushSessions({ strict: true }); else persistSoon();
 	}
 	bus.emit(session.id, { type, sessionId: session.id, ts: Date.now(), ...payload });
