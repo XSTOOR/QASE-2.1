@@ -60,3 +60,68 @@ export async function startLayoutFixtureServer() {
 	await new Promise(resolve => server.listen(PORT, '127.0.0.1', resolve));
 	return server;
 }
+
+// --- #22118: 20-scenario matrix fixtures ---
+
+const matrixPages = {
+	'/m/hidden': `<!doctype html><html><head><style>
+		#hidden-button { display: none; }
+	</style></head><body>
+		<div><button id="hidden-button">Never Visible</button><button id="visible-button">Visible</button></div>
+	</body></html>`,
+	'/m/container-escape': `<!doctype html><html><head><style>
+		.outer { width: 300px; height: 60px; overflow: visible; position: relative; }
+		#escapee { position: absolute; left: 0; top: 0; width: 600px; height: 40px; }
+	</style></head><body>
+		<div class="outer"><div id="escapee">Child wider than its container</div></div>
+	</body></html>`,
+	'/m/scroll-areas': `<!doctype html><html><head><style>
+		.legit { width: 200px; height: 100px; overflow: auto; }
+		#bad { width: 200px; height: 40px; overflow: hidden; white-space: nowrap; }
+	</style></head><body>
+		<div class="legit"><table><tr><td>Column A</td><td>Column B</td><td>Column C</td><td>Column D</td></tr></table></div>
+		<div id="bad">Content that is genuinely wider than the box and clipped without ellipsis</div>
+	</body></html>`,
+	'/m/flex-grid': `<!doctype html><html><head><style>
+		.flexrow { display: flex; gap: 8px; }
+		.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+		.item { padding: 12px; background: #eee; }
+	</style></head><body>
+		<div class="flexrow"><div class="item">One</div><div class="item">Two</div><div class="item">Three</div></div>
+		<div class="grid"><div class="item">G1</div><div class="item">G2</div><div class="item">G3</div><div class="item">G4</div></div>
+	</body></html>`,
+	'/m/sticky-nav': `<!doctype html><html><head><style>
+		nav { position: sticky; top: 0; background: #fff; border-bottom: 1px solid #ccc; padding: 8px; }
+		.spacer { height: 3000px; }
+	</style></head><body>
+		<nav><button id="nav-home">Home</button><button id="nav-about">About</button></nav>
+		<div class="spacer"><p>Long scrollable content below the sticky nav</p></div>
+	</body></html>`,
+	'/m/animated': `<!doctype html><html><head><style>
+		@keyframes slide { from { transform: translateX(0); } to { transform: translateX(80px); } }
+		#mover { animation: slide 3s ease-in-out infinite alternate; width: 100px; height: 40px; background: #ccf; }
+	</style></head><body>
+		<div id="mover">Animated</div><button id="static-btn">Static</button>
+	</body></html>`,
+	'/m/large-dom': (() => {
+		const items = Array.from({ length: 1200 }, (_, i) => `<button id="btn-${i}">Item ${i}</button>`).join('');
+		return `<!doctype html><html><head><style>.wrap { width: 640px; }</style></head><body><div class="wrap">${items}</div></body></html>`;
+	})(),
+	'/m/misaligned': `<!doctype html><html><head><style>
+		.row button { display: inline-block; vertical-align: top; width: 120px; height: 32px; }
+		#al-off { margin-top: 18px; }
+	</style></head><body>
+		<div class="row"><button id="al-a">A</button><button id="al-b">B</button><button id="al-off" style="margin-top: 18px">Off</button></div>
+	</body></html>`,
+	'/m/password': `<!doctype html><html><head><style>
+		form { width: 300px; }
+		#user, #pass { width: 260px; }
+	</style></head><body>
+		<form><label>User<input id="user" value="user@example.com"></label>
+		<label>Pass<input id="pass" type="password" value="supersecret-value"></label>
+		<button type="submit">Sign in</button></form>
+	</body></html>`,
+};
+
+Object.assign(pages, matrixPages);
+
