@@ -81,7 +81,14 @@ export function normalizeTestCaseInput(input = {}) {
 		// these through testCases.create with source passed explicitly.
 		source: input.source === 'auto' ? 'auto' : 'manual',
 		sourceRunId: typeof input.sourceRunId === 'string' ? input.sourceRunId.slice(0, 128) : null,
-		sourceUrl: typeof input.sourceUrl === 'string' ? input.sourceUrl.slice(0, 2048) : null
+		sourceUrl: typeof input.sourceUrl === 'string' ? input.sourceUrl.slice(0, 2048) : null,
+		// Review lifecycle (DOM Intelligence Phase 10, migration 050): only the
+		// agent path creates drafts; anything else stays 'approved'.
+		reviewStatus: ['draft', 'approved', 'rejected'].includes(input.reviewStatus) ? input.reviewStatus : 'approved',
+		reviewedBy: typeof input.reviewedBy === 'string' ? input.reviewedBy.slice(0, 128) : null,
+		reviewedAt: typeof input.reviewedAt === 'string' ? input.reviewedAt : null,
+		reviewNote: typeof input.reviewNote === 'string' ? input.reviewNote.trim().slice(0, 500) || null : null,
+		domTarget: input.domTarget && typeof input.domTarget === 'object' && !Array.isArray(input.domTarget) ? input.domTarget : null
 	};
 }
 
@@ -108,6 +115,12 @@ function rowToTestCase(row) {
 		source: row.source ?? 'manual',
 		sourceRunId: row.source_run_id ?? row.sourceRunId ?? null,
 		sourceUrl: row.source_url ?? row.sourceUrl ?? null,
+		// Review lifecycle (migration 050): preserved in both storage modes.
+		reviewStatus: row.review_status ?? row.reviewStatus ?? 'approved',
+		reviewedBy: row.reviewed_by ?? row.reviewedBy ?? null,
+		reviewedAt: row.reviewed_at ?? row.reviewedAt ?? null,
+		reviewNote: row.review_note ?? row.reviewNote ?? null,
+		domTarget: row.dom_target ?? row.domTarget ?? null,
 		deleted: Boolean(row.deleted),
 		createdAt: row.created_at ?? row.createdAt ?? null,
 		updatedAt: row.updated_at ?? row.updatedAt ?? null
@@ -178,8 +191,9 @@ export function createLocalTestCaseBackend(options = {}) {
 					: true))
 				.filter((record) => (tag ? (record.tags ?? []).includes(tag) : true))
 				.filter((record) => (environmentId ? (record.environmentIds ?? []).includes(environmentId) : true))
-				.filter((record) => (filters.source ? (record.source ?? 'manual') === filters.source : true))
-				.filter((record) => (filters.sourceRunId ? record.sourceRunId === filters.sourceRunId : true))
+		.filter((record) => (filters.source ? (record.source ?? 'manual') === filters.source : true))
+			.filter((record) => (filters.sourceRunId ? record.sourceRunId === filters.sourceRunId : true))
+			.filter((record) => (filters.reviewStatus ? (record.reviewStatus ?? 'approved') === filters.reviewStatus : true))
 				.sort((left, right) => String(left.caseNumber).localeCompare(String(right.caseNumber)));
 		},
 		async get(_tenant, caseNumber) {
@@ -193,6 +207,14 @@ export function createLocalTestCaseBackend(options = {}) {
 				id: randomUUID(),
 				caseNumber: nextCaseNumber(byCaseNumber),
 				...normalizeTestCaseInput(input),
+				// Review lifecycle (migration 050): drafts start unreviewed;
+				// anything created without an explicit status is approved
+				// (manual + autogen cases are runnable as before).
+				reviewStatus: input.reviewStatus === 'draft' || input.reviewStatus === 'rejected' ? input.reviewStatus : 'approved',
+				reviewedBy: input.reviewedBy ?? null,
+				reviewedAt: input.reviewedAt ?? null,
+				reviewNote: input.reviewNote ?? null,
+				domTarget: input.domTarget ?? null,
 				deleted: false,
 				createdAt: new Date().toISOString(),
 				updatedAt: new Date().toISOString()
@@ -205,6 +227,9 @@ export function createLocalTestCaseBackend(options = {}) {
 			loadFromDisk();
 			const record = byCaseNumber.get(String(caseNumber));
 			if (!record || record.deleted) return null;
+			for (const key of ['reviewStatus', 'reviewedBy', 'reviewedAt', 'reviewNote', 'domTarget']) {
+				if (patch[key] !== undefined) record[key] = patch[key];
+			}
 			if (patch.title !== undefined || patch.description !== undefined
 				|| patch.expected !== undefined || patch.steps !== undefined || patch.tags !== undefined) {
 				const merged = normalizeTestCaseInput({
@@ -215,7 +240,10 @@ export function createLocalTestCaseBackend(options = {}) {
 					tags: patch.tags !== undefined ? patch.tags : record.tags,
 					environmentIds: record.environmentIds
 				});
-				Object.assign(record, merged);
+				// Content-only edit: never touch the review lifecycle or the
+				// DOM target anchor (a rename cannot approve a draft).
+				const { reviewStatus, reviewedBy, reviewedAt, reviewNote, domTarget, ...contentOnly } = merged;
+				Object.assign(record, contentOnly);
 			}
 			if (Array.isArray(patch.addEnvironmentIds)) {
 				const additions = patch.addEnvironmentIds.map((id) => String(id).trim()).filter(Boolean);
@@ -291,6 +319,13 @@ export function createTestCaseService(backend, options = {}) {
 					title: merged.title, description: merged.description, expected: merged.expected,
 					steps: merged.steps, tags: merged.tags
 				});
+				// Content-only patches must NEVER touch the review lifecycle:
+				// a rename cannot approve a draft or strip its domTarget.
+				delete normalizedPatch.reviewStatus;
+				delete normalizedPatch.reviewedBy;
+				delete normalizedPatch.reviewedAt;
+				delete normalizedPatch.reviewNote;
+				delete normalizedPatch.domTarget;
 			}
 			return rowToTestCase(await backend.update(withTenant(), caseNumber, normalizedPatch));
 		},

@@ -62,7 +62,12 @@ export function attachDynamicMonitor({ enabled = false, session, runStore, brows
 		return out;
 	}
 
-	return { captureDynamic, stats, dispose };
+	/** DOM Intelligence Phase 11: read-only access to the cycle reports. */
+	function cycles() {
+		return [...state.cycles];
+	}
+
+	return { captureDynamic, stats, cycles, dispose };
 }
 
 /** Reads the opt-in flag the way the sibling bridges do (default OFF). */

@@ -1760,6 +1760,94 @@ export function createPostgresRunRepository({
 		});
 	}
 
+	/**
+	 * Runtime Diagnostics store (migration 049, DOM Intelligence Engine
+	 * Phase 9): batched diagnostic rows scoped to organization/project/run,
+	 * insert-only per diagnostic id. Additive only. Values are masked at
+	 * collection time; nothing sensitive reaches this layer.
+	 */
+	/**
+	 * Normalizes a runtime-diagnostic record to the persisted shape. Accepts
+	 * BOTH the engine's per-record commit payload shape ({ kind, class, url,
+	 * status, resourceType, stepId, text }) and the flat persisted shape
+	 * ({ diagnosticClass, pageUrl, httpStatus, testStep }) so the dormant
+	 * Postgres wiring cannot hit a field-shape mismatch when enabled
+	 * (reviewer WARN 1, #22033).
+	 */
+	function normalizeRuntimeDiagnostic(record) {
+		if (!record || typeof record !== 'object') return {};
+		return {
+			diagnosticId: record.diagnosticId ?? null,
+			kind: record.kind ?? 'unknown',
+			diagnosticClass: record.diagnosticClass ?? record.class ?? null,
+			severity: record.severity ?? 'info',
+			informational: record.informational !== false,
+			pageUrl: record.pageUrl ?? record.url ?? null,
+			httpStatus: record.httpStatus ?? record.status ?? null,
+			diagnosticStatus: record.diagnosticStatus ?? 'completed',
+			resourceType: record.resourceType ?? null,
+			testStep: record.testStep ?? record.stepId ?? null,
+			text: record.text ?? null,
+			runtimeVersion: record.runtimeVersion ?? '1.0.0',
+			details: record.details ?? {},
+			observedAt: record.observedAt ?? new Date().toISOString(),
+		};
+	}
+
+	async function persistRuntimeDiagnostics({ runId, payload }) {
+		const diagnostics = Array.isArray(payload?.diagnostics) ? payload.diagnostics : [];
+		if (!diagnostics.length) return { inserted: 0, skipped: true, reason: 'no diagnostic records' };
+		return transaction(async client => {
+			let count = 0;
+			const BATCH = 500;
+			for (let start = 0; start < diagnostics.length; start += BATCH) {
+				const batch = diagnostics.slice(start, start + BATCH).map(normalizeRuntimeDiagnostic);
+				const values = [];
+				const params = [tenant.organizationId, tenant.projectId, runId];
+				let placeholder = 4;
+			for (const record of batch) {
+				values.push(`($1,$2,$3,
+					$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++},
+					$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++},$${placeholder++},
+					$${placeholder++},$${placeholder++}::jsonb,$${placeholder++})`);
+				params.push(record.diagnosticId, record.kind, record.diagnosticClass,
+					record.severity, record.informational, record.pageUrl,
+					record.httpStatus, record.diagnosticStatus, record.resourceType, record.testStep,
+					String(record.text ?? '').slice(0, 4000) || null, record.runtimeVersion,
+					JSON.stringify(record.details),
+					record.observedAt);
+			}
+			const result = await client.query(`INSERT INTO qa_runtime_diagnostics
+				(id, organization_id, project_id, run_id, diagnostic_id, diagnostic_kind, diagnostic_class,
+				 severity, informational, page_url, http_status, diagnostic_status, resource_type, test_step, text_content,
+				 runtime_version, details, observed_at)
+					VALUES ${values.join(',').replace(/,?\),\(/g, '),(')}
+					ON CONFLICT (organization_id, project_id, run_id, diagnostic_id) DO NOTHING`,
+					params);
+				count += result.rowCount ?? 0;
+			}
+			return { inserted: count };
+		});
+	}
+
+	async function listRuntimeDiagnostics({ runId, limit = 200 } = {}) {
+		return transaction(async client => {
+			const result = await client.query(`SELECT diagnostic_id, diagnostic_kind, diagnostic_class,
+				severity, informational, page_url, http_status, diagnostic_status, resource_type, test_step, text_content, details, observed_at
+				FROM qa_runtime_diagnostics
+				WHERE organization_id = $1 AND project_id = $2 AND run_id = $3
+				ORDER BY observed_at ASC NULLS LAST
+				LIMIT $4`,
+				[tenant.organizationId, tenant.projectId, runId, boundedInteger(limit, 200, 1, 2000, 'limit')]);
+			return (result.rows ?? []).map(row => ({
+				diagnosticId: row.diagnostic_id, kind: row.diagnostic_kind, diagnosticClass: row.diagnostic_class,
+				severity: row.severity, informational: row.informational, pageUrl: row.page_url,
+				httpStatus: row.http_status, diagnosticStatus: row.diagnostic_status, resourceType: row.resource_type, testStep: row.test_step,
+				text: row.text_content, details: row.details ?? {}, observedAt: epoch(row.observed_at),
+			}));
+		});
+	}
+
 	return {
 		bootstrapTenant,
 		loadAll,
@@ -1785,6 +1873,8 @@ export function createPostgresRunRepository({
 		listDomDiffs,
 		persistDynamicEvents,
 		listDynamicEvents,
+		persistRuntimeDiagnostics,
+		listRuntimeDiagnostics,
 		get pool() {
 			return pool;
 		}

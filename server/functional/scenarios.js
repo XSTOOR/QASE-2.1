@@ -92,6 +92,7 @@ export function generateScenarios(inventory, { testCases = [] } = {}) {
 		throw Object.assign(new Error('Scenario generation needs the interactive inventory array.'), { code: 'FUNCTIONAL_NO_INVENTORY' });
 	}
 	const cases = Array.isArray(testCases) ? testCases : [];
+	// matchTestCase runs inside newScenario; the cases travel via this ref.
 	const scenarios = [];
 	for (const element of inventory) {
 		const templates = TEMPLATES[element.elementType];
@@ -103,11 +104,11 @@ export function generateScenarios(inventory, { testCases = [] } = {}) {
 		for (const template of templates) {
 			const applicable = applicableTo(element, template.interaction);
 			if (!applicable.reasons.length) {
-				scenarios.push(newScenario(element, template, {}));
+				scenarios.push(newScenario(element, template, { cases }));
 				continue;
 			}
 			if (applicable.hard) continue; // genuinely not applicable: never generated
-			scenarios.push(newScenario(element, template, { applicability: applicable.reasons }));
+			scenarios.push(newScenario(element, template, { applicability: applicable.reasons, cases }));
 		}
 	}
 	return scenarios;
@@ -137,9 +138,9 @@ function applicableTo(element, interaction) {
 	return { reasons, hard };
 }
 
-function newScenario(element, template, { reason, applicability } = {}) {
+function newScenario(element, template, { reason, applicability, cases = [] } = {}) {
 	scenarioSeq += 1;
-	const approved = matchTestCase(element);
+	const approved = matchTestCase(element, cases);
 	const expected = approved?.expected ?? template.expected ?? null;
 	return {
 		scenarioId: `fs-${scenarioSeq}`,
@@ -164,7 +165,26 @@ function newScenario(element, template, { reason, applicability } = {}) {
 	};
 }
 
-/** Matches an approved QASE test case to an element by selector or name. */
-function matchTestCase(element) {
-	return null; // wired in Phase 7.5 against the real plan-item shape
+/**
+ * Matches an inventory element against the supplied test cases (Phase 10:
+ * approved DOM-generated cases carry a domTarget anchor; classic cases
+ * match by accessible name). Returns the matched case or null.
+ */
+function matchTestCase(element, cases) {
+	for (const record of cases) {
+		if (!record) continue;
+		const target = record.domTarget;
+		if (target?.cssSelector && target.cssSelector === (element.cssSelector ?? '')) return record;
+		if (target?.accessibleName && target.tagName === element.tagName
+			&& String(target.accessibleName).toLowerCase() === String(element.accessibleName ?? '').toLowerCase()) return record;
+	}
+	// Classic plan items: title/expected anchored to the accessible name.
+	for (const record of cases) {
+		if (!record?.title || record.domTarget) continue;
+		if (element.accessibleName && record.title.toLowerCase().includes(String(element.accessibleName).toLowerCase())
+			&& record.expected) {
+			return record;
+		}
+	}
+	return null;
 }

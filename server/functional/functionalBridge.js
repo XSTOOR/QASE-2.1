@@ -59,7 +59,12 @@ export function attachFunctionalMonitor({ enabled = false, session, runStore, br
 		return stats();
 	}
 
-	return { captureFunctional, afterStep, stats, dispose };
+	/** DOM Intelligence Phase 11: read-only access to the cycle reports. */
+	function reports() {
+		return [...state.reports];
+	}
+
+	return { captureFunctional, afterStep, stats, reports, dispose };
 }
 
 /** Reads the opt-in flag the way snapshotBridge does (default OFF). */

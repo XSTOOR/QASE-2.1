@@ -53,6 +53,8 @@ import { EXECUTORS } from './executors.js';
 import { attachSnapshotMonitor } from '../dom/snapshotBridge.js';
 import { attachFunctionalMonitor } from '../functional/functionalBridge.js';
 import { attachDynamicMonitor, dynamicEnabled } from '../dynamic/dynamicBridge.js';
+import { attachLayoutMonitor, layoutEnabled } from '../layout/layoutBridge.js';
+import { attachAccessibilityMonitor, accessibilityEnabled } from '../accessibility/accessibilityBridge.js';
 import { dismissOverlays } from './overlays.js';
 import { discoverViews, routeTemplate } from './uiCrawl.js';
 
@@ -867,6 +869,17 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		// OFF. One passive dynamic cycle per run — additive observations and
 		// defect candidates only; never changes run outcomes.
 		let dynamicBridge = null;
+		// Runtime diagnostics monitor (DOM Intelligence Phase 9): opt-in only,
+		// default OFF. Passive harvest of console/network/page errors into
+		// honest, masked diagnostics — observation-only, never changes outcomes.
+		// Layout analysis monitor (DOM Intelligence Phase 5): opt-in only,
+		// default OFF. Read-only CSS/layout defect analysis — never changes
+		// run outcomes.
+		let layoutBridge = null;
+		// Accessibility analysis monitor (DOM Intelligence Phase 6): opt-in
+		// only, default OFF. axe-core + custom WCAG checks — never changes
+		// run outcomes.
+		let a11yBridge = null;
 	try {
 		await runStore.setStatus(session, 'running', 'Testing the site');
 		browser = await createQaBrowser({
@@ -882,7 +895,13 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				if (blocked.samples.length < 20) blocked.samples.push(event);
 			}
 		});
-		if (record) record.bridge = { getLastFrame: () => browser?.getLastFrame(), stopFrames: () => browser?.stopFrames() };
+		if (record) {
+			record.bridge = { getLastFrame: () => browser?.getLastFrame(), stopFrames: () => browser?.stopFrames() };
+			// DOM Intelligence Phase 10: the live record exposes the browser
+			// bridge so approved-scenario execution can reuse THIS run's
+			// browser instead of launching another.
+			record.browser = browser;
+		}
 		fetchImpl = browser.guardedFetch(fetchImpl);
 		snapshotBridge = attachSnapshotMonitor({
 			enabled: options.domSnapshots === true,
@@ -896,6 +915,14 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		});
 		dynamicBridge = attachDynamicMonitor({
 			enabled: dynamicEnabled(env, 'qa'),
+			session, runStore, browser, env,
+		});
+		layoutBridge = attachLayoutMonitor({
+			enabled: layoutEnabled(env, 'qa'),
+			session, runStore, browser, env,
+		});
+		a11yBridge = attachAccessibilityMonitor({
+			enabled: accessibilityEnabled(env, 'qa'),
 			session, runStore, browser, env,
 		});
 		if (!await browser.policyAllows(session.targetUrl, true)) throw Object.assign(new Error('The target is blocked by the browser safety policy (private or reserved network address). Allow it with QASE_BROWSER_ALLOWED_PRIVATE_HOSTS for an authorized internal target.'), { policyBlocked: true });
@@ -1132,13 +1159,92 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		}
 	} finally {
 		if (record) record.qaAnswer = undefined;
+		// Runtime diagnostics cycle (DOM Intelligence Phase 9): opt-in only.
+		// Passive harvest of console errors / failed requests / page errors
+		// collected during the run's browsing, correlated and classified
+		// honestly. Fire-and-guarded — never changes this run's outcomes.
+		if (runtimeBridge && !stopped()) {
+			const runtimeTarget = state.signedInUrl ?? session.targetUrl;
+			let runtimePage;
+			try {
+				runtimePage = await openPage(runtimeTarget, { noReauth: true });
+				await runtimePage.page.waitForTimeout(1200).catch(() => {});
+				const report = await runtimeBridge.captureRuntime({ log: runtimePage.log }).catch(() => null);
+				const stats = runtimeBridge.stats();
+				if (stats.cycles > 0 && report) {
+					await activityLog.note('Runtime diagnostics cycle completed', `${report.summary.diagnostics ?? 0} diagnostic record(s); ${report.summary.informational ?? 0} informational; ${report.summary.findings ?? 0} finding candidate(s).`, { type: 'runtime', toolName: 'qa_runtime' });
+				}
+			} catch (error) {
+				console.warn('[qa-engine] runtime diagnostics cycle failed:', error?.message);
+			} finally {
+				await runtimePage?.page?.close().catch(() => {});
+			}
+		}
+
+		// Layout analysis cycle (DOM Intelligence Phase 5): opt-in only,
+		// read-only. Fire-and-guarded — never changes this run's outcomes.
+		if (layoutBridge && !stopped()) {
+			const layoutTarget = state.signedInUrl ?? session.targetUrl;
+			let layoutPage;
+			try {
+				layoutPage = await openPage(layoutTarget, { noReauth: true });
+				await layoutPage.page.waitForTimeout(600).catch(() => {});
+				const layoutReport = await layoutBridge.captureLayout({ page: layoutPage.page, url: layoutTarget }).catch(() => null);
+				const layoutStats = layoutBridge.stats();
+				if (layoutStats.cycles > 0 && layoutReport) {
+					await activityLog.note('Layout analysis cycle completed', `${layoutStats.cycles} layout cycle(s); ${layoutStats.findings} layout defect candidate(s) at ${layoutReport.summary?.elements ?? 0} element(s).`, { type: 'layout', toolName: 'qa_layout' });
+				}
+			} catch (error) {
+				console.warn('[qa-engine] layout cycle failed:', error?.message);
+			} finally {
+				await layoutPage?.page?.close().catch(() => {});
+			}
+		}
+
+		// Accessibility analysis cycle (DOM Intelligence Phase 6): opt-in
+		// only. axe-core + custom WCAG checks on the run's start page.
+		// Fire-and-guarded — never changes this run's outcomes.
+		if (a11yBridge && !stopped()) {
+			const a11yTarget = state.signedInUrl ?? session.targetUrl;
+			let a11yPage;
+			try {
+				a11yPage = await openPage(a11yTarget, { noReauth: true });
+				await a11yPage.page.waitForTimeout(400).catch(() => {});
+				const a11yReport = await a11yBridge.captureAccessibility({ page: a11yPage.page, url: a11yTarget }).catch(() => null);
+				const a11yStats = a11yBridge.stats();
+				if (a11yStats.cycles > 0 && a11yReport) {
+					await activityLog.note('Accessibility analysis cycle completed', `${a11yReport.findings?.length ?? 0} accessibility finding(s); axe ${a11yReport.axeVersion ?? 'not run'}; criteria: ${Object.keys(a11yReport.criteria ?? {}).slice(0, 5).join(', ') || 'none'}.`, { type: 'accessibility', toolName: 'qa_a11y' });
+				}
+			} catch (error) {
+				console.warn('[qa-engine] a11y cycle failed:', error?.message);
+			} finally {
+				await a11yPage?.page?.close().catch(() => {});
+			}
+		}
+
+		
 		if (session.pendingQuestion?.kind === 'qa_credentials') {
 			session.pendingQuestion = undefined;
 			try { await runStore.commit(session, 'question', { question: null }); } catch { /* best effort */ }
 		}
+		// DOM Intelligence Phase 11: stash the phase reports on the session
+		// BEFORE the bridges are disposed — the bug-detection listener reads
+		// them from the 'report' event later. Bounded, best-effort.
+		try {
+			session.domIntelPhaseReports = {
+				functional: functionalBridge?.reports?.() ?? [],
+				dynamic: dynamicBridge?.cycles?.() ?? [],
+				runtime: runtimeBridge?.cycles?.() ?? [],
+				layout: layoutBridge?.reports?.() ?? [],
+				a11y: a11yBridge?.reports?.() ?? [],
+			};
+		} catch { /* stashing is best-effort; detection runs with what exists */ }
 		await snapshotBridge?.dispose().catch(() => {});
 		await functionalBridge?.dispose().catch(() => {});
 		await dynamicBridge?.dispose().catch(() => {});
+		await runtimeBridge?.dispose().catch(() => {});
+		await layoutBridge?.dispose().catch(() => {});
+		await a11yBridge?.dispose().catch(() => {});
 		await browser?.close().catch(() => {});
 	}
 

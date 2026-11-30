@@ -25,6 +25,7 @@ import { FounderHandoffError } from './founderHandoff.js';
 import { computeMatrixCoverage } from './matrixCoverage.js';
 import { createCatalogRoutes } from './catalogApi.js';
 import { createTestCaseRoutes } from './testCaseApi.js';
+import { createDomIntelligenceRoutes } from './domIntelligence/api.js';
 import { createBugRoutes } from './bugApi.js';
 import { createMatrixRoutes } from './matrixApi.js';
 import { createMatrixOrchestrator } from './matrixOrchestrator.js';
@@ -1044,6 +1045,16 @@ export function createApplication(options = {}) {
 			onError: safeErrorResponse
 		});
 		testCaseRoutes(app);
+	}
+
+	// DOM Intelligence (Phase 10): DOM-scenario generation + review + execution.
+	if (services.testCases && services.runs) {
+		createDomIntelligenceRoutes({
+			runs: services.runs,
+			testCases: services.testCases,
+			artifactStore: services.artifacts ?? null,
+			onError: safeErrorResponse,
+		})(app);
 	}
 
 	// Bug reports with BUG-XXXX ids + auto environment association (Phase 6).

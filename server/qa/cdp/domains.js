@@ -27,7 +27,9 @@ export const CDP_DOMAINS = Object.freeze({
 	Network: 'Network',
 	Log: 'Log',
 	Accessibility: 'Accessibility',
-	Animation: 'Animation'
+	Animation: 'Animation',
+	DOMDebugger: 'DOMDebugger',
+	Overlay: 'Overlay'
 });
 
 const MAX_EVENT_HANDLERS = 64;

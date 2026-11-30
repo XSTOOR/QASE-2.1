@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 
 const CASE_COLUMNS = [
 	'case_number', 'title', 'description', 'steps', 'expected', 'tags', 'environment_ids', 'deleted',
-	'source', 'source_run_id', 'source_url'
+	'source', 'source_run_id', 'source_url', 'review_status', 'reviewed_by', 'reviewed_at', 'review_note', 'dom_target'
 ];
 
 function requireTenant(tenant) {
@@ -67,6 +67,10 @@ export function createPostgresTestCaseRepository(pool, { tenantContext } = {}) {
 					params.push(String(filters.sourceRunId));
 					clauses.push(`source_run_id = $${params.length}`);
 				}
+				if (filters.reviewStatus) {
+					params.push(String(filters.reviewStatus));
+					clauses.push(`review_status = $${params.length}`);
+				}
 				const result = await client.query(
 					`SELECT * FROM test_cases
 					 WHERE organization_id = $1 AND project_id = $2 AND ${clauses.join(' AND ')}
@@ -104,9 +108,12 @@ export function createPostgresTestCaseRepository(pool, { tenantContext } = {}) {
 					JSON.stringify(input.steps ?? []), input.expected ?? null,
 					input.tags ?? [], input.environmentIds ?? [],
 					input.source === 'auto' ? 'auto' : 'manual',
-					input.sourceRunId ?? null, input.sourceUrl ?? null];
+					input.sourceRunId ?? null, input.sourceUrl ?? null,
+					input.reviewStatus ?? 'approved', input.reviewedBy ?? null,
+					input.reviewedAt ?? null, input.reviewNote ?? null,
+					input.domTarget ? JSON.stringify(input.domTarget) : null];
 				const result = await client.query(
-					`INSERT INTO test_cases (id, organization_id, project_id, case_number, title, description, steps, expected, tags, environment_ids, source, source_run_id, source_url)
+					`INSERT INTO test_cases (id, organization_id, project_id, case_number, title, description, steps, expected, tags, environment_ids, source, source_run_id, source_url, review_status, reviewed_by, reviewed_at, review_note, dom_target)
 					 VALUES (${params.map((_, i) => `$${i + 1}`).join(', ')})
 					 RETURNING *`,
 					params
@@ -137,6 +144,12 @@ export function createPostgresTestCaseRepository(pool, { tenantContext } = {}) {
 				if (patch.expected !== undefined) push('expected', patch.expected);
 				if (patch.steps !== undefined) push('steps', JSON.stringify(patch.steps));
 				if (patch.tags !== undefined) push('tags', patch.tags);
+				// Review lifecycle (migration 050): status + reviewer + note.
+				if (patch.reviewStatus !== undefined) push('review_status', patch.reviewStatus);
+				if (patch.reviewedBy !== undefined) push('reviewed_by', patch.reviewedBy);
+				if (patch.reviewedAt !== undefined) push('reviewed_at', patch.reviewedAt);
+				if (patch.reviewNote !== undefined) push('review_note', patch.reviewNote);
+				if (patch.domTarget !== undefined) push('dom_target', patch.domTarget ? JSON.stringify(patch.domTarget) : null);
 				if (Array.isArray(patch.addEnvironmentIds) || Array.isArray(patch.removeEnvironmentIds)) {
 					const additions = patch.addEnvironmentIds ?? [];
 					const removals = patch.removeEnvironmentIds ?? [];

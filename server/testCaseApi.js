@@ -62,7 +62,12 @@ export function createTestCaseRoutes({ testCases, runs, autogen, onError }) {
 
 		app.patch('/api/test-cases/:caseNumber', async (request, response) => {
 			try {
-				const record = await testCases.update(request.params.caseNumber, request.body ?? {});
+				// The classic PATCH edits CONTENT only. Review-lifecycle fields
+				// (reviewStatus/reviewedBy/…) are writable exclusively through
+				// the DOM Intelligence review route, which derives the reviewer
+				// from the authenticated identity — never from the body.
+				const { reviewStatus, reviewedBy, reviewedAt, reviewNote, domTarget, ...contentPatch } = request.body ?? {};
+				const record = await testCases.update(request.params.caseNumber, contentPatch);
 				if (!record) {
 					response.status(404).json({ error: 'Unknown test case.' });
 					return;
