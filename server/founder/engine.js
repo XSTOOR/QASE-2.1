@@ -35,6 +35,7 @@ import { attachFunctionalMonitor, functionalEnabled } from '../functional/functi
 import { attachDynamicMonitor, dynamicEnabled } from '../dynamic/dynamicBridge.js';
 import { attachLayoutMonitor, layoutEnabled } from '../layout/layoutBridge.js';
 import { attachAccessibilityMonitor, accessibilityEnabled } from '../accessibility/accessibilityBridge.js';
+import { attachRuntimeMonitor, runtimeEnabled } from '../runtime/runtimeBridge.js';
 import { createQaBrowser, primaryProfile, VIEWPORTS } from '../qa/browser.js';
 import { qaModelSettings } from '../qa/models.js';
 import { normalizeUrl } from '../qa/crawl.js';

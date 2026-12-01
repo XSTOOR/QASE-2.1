@@ -39,6 +39,7 @@ import { attachFunctionalMonitor, functionalEnabled } from '../functional/functi
 import { attachDynamicMonitor, dynamicEnabled } from '../dynamic/dynamicBridge.js';
 import { attachLayoutMonitor, layoutEnabled } from '../layout/layoutBridge.js';
 import { attachAccessibilityMonitor, accessibilityEnabled } from '../accessibility/accessibilityBridge.js';
+import { attachRuntimeMonitor, runtimeEnabled } from '../runtime/runtimeBridge.js';
 import { PRODUCT_CATEGORIES, EVIDENCE_KINDS, EVIDENCE_FIX, baselineFrameworks, baselineRequirements, fallbackRequirementsFor } from './catalog.js';
 import { buildSqaReport, requirementFindings } from './report.js';
 
