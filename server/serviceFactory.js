@@ -27,6 +27,7 @@ import { createCoverageService } from './coverageService.js';
 import { createMatrixService, createLocalMatrixBackend } from './matrixService.js';
 import { createPostgresMatrixRepository } from './postgres/matrixRunRepository.js';
 import { createTestCaseAutogen, autogenSettingsFromEnv } from './testCaseAutogen.js';
+import { runBugDetection, phaseOutputsFromSession } from './domIntelligence/bugDetection.js';
 import { getConfig as readModelConfig } from './config.js';
 
 export const RUN_STORE_MODES = Object.freeze(['local', 'postgres']);
@@ -76,6 +77,46 @@ function attachTestCaseAutogen({ services, environment, getConfig }) {
 			await services.testCaseAutogen.generateForRun(session);
 		} catch (error) {
 			console.log(`[autogen] generation failed for run ${sessionId}: ${error?.message ?? error}`);
+		}
+	});
+}
+
+/**
+ * DOM Intelligence Phase 11 (#22037): cross-phase bug detection. On every
+ * engine 'report' event, correlates the stashed phase reports (session.
+ * domIntelPhaseReports — set by the QA/SQA/Founder engines just before
+ * bridge disposal) plus committed layout/a11y analyses into merged
+ * findings, publishes them through the run store, and pushes VERIFIED
+ * defects to the existing bug service. Default OFF; enabled with
+ * QASE_BUG_DETECTION === 'true'. Never auto-marks anything fixed.
+ */
+function attachBugDetection({ services, environment = process.env }) {
+	if (!services?.bugs || typeof services.runs?.subscribeGlobal !== 'function') return;
+	if (String(environment.QASE_BUG_DETECTION ?? '') !== 'true') return;
+
+	services.domIntelBugDetection = {
+		async detectForRun(session) {
+			const outputs = phaseOutputsFromSession({ session, reports: session?.domIntelPhaseReports ?? {} });
+			return runBugDetection({
+				phaseOutputs: outputs,
+				session,
+				runStore: services.runs,
+				bugService: services.bugs,
+				runId: session?.id,
+			});
+		}
+	};
+	services.runs.subscribeGlobal(async (sessionId, event) => {
+		try {
+			if (event?.type !== 'report') return;
+			const session = services.runs.get ? await services.runs.get(sessionId) : null;
+			if (!session) return;
+			const result = await services.domIntelBugDetection.detectForRun(session);
+			if (result.status === 'failed') {
+				console.warn(`[bug-detection] failed for run ${sessionId}: ${result.errors[0] ?? 'unknown cause'}`);
+			}
+		} catch (error) {
+			console.warn(`[bug-detection] failed for run ${sessionId}: ${error?.message ?? error}`);
 		}
 	});
 }
@@ -211,6 +252,7 @@ export async function createConfiguredApplicationServices(options = {}) {
 			tenantContext
 		});
 		attachTestCaseAutogen({ services, environment, getConfig: options.getConfig });
+		attachBugDetection({ services, environment });
 		return { mode, executionMode, services, tenantContext, pool: undefined };
 	}
 
@@ -313,6 +355,7 @@ export async function createConfiguredApplicationServices(options = {}) {
 			tenantContext
 		});
 		attachTestCaseAutogen({ services, environment, getConfig: options.getConfig });
+		attachBugDetection({ services, environment });
 		// Phase 21: device runtime manager with the three honest providers.
 		services.deviceRuntime = deviceRuntime;
 		let executionQueue;
