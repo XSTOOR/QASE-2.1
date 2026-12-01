@@ -83,7 +83,7 @@ test('resuming legacy aggregates preserves their totals without carrying stale m
 		const usage = applyUsage(legacy, { model: 'primary', inputTokens: 5, outputTokens: 1 });
 		assert.deepEqual(usage.byModel, {
 			unknown: { inputTokens: 80, outputTokens: 10 },
-			primary: { inputTokens: 5, outputTokens: 1 }
+			primary: { inputTokens: 5, outputTokens: 1, calls: 1 }
 		});
 		assert.equal(usage.totalTokens, 96);
 	}

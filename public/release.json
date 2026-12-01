@@ -1,6 +1,6 @@
 {
-  "releaseId": "qase-2026-12-01-fast-qa-r23",
-  "uiVersion": "20261201-3",
+  "releaseId": "qase-2026-12-01-token-meter-r24",
+  "uiVersion": "20261201-4",
   "productionOrigin": "https://qase.drytis.com",
   "source": "Push-SQA: JEV-driven QA, revalidated on a real run: no review after #anchor jumps or of an action the brain just judged, shared header controls tested once, settle waits for smooth scrolling, same-defect reports merged before verification, verification judges truth separately from severity."
 }

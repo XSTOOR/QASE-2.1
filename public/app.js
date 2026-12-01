@@ -50,6 +50,7 @@ import {
 	loadBatches, recordBatch, aggregateBatch,
 	createBatchTracker, activeBatchRunId
 } from './bulkProgress.js';
+import { renderTokenMeter, bindTokenMeter } from './tokenMeter.js';
 import { formatTokens, hostOf, list, markdown, miniSummaryText, paragraph, relativeTime, section, tokenSummaryText, truncate } from './uiPrimitives.js';
 import { createPageRouter, routeHash } from './pageRouter.js';
 import { blockedRunReason, preferredResultTab, runPresentationLabel, runPresentationStatus } from './runPresentation.js';
@@ -1773,6 +1774,9 @@ function renderHeader() {
 	document.body.dataset.hasRun = String(hasRun);
 	el.statusChip.hidden = !hasRun;
 	el.runSummary.hidden = !hasRun;
+	const tokenMeter = document.getElementById('token-meter');
+	bindTokenMeter(tokenMeter);
+	if (hasRun) renderTokenMeter(tokenMeter, session); else if (tokenMeter) tokenMeter.hidden = true;
 	const usageSummary = tokenSummaryText(session?.tokenUsage);
 	el.tokenText.hidden = isQaEvidenceRun(session);
 	if (usageSummary) {

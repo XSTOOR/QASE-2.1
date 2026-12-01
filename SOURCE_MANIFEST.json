@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "releaseId": "qase-2026-12-01-fast-qa-r23",
+  "releaseId": "qase-2026-12-01-token-meter-r24",
   "files": [
     {
       "path": ".dockerignore",
@@ -88,7 +88,7 @@
     },
     {
       "path": "Dockerfile",
-      "sha256": "d7fc6a0f717594b5d9b71c3b4cccd530ee37dcb8dae301c20100d60ddb7ae419"
+      "sha256": "3d368b7c7fab0444d5dac80da96c6d839b09f81b378d1ce88246a81afc15c6ac"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -244,7 +244,7 @@
     },
     {
       "path": "public/app.js",
-      "sha256": "a52bcd6538be160c57f77a4d4bd870eb307eb3017db74e7719f0f1f5bda0c4fb"
+      "sha256": "7c3ecb9a17ca5c72007c3d74c1b912f8879c60ea5c836c4f9652225dd4dbc33f"
     },
     {
       "path": "public/auth.css",
@@ -464,7 +464,7 @@
     },
     {
       "path": "public/index.html",
-      "sha256": "357348fada6a55e9bcdaaf58f50695fc51887678f47317b69031f32f8db2ef6e"
+      "sha256": "d5489e267c72552b07200b9425403a76947f8e3425a1587fc9441aaf6669533a"
     },
     {
       "path": "public/jevExecutionView.js",
@@ -684,7 +684,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "7bd10d5ee5e47e99f5812cc985ba0e75d28d65fd0ddda2d65f438992245d5a93"
+      "sha256": "d49efc0cb56ed3f83ebf9a407f78030238dbbc02be9d90c49c91a58b669d1da8"
     },
     {
       "path": "public/renderHealth.js",
@@ -829,6 +829,18 @@
     {
       "path": "public/themePreference.test.js",
       "sha256": "8a9abc768dfd574048009295634857c609b41fa5323a6e86221164ef75fa2a59"
+    },
+    {
+      "path": "public/tokenMeter.css",
+      "sha256": "b6ebc891660fa117eba6168d7bbb55905f2a336eaffb489ac179eb2eb25eb1a2"
+    },
+    {
+      "path": "public/tokenMeter.js",
+      "sha256": "0c00c50a4aa98a5456837b07ec5609e669ffaf1898a809e8a1551f3828217b3b"
+    },
+    {
+      "path": "public/tokenMeter.test.js",
+      "sha256": "24c77d3b30612f59e159d64d0406f40c07562dd3c8dc58656bd7488655ff513f"
     },
     {
       "path": "public/tokenUsageUi.test.js",
@@ -2656,7 +2668,7 @@
     },
     {
       "path": "server/usageCapture.js",
-      "sha256": "85b1bdb29854fbb51a87c44d908b176adebae0fcbbdb5b2ed8be2ee226dcda34"
+      "sha256": "17933b9e7cdc327b1f122e0aabf5b0eaf3010cc652a46d81458c9e8e637168a6"
     },
     {
       "path": "server/usageCapture.test.js",

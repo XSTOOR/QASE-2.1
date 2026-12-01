@@ -26,6 +26,7 @@
 <link rel="stylesheet" href="sqaCompliance.css?v=20261129-1">
 <link rel="stylesheet" href="fieldManual.css?v=20261124-1">
 <link rel="stylesheet" href="polish.css?v=20261201-3">
+<link rel="stylesheet" href="tokenMeter.css?v=20261201-1">
 <link rel="icon" type="image/svg+xml" href="qase-mark.svg">
 </head>
 <body class="cli-theme studio-workspace" data-has-run="false">
@@ -286,6 +287,15 @@
         <span class="status-chip" id="status-chip" data-status="idle" role="status" aria-live="polite" aria-atomic="true">idle</span>
         <span class="meta-chip" id="timer-chip" hidden title="Elapsed run time">00:00</span>
         <span class="meta-chip" id="token-chip" hidden title="Model context window used by this run">0%</span>
+        <!-- Token meter: Opus + JEV usage for this run (public/tokenMeter.js). -->
+        <div class="token-meter" id="token-meter" hidden>
+          <button class="token-meter-chip" id="token-meter-chip" type="button" aria-expanded="false" aria-controls="token-meter-panel">
+            <span class="token-meter-bar" aria-hidden="true"><span class="is-opus"></span><span class="is-jev"></span></span>
+            <span class="token-meter-value">—</span>
+            <span class="token-meter-unit">tokens</span>
+          </button>
+          <div class="token-meter-panel" id="token-meter-panel" role="dialog" aria-label="Token usage" hidden></div>
+        </div>
         <!-- DEV run-timer: kept in the DOM for the merged timing code paths; the
              Phase-4 #timer-chip above is the visible elapsed-time display. -->
         <span class="run-timer" id="run-timer" hidden aria-hidden="true">
@@ -1802,6 +1812,6 @@
   </div>
 </dialog>
 <script src="entry.js?v=20261014-6" type="module"></script>
-<script src="app.js?v=20261201-3" type="module"></script>
+<script src="app.js?v=20261201-4" type="module"></script>
 </body>
 </html>
