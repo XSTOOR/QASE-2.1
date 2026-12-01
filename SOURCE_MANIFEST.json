@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "releaseId": "qase-2026-12-01-timer-fix-r26",
+  "releaseId": "qase-2026-12-01-ai-note-r27",
   "files": [
     {
       "path": ".dockerignore",
@@ -88,7 +88,7 @@
     },
     {
       "path": "Dockerfile",
-      "sha256": "4170f2235d84cfa3ae4437ef3d385343e4655689a31e3ad916e3b5dffa1b0c1d"
+      "sha256": "2b95c35c252f26b29f4494d092ef9fa9efba59ebf8042bd1af6cdae124c20e92"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -464,7 +464,7 @@
     },
     {
       "path": "public/index.html",
-      "sha256": "a7e752ef2bfbeb6ae3cf78d8257208441ef222c004eaa324084e6097b17ffee3"
+      "sha256": "51ea89ed96d1b58b4652334f157463b8561e6ac93a0c6e184ffdb48d48cbd25f"
     },
     {
       "path": "public/jevExecutionView.js",
@@ -540,7 +540,7 @@
     },
     {
       "path": "public/polish.css",
-      "sha256": "f73caff5d99b1f66c59b7f591d9418a22226393a8f23cd68f6b5d60e4d7fe67e"
+      "sha256": "861406912a3ea77995d31253001da223b8167a6ed0d9982ad4b21fe31c6c41e7"
     },
     {
       "path": "public/previewLayout.js",
@@ -684,7 +684,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "4ca0ad60df3479c0316a5fef321d66999f1252bdbbe2ce077052c3ad77d95bbc"
+      "sha256": "4b05e01ecf557db1f1e4807b715330037eb5885175104595ae46bb584d13a1dd"
     },
     {
       "path": "public/renderHealth.js",
