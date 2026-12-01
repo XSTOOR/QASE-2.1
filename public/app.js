@@ -781,6 +781,10 @@ function renderRun(run) {
 	node.title = accessibleDetails;
 	node.setAttribute('aria-label', accessibleDetails);
 	node.dataset.status = displayStatus;
+	// Collapsed rail: each run is a key with its site's initial and a status dot.
+	node.dataset.mode = run.mode ?? 'qa';
+	const host = accessibleTitle.replace(/^www\./i, '');
+	node.dataset.initial = /^(\d{1,3}\.){3}\d{1,3}|^localhost/i.test(host) ? 'L' : (host.match(/[a-z0-9]/i)?.[0] ?? '•').toUpperCase();
 
 	const meta = document.createElement('div');
 	meta.className = 'run-meta';

@@ -168,14 +168,81 @@ html[data-theme] body.studio-workspace .runs .sidebar-account { margin-top: 8px;
 html[data-theme] body.studio-workspace .runs .sidebar-avatar { border-radius: 8px; box-shadow: inset 0 1px 0 #ffffff40, 0 2px 8px -2px var(--brand-primary); }
 html[data-qase-sidebar="collapsed"] body.studio-workspace .runs .sidebar-account { background: transparent !important; border-color: transparent !important; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
 
-/* Collapsed: each run is a square glass key with its mode's initial over the status dot. */
-html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run { display: grid; place-items: center; align-content: center; gap: 3px; margin-inline: auto; }
-html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs :is(.run-title, .run-progress, .run-device-pill) { display: none; }
-html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run-context { display: grid; place-items: center; margin: 0; }
-/* fieldManual.css sets the badge font with !important, so the collapsed initial must too. */
-html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run-mode-badge { display: block; font: 600 0/1 var(--font-ui) !important; color: var(--text-secondary) !important; }
-html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run-mode-badge::first-letter { font-size: 12px; text-transform: uppercase; }
-html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run-meta > :not(.dot) { display: none; }
+/* ── Collapsed rail ────────────────────────────────────────────────────
+   One 40 px grid for everything, centred in the 64 px rail: the mark, the
+   expand button, Start, each run, the navigation and the account. Runs are
+   keys showing their site's initial, with a status dot in the corner; the
+   full name, status and mode are in each key's tooltip. */
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .app > .runs { --rail-key: 40px; }
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .panel-head { display: grid; justify-items: center; gap: 10px; padding: 16px 0 10px; }
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .brand { display: grid; justify-items: center; gap: 12px; }
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .sidebar-collapse-toggle {
+  width: 28px; height: 28px; min-height: 28px; padding: 0; display: grid; place-items: center;
+  border: 1px solid var(--glass-edge) !important; border-radius: 8px; background: var(--glass-chip) !important; color: var(--text-muted);
+}
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .sidebar-collapse-toggle:hover { color: var(--text); border-color: var(--glass-rim-mid) !important; }
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .sidebar-collapse-toggle svg { width: 15px; height: 15px; }
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .sidebar-start {
+  width: var(--rail-key); min-width: var(--rail-key); height: var(--rail-key); min-height: var(--rail-key); padding: 0; border-radius: 11px;
+  display: grid; place-items: center; font-size: 17px;
+}
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .sidebar-start .sidebar-control-icon { margin: 0; line-height: 1; }
+
+/* A hairline between groups instead of boxes. */
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run-list {
+  display: grid; justify-items: center; align-content: start; grid-auto-rows: max-content; gap: 6px; padding: 12px 0; margin: 0; min-width: 0; width: 100%; box-sizing: border-box; border-top: 1px solid var(--glass-edge);
+  scrollbar-width: none; scrollbar-gutter: auto;
+}
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run-row { display: block; width: var(--rail-key); margin: 0; justify-self: center; }
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run {
+  position: relative; display: grid; place-items: center; width: var(--rail-key); height: var(--rail-key); min-height: var(--rail-key);
+  margin: 0; padding: 0 !important; border-radius: 11px; border: 1px solid transparent; background: transparent; box-shadow: none;
+  grid-template: 1fr / 1fr !important; gap: 0 !important; overflow: visible;
+}
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run > * { display: none !important; }
+/* The site's initial. */
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run::after {
+  content: attr(data-initial); position: static; display: block; width: auto; height: auto; background: none; animation: none; transform: none;
+  font: 600 14px/1 var(--font-ui); letter-spacing: 0; color: var(--text-secondary);
+}
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run:hover { background: var(--glass-chip-hover); border-color: var(--glass-edge); }
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run.is-active::after { color: var(--text); }
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run-list::-webkit-scrollbar { display: none; }
+/* Status: a dot in the corner, ringed by the rail so it reads on any tile. */
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run::before {
+  content: ""; display: block !important; opacity: 1 !important; position: absolute !important; inset: 5px 5px auto auto !important; width: 7px !important; height: 7px !important; border-radius: 50% !important; transform: none !important;
+  background: var(--text-faint); box-shadow: 0 0 0 2px var(--glass-base);
+}
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run[data-status="done"]::before { background: var(--fm-signal-text, #8fb0ff); }
+html[data-qase-sidebar="collapsed"][data-theme="light"] body.studio-workspace .runs .run[data-status="done"]::before { background: var(--fm-signal); }
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run:is([data-status="failed"], [data-status="error"])::before { background: var(--fm-bad); }
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run[data-status="blocked"]::before { background: var(--fm-warn); }
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run[data-status="running"]::before { background: var(--fm-signal); animation: rail-live 1.6s ease-in-out infinite; }
+@keyframes rail-live { 50% { box-shadow: 0 0 0 2px var(--glass-base), 0 0 0 5px color-mix(in srgb, var(--fm-signal) 30%, transparent); } }
+/* The open run: a lifted glass key. */
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run.is-active { box-shadow: var(--glass-highlight), var(--glass-shadow) !important; }
+
+/* Footer: icon keys, then the account as a single avatar with sign-out under it. */
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .sidebar-foot {
+  display: grid; justify-items: center; gap: 4px; padding: 12px 0 14px; margin: 0; border-top: 1px solid var(--glass-edge); background: none;
+}
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .sidebar-foot-btn {
+  width: var(--rail-key); min-width: var(--rail-key); height: var(--rail-key); min-height: var(--rail-key); padding: 0; margin: 0;
+  display: grid; place-items: center; border-radius: 11px;
+}
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .sidebar-foot-btn .sidebar-control-icon { margin: 0; }
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .sidebar-foot-btn[aria-current="page"] { box-shadow: var(--glass-highlight), var(--glass-shadow); }
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .sidebar-account {
+  display: grid; justify-items: center; gap: 4px; width: auto; margin: 8px 0 0; padding: 0;
+  background: none !important; border: 0 !important; box-shadow: none !important; -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .sidebar-account-open { display: grid; place-items: center; width: var(--rail-key); height: var(--rail-key); padding: 0; flex: none; }
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .sidebar-avatar { width: 30px; height: 30px; border-radius: 9px; }
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .sidebar-account .sidebar-foot-btn--signout { width: 32px; min-width: 32px; height: 32px; min-height: 32px; color: var(--text-faint); }
+html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .sidebar-account .sidebar-foot-btn--signout:hover { color: var(--text); }
+@media (prefers-reduced-motion: reduce) {
+  html[data-qase-sidebar="collapsed"][data-theme] body.studio-workspace .runs .run[data-status="running"]::before { animation: none; }
+}
 
 /* ── Quiet polish across the app ─────────────────────────────────────── */
 
