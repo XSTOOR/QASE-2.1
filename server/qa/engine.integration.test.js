@@ -262,10 +262,15 @@ test('page by page: no up-front map, security first, each page finished before t
 		const secondStart = Math.min(...ran.filter(item => item.page === order[1]).map(item => item.startedAt));
 		assert.ok(secondStart >= firstDone, 'page 2 starts after page 1 is finished');
 		assert.ok(session.hybrid.plan.revisions.some(revision => /^next page/.test(revision.trigger ?? '')), 'each next page is planned when its turn comes');
-		// On the first page the measured checks ran; its journey came last.
-		const firstUnits = ran.filter(item => item.page === order[0]).map(item => item.unit);
-		assert.equal(firstUnits[0], 'page_audit');
-		if (firstUnits.includes('explore')) assert.equal(firstUnits.at(-1), 'explore');
-		assert.ok(firstUnits.includes('viewports'), 'the responsive check ran on the first page');
+		// On the first page every check ran, side by side: they overlap in time.
+		const first = ran.filter(item => item.page === order[0]);
+		const firstUnits = first.map(item => item.unit);
+		assert.ok(firstUnits.includes('page_audit') && firstUnits.includes('viewports'), `the audit and the responsive check ran on the first page (${firstUnits.join(', ')})`);
+		const overlapping = first.some(a => first.some(b => a !== b && a.startedAt < (b.endedAt ?? Infinity) && b.startedAt < (a.endedAt ?? Infinity)));
+		assert.ok(overlapping, 'the checks of a page run in parallel');
+		// The page took about as long as its longest check, not the sum of them.
+		const wall = Math.max(...first.map(item => item.endedAt)) - Math.min(...first.map(item => item.startedAt));
+		const sum = first.reduce((total, item) => total + (item.endedAt - item.startedAt), 0);
+		assert.ok(wall < sum * 0.8, `page wall time ${wall} ms vs ${sum} ms of checks`);
 	} finally { await lab.close(); }
 });

@@ -37,9 +37,11 @@ export async function reviewVisuals({ models, shots, filmstrips, save, signal, d
 		], { maxTokens: 1500, signal, purpose: 'visual review' });
 		return Array.isArray(result?.issues) ? result.issues.slice(0, 6) : [];
 	};
-	for (const shot of shots) {
+	// Reviews run three at a time: each call waits on the model, not on the page.
+	const tasks = [];
+	for (const shot of shots) tasks.push(async () => {
 		const issues = await ask([image(shot.bytes)], `Page: ${shot.url}\nViewport: ${shot.viewport}`);
-		if (!issues) break;
+		if (!issues) return;
 		let artifactId;
 		for (const issue of issues) {
 			if (!issue?.title || !issue?.actual || Number(issue.confidence) < 0.5) continue;
@@ -50,20 +52,25 @@ export async function reviewVisuals({ models, shots, filmstrips, save, signal, d
 				steps: [`Open ${shot.url} at the ${shot.viewport} viewport`, issue.location ? `Look at ${issue.location}` : 'Look at the page'],
 				fix: 'Inspect the highlighted area in the screenshot, find the CSS rule or component causing it, and verify the fix at every breakpoint.', artifactId, data: { key: issue.title } }));
 		}
-	}
+	});
 	for (const strip of filmstrips) {
 		if (strip.frames.length < 2) continue;
-		const issues = await ask(strip.frames.map(image), `Animation filmstrip, ${strip.frames.length} frames ~100–450 ms after clicking: ${strip.label}\nPage: ${strip.url}`);
-		if (!issues) break;
-		let artifactId;
-		for (const issue of issues) {
-			if (!issue?.title || !issue?.actual || Number(issue.confidence) < 0.55) continue;
-			artifactId ??= await save(strip.frames.at(-1), `Animation: ${strip.label}`);
-			out.push(candidate({ source: 'visual', detector: 'visual.animation', category: 'animation', severity: issue.severity === 'high' ? 'high' : issue.severity === 'low' ? 'low' : 'medium',
-				confidence: Math.min(0.75, Number(issue.confidence) || 0.6), title: issue.title, url: strip.url, viewport: strip.label.split(' · ')[0],
-				actual: issue.actual, expected: issue.expected, steps: [`Open ${strip.url}`, `Trigger: ${strip.label.split(' · ').slice(1).join(' · ')}`, 'Watch the animation'],
-				fix: 'Review the transition/keyframes for this component: start and end states, transform origin, z-index during the animation and the final state classes.', artifactId, data: { key: issue.title } }));
-		}
+		tasks.push(async () => {
+			const issues = await ask(strip.frames.map(image), `Animation filmstrip, ${strip.frames.length} frames ~100–450 ms after clicking: ${strip.label}\nPage: ${strip.url}`);
+			if (!issues) return;
+			let artifactId;
+			for (const issue of issues) {
+				if (!issue?.title || !issue?.actual || Number(issue.confidence) < 0.55) continue;
+				artifactId ??= await save(strip.frames.at(-1), `Animation: ${strip.label}`);
+				out.push(candidate({ source: 'visual', detector: 'visual.animation', category: 'animation', severity: issue.severity === 'high' ? 'high' : issue.severity === 'low' ? 'low' : 'medium',
+					confidence: Math.min(0.75, Number(issue.confidence) || 0.6), title: issue.title, url: strip.url, viewport: strip.label.split(' · ')[0],
+					actual: issue.actual, expected: issue.expected, steps: [`Open ${strip.url}`, `Trigger: ${strip.label.split(' · ').slice(1).join(' · ')}`, 'Watch the animation'],
+					fix: 'Review the transition/keyframes for this component: start and end states, transform origin, z-index during the animation and the final state classes.', artifactId, data: { key: issue.title } }));
+			}
+		});
 	}
+	let next = 0;
+	const worker = async () => { while (next < tasks.length && calls < maxCalls && Date.now() < deadline && models.visionAvailable()) await tasks[next++]().catch(() => {}); };
+	await Promise.all([worker(), worker(), worker()]);
 	return { candidates: out, calls };
 }

@@ -325,7 +325,7 @@ readable; continuing one starts the engine.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `QASE_QA_MAX_MINUTES` | 25 | Run budget (phases share the remaining time; waiting for the owner is not counted) |
+| `QASE_QA_MAX_MINUTES` | 15 | Run budget (phases share the remaining time; waiting for the owner is not counted) |
 | `QASE_QA_ASK_CREDENTIALS` | true | `false`: never ask for a test account |
 | `QASE_QA_CREDENTIAL_WAIT_MINUTES` | 10 | How long the agent waits for the sign-in answer |
 | `QASE_QA_MAX_PAGES` | 12 | Pages crawled and audited |
@@ -345,6 +345,8 @@ readable; continuing one starts the engine.
 | `QASE_QA_JOURNEYS` | 3 | User journeys the reasoner may plan |
 | `QASE_QA_MAX_SCENARIOS` | 200 (80 with `QASE_QA_ORDER=unit`) | Upper bound on planned scenarios (all revisions) |
 | `QASE_QA_ORDER` | `page` | `page`: no up-front map. The start page is opened, security and quick site-wide checks run (headers, redirects, injection probes, storage, permissions), then the start page is tested completely (audit, layouts on other viewports, its own menus/tabs/panels, forms, menus, search, keyboard, idle DOM, then a journey on it). The next page is taken from the links and screens found so far and tested completely, and so on, up to `QASE_QA_MAX_PAGES` or the page share of the run. Each page gets at least 90 s (150 s for the first): fewer pages fully tested rather than all half-done; pages not reached are reported. Then journeys across pages, the link check, performance and the rest, the visual review. `unit`: the previous order (full map with UI walk, then each kind of check across all pages) |
+| `QASE_QA_PARALLEL` | 3 | Checks of one page (and the quick site-wide checks) run in this many parallel tabs; the journey is one of them, and only one journey runs at a time. 1 runs them one after another |
+| `QASE_QA_PAGE_JOURNEY_STEPS` | 14 | Step limit of a journey on one page (journeys across pages use `QASE_QA_EXPLORE_STEPS`) |
 | `QASE_QA_PAGE_SHARE` | 0.7 | Share of the execute time spent page by page (0.3–0.9); the rest is kept for site-wide checks and cross-page journeys |
 | `QASE_QA_MAX_REAUTH` | 3 | Re-authentications after session expiry per run |
 

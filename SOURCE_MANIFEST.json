@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "releaseId": "qase-2026-12-01-glass-ui-r22",
+  "releaseId": "qase-2026-12-01-fast-qa-r23",
   "files": [
     {
       "path": ".dockerignore",
@@ -8,7 +8,7 @@
     },
     {
       "path": ".env.example",
-      "sha256": "32bfb0a86c5cc65bf86a230a89c6265a64d69ec664864d1db420b328e9c1d2fe"
+      "sha256": "ba6e90744b2b5e4df7e330b271c863cf9ed92211048bd3efa19d85948a626129"
     },
     {
       "path": ".gitattributes",
@@ -88,7 +88,7 @@
     },
     {
       "path": "Dockerfile",
-      "sha256": "89e74d7d48640dab7c5e30b97a63337b47f7e42d6fc1461861d422efd0aa746b"
+      "sha256": "d7fc6a0f717594b5d9b71c3b4cccd530ee37dcb8dae301c20100d60ddb7ae419"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -176,7 +176,7 @@
     },
     {
       "path": "docs/QA-ENGINE.md",
-      "sha256": "8ac313fcfeea7a75d341a7f639b0e41b164801da496a052b7ffbc98a83a41207"
+      "sha256": "627a2f20d5375ad6d5df9c8a159448c53fad892d919c53f126bafc57354e4abf"
     },
     {
       "path": "docs/smtp-password-reset-setup.md",
@@ -684,7 +684,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "268e7d10705cbb6276cf52bd2eb0ea4e4981cf98d1e40e2039f7a66f69726897"
+      "sha256": "7bd10d5ee5e47e99f5812cc985ba0e75d28d65fd0ddda2d65f438992245d5a93"
     },
     {
       "path": "public/renderHealth.js",
@@ -2176,7 +2176,7 @@
     },
     {
       "path": "server/qa/browser.js",
-      "sha256": "3a69998bada2a0a7d2f16d56b225c21a1a1b6377be9a6706de3fa2c140365533"
+      "sha256": "ba8ab3ae23413351959c48289f3a78201bb60f11a9dba90b6a1c1f733e493d20"
     },
     {
       "path": "server/qa/browser.test.js",
@@ -2204,7 +2204,7 @@
     },
     {
       "path": "server/qa/detectors/interactions.js",
-      "sha256": "4df17515a5a094045d14648dc8eef8fbb0a636440d8c2f75f626c7f107a5bb56"
+      "sha256": "11ef97f934577ddc7b59bff1dde404ad9f934ab538c4dc25c5f4575bfc86ccad"
     },
     {
       "path": "server/qa/detectors/page.js",
@@ -2220,11 +2220,11 @@
     },
     {
       "path": "server/qa/engine.integration.test.js",
-      "sha256": "900c2021bf609cedb7bf9a1d25c9362895f414d3266e0349b54ca92ee0802ca6"
+      "sha256": "d8e98b5db55bcfdb6b628a2aa30eb2f84282efdcec488a4580c4d6669d260986"
     },
     {
       "path": "server/qa/engine.js",
-      "sha256": "d5a69b42ef23bd7fb91d4d272d9ba1a5fe0169f0873485084725ecd6d79c02a0"
+      "sha256": "d03df8d3a38e327be22a5a6008ac1feb2d2e5d8583e13505ef10f7ffea906a12"
     },
     {
       "path": "server/qa/executors.js",
@@ -2304,7 +2304,7 @@
     },
     {
       "path": "server/qa/visualReview.js",
-      "sha256": "7a3a61488fe6e8faa710f7419dfa6a1c99ed5a2d5fcccbdba939fc0d6075f3ea"
+      "sha256": "050a6121de190678325580128034f8533590a39ffdc8467da4b97496b6039b94"
     },
     {
       "path": "server/qaChatReport.test.js",

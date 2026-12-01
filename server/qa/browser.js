@@ -267,8 +267,15 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 
 	/** Opens a page with observation hooks. Returns { page, log }. */
 	async function openPage(profile, options = {}) {
-		const ctx = await context(profile, options);
-		const page = await ctx.newPage();
+		let ctx = await context(profile, options);
+		let page;
+		try { page = await ctx.newPage(); }
+		catch (error) {
+			// The context was retired or closed meanwhile (a re-sign-in in another tab): use a fresh one.
+			for (const [key, value] of contexts) if (value === ctx) contexts.delete(key);
+			ctx = await context(profile, options);
+			page = await ctx.newPage();
+		}
 		const log = { console: [], pageErrors: [], failedRequests: [], responses: [], dialogs: [], websockets: [], mainResponse: undefined };
 		// Requests in flight, for settle(): an action is done when what it started has finished.
 		const inflight = new Map();
@@ -540,11 +547,20 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	 * `keep` is the context that actually signed in: it stays open and is reused,
 	 * so pages for that profile run in the exact browser state that logged in.
 	 */
+	function retire(ctx) {
+		const closeIfIdle = () => { if (!ctx.pages().length) ctx.close().catch(() => {}); };
+		if (!ctx.pages().length) return void ctx.close().catch(() => {});
+		for (const page of ctx.pages()) page.once('close', () => setTimeout(closeIfIdle, 0));
+		// Safety net: a page that never closes cannot keep the context alive forever.
+		setTimeout(() => ctx.close().catch(() => {}), 20 * 60_000).unref?.();
+	}
 	async function useSignedInState(state, { sessionStorage, keep } = {}) {
 		storageState = state || undefined;
 		sessionSnapshot = state && sessionStorage?.origin && Object.keys(sessionStorage.items ?? {}).length ? sessionStorage : undefined;
 		const keepKey = keep && state ? contextKeys.get(keep) : undefined;
-		for (const ctx of contexts.values()) if (ctx !== keep || !keepKey) await ctx.close().catch(() => {});
+		// Checks may be running in other tabs: a context is retired (no new pages) and
+		// closed once its last open page closes, never pulled out from under a check.
+		for (const ctx of contexts.values()) if (ctx !== keep || !keepKey) retire(ctx);
 		contexts.clear();
 		if (keepKey) {
 			contexts.set(keepKey, keep);

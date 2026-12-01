@@ -25,6 +25,7 @@
  * A user stop, budget end or unexpected error still publishes a partial
  * report with every unexecuted scenario marked "not executed" and why.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { checkRuntimeIdentity, runtimeName } from '../runRuntime.js';
 import { randomUUID } from 'node:crypto';
 import { createArtifactStore } from '../artifactStore.js';
@@ -86,8 +87,10 @@ const STAGE_SHARE = { observe: 5, signin: 8, discover: 22, plan: 3, execute: 56,
 const PAGE_STAGE_SHARE = { ...STAGE_SHARE, discover: 7, execute: 71 };
 const STAGE_IDS = STAGES.map(([id]) => id);
 const label = id => STAGES.find(([key]) => key === id)?.[1] ?? id;
-const PAGE_MIN_MS = 90_000;
-const FIRST_PAGE_MIN_MS = 150_000;
+// Checks run side by side, so a page needs about as long as its journey.
+const PAGE_MIN_MS = 50_000;
+const TIMING_UNITS = new Set(['page_audit', 'performance', 'memory', 'slow_network', 'offline']);
+const FIRST_PAGE_MIN_MS = 90_000;
 const UNIT_WEIGHT = { explore: 4, interactions: 3, ui_map: 4, viewports: 2, forms: 2, search: 2, visual: 2 };
 // The least time a check needs to be worth starting (it still stops at the run's end).
 const UNIT_FLOOR_MS = { explore: 45_000, interactions: 30_000, ui_map: 45_000, viewports: 20_000, forms: 20_000, search: 20_000 };
@@ -113,12 +116,14 @@ const positive = (value, fallback, max) => {
 
 export function engineOptions(env = process.env) {
 	return {
-		budgetMs: positive(env.QASE_QA_MAX_MINUTES, 25, 120) * 60_000,
+		budgetMs: positive(env.QASE_QA_MAX_MINUTES, 15, 120) * 60_000,
 		maxPages: positive(env.QASE_QA_MAX_PAGES, 12, 60),
 		secondaryPages: positive(env.QASE_QA_VIEWPORT_PAGES, 5, 30),
 		interactionPages: positive(env.QASE_QA_INTERACTION_PAGES, 4, 20),
 		triggersPerPage: positive(env.QASE_QA_TRIGGERS_PER_PAGE, 8, 30),
 		exploreSteps: positive(env.QASE_QA_EXPLORE_STEPS, 30, 120),
+		// A journey on one page needs fewer steps than one across the site.
+		pageJourneySteps: positive(env.QASE_QA_PAGE_JOURNEY_STEPS, 14, 60),
 		journeys: positive(env.QASE_QA_JOURNEYS, 6, 12),
 		uiScreens: positive(env.QASE_QA_UI_SCREENS, 12, 40),
 		visualShots: positive(env.QASE_QA_VISUAL_SHOTS, 8, 30),
@@ -127,6 +132,8 @@ export function engineOptions(env = process.env) {
 		// page (default): map quickly, then test one page completely before the next.
 		// unit: the earlier order (full map, then each kind of check across all pages).
 		order: env.QASE_QA_ORDER === 'unit' ? 'unit' : 'page',
+		// Checks of one page run in this many parallel tabs (1 = one after another).
+		parallel: Math.min(6, Math.max(1, Math.round(Number(env.QASE_QA_PARALLEL) || 3))),
 		// Share of the execute time spent page by page; the rest is for site-wide checks and cross-page journeys.
 		pageShare: Math.min(0.9, Math.max(0.3, Number(env.QASE_QA_PAGE_SHARE) || 0.7)),
 		maxReauth: positive(env.QASE_QA_MAX_REAUTH, 5, 10),
@@ -302,9 +309,12 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	const limitation = (stage, message, affectsCoverage = false) => {
 		if (!state.limitations.some(item => item.message === message)) state.limitations.push({ phase: stage, message: String(message).slice(0, 500), affectsCoverage });
 	};
-	let currentScenario;
+	// Checks of one page run side by side; each finding is attributed to the check
+	// that produced it through the async context, not a shared "current" variable.
+	const scenarioContext = new AsyncLocalStorage();
 	const addCandidates = items => {
-		for (const item of items ?? []) if (state.candidates.length < 1500) state.candidates.push(redact(session.id, currentScenario ? { ...item, scenarioId: currentScenario } : item));
+		const scenarioId = scenarioContext.getStore();
+		for (const item of items ?? []) if (state.candidates.length < 1500) state.candidates.push(redact(session.id, scenarioId ? { ...item, scenarioId } : item));
 	};
 
 	let browser;
@@ -641,6 +651,39 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		}
 	}
 
+	/**
+	 * Runs a group of checks in parallel tabs, at most options.parallel at once.
+	 * The journey starts first (it is the longest); only one journey runs at a
+	 * time, since it drives the models. Returns how many ran.
+	 */
+	async function runSideBySide(group, groupDeadline) {
+		// Checks that measure timing (load metrics, layout shift, memory, throttled
+		// network) run alone first, so parallel tabs cannot slow them into false findings.
+		let count = 0;
+		for (const item of group.filter(entry => TIMING_UNITS.has(entry.unit))) {
+			if (stopped() || Date.now() >= groupDeadline) break;
+			await runScenario(item, groupDeadline);
+			count++;
+		}
+		group = group.filter(entry => !TIMING_UNITS.has(entry.unit) && entry.state === 'pending');
+		const queue = [...group].sort((a, b) => (b.unit === 'explore') - (a.unit === 'explore') || (a.order ?? 0) - (b.order ?? 0));
+		let journeyRunning = false;
+		const worker = async () => {
+			for (;;) {
+				if (stopped() || Date.now() >= groupDeadline) return;
+				const index = queue.findIndex(item => item.state === 'pending' && !(journeyRunning && item.unit === 'explore'));
+				// Nothing this slot may take (only a second journey waiting): the busy slot picks it up next.
+				if (index < 0) return;
+				const item = queue.splice(index, 1)[0];
+				const isJourney = item.unit === 'explore';
+				if (isJourney) journeyRunning = true;
+				try { await runScenario(item, groupDeadline); count++; } finally { if (isJourney) journeyRunning = false; }
+			}
+		};
+		await Promise.all(Array.from({ length: Math.min(options.parallel, group.length) }, worker));
+		return count;
+	}
+
 	/** Page by page: once every page is tested, the brain plans journeys across them, from the whole site seen. */
 	async function planCrossPageJourneys(deadline) {
 		if (state.crossJourneysPlanned || stopped() || Date.now() >= deadline - 90_000) return;
@@ -666,6 +709,8 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	let exploreSummaries = [];
 	// What the per-page UI walks already clicked (shared sidebar/header) and reported.
 	const uiMemory = {};
+	// Controls the menu/toggle check already tested, per viewport (not persisted: a Set).
+	const testedControls = {};
 	// Labels the journeys have clicked or filled, shared across journeys, so each continues where the last stopped.
 	const exercised = new Set(state.exercised ?? []);
 	const untestedAreas = (onlyUrl) => {
@@ -719,8 +764,12 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		async interactions(scenario, deadline) {
 			let tested = 0;
 			const evidence = [];
-			const profiles = [primary, ...secondary.filter(profile => profile.isMobile).slice(0, 1)];
-			for (const profile of profiles) {
+			// Page by page, the phone pass runs on the two most important pages; the other
+			// pages share the same header and menus, already tested at both sizes.
+			const phone = options.order !== 'page' || (scenario.pageRank ?? 0) < 2;
+			const profiles = [primary, ...(phone ? secondary.filter(profile => profile.isMobile).slice(0, 1) : [])];
+			// Desktop and phone are tested at the same time, in their own tabs.
+			await Promise.all(profiles.map(async profile => {
 				for (const url of scenario.targets) {
 					if (Date.now() >= deadline || stopped()) break;
 					await progress(`Clicking menus and toggles on ${pathOf(url)} (${profile.label})`);
@@ -728,7 +777,8 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					browser.setActivePage(page);
 					try {
 						const reload = async () => { await browser.goto(page, url, log, { quietMs: 800 }).catch(() => {}); };
-						const result = await testInteractions(page, { url, viewport: profile.name, browser, reload, save, limit: options.triggersPerPage, deadline });
+						const seen = options.order === 'page' ? (testedControls[profile.name] ??= new Set()) : undefined;
+						const result = await testInteractions(page, { url, viewport: profile.name, browser, reload, save, limit: options.triggersPerPage, deadline, seen });
 						addCandidates(result.candidates);
 						state.coverage.interactions += result.tested;
 						tested += result.tested;
@@ -736,7 +786,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 						evidence.push(`${pathOf(url)} (${profile.label}): ${result.tested} control(s) clicked, ${result.filmstrips.length} filmstrip(s).`);
 					} finally { await page.close().catch(() => {}); }
 				}
-			}
+			}));
 			filmstrips = filmstrips.slice(0, 8);
 			return { tested, evidence, notApplicable: tested ? undefined : 'No clickable menus, toggles or dialogs were found on this page.' };
 		},
@@ -884,7 +934,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			const startUrl = scenario.start ? new URL(scenario.start, state.signedInUrl ?? session.targetUrl).href : state.signedInUrl ?? session.targetUrl;
 			const pendingJourneys = plan.scenarios.filter(item => item.unit === 'explore' && item.state === 'pending').length + 1;
 			const jevLeft = settings.jev.maxCalls - (settings.jev.triageReserve ?? 0) - baseModels.state.jev.calls;
-			const stepBudget = Math.max(8, Math.min(options.exploreSteps, Math.floor((jevDrives ? jevLeft : left - reserve) / pendingJourneys)));
+			const stepBudget = Math.max(8, Math.min(scenario.pageJourney ? options.pageJourneySteps : options.exploreSteps, Math.floor((jevDrives ? jevLeft : left - reserve) / pendingJourneys)));
 			const result = await explore({ browser, profile: primary, startUrl: browser.inScope(startUrl) ? startUrl : session.targetUrl, models, knownIssues: state.candidates.map(item => item.title).slice(0, 40), maxSteps: stepBudget, deadline, signal,
 				blockedWrites: () => blocked.writes, save, signedIn: Boolean(state.signedIn), pages: pageList().map(pathOf), goal: scenario.goal,
 				exercised, untested: untestedAreas(scenario.pageJourney ? scenario.page : undefined),
@@ -945,13 +995,15 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	}
 
 	/** Runs one scenario and records its outcome. */
-	async function runScenario(scenario, deadline) {
+	function runScenario(scenario, deadline) {
 		scenario.state = 'running';
+		return scenarioContext.run(scenario.id, () => runScenarioNow(scenario, deadline));
+	}
+	async function runScenarioNow(scenario, deadline) {
 		scenario.startedAt = Date.now();
-		currentScenario = scenario.id;
 		const activityId = await activityLog.start(scenario.title, { scenarioId: scenario.id, category: scenario.unit, toolName: `qa_${scenario.unit}` });
 		scenario.activityId = activityId;
-		const before = state.candidates.length;
+		const addedSoFar = () => state.candidates.filter(item => item.scenarioId === scenario.id).length;
 		await syncTodos();
 		await persist({ checkpoint: true });
 		try {
@@ -968,7 +1020,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			}
 			scenario.tested = result.tested ?? 0;
 			scenario.evidence = (result.evidence ?? []).slice(0, 12).map(text => redact(session.id, String(text).slice(0, 400)));
-			const added = state.candidates.length - before;
+			const added = addedSoFar();
 			scenario.candidates = added;
 			if (stopped()) { scenario.state = added || scenario.tested ? (added ? 'failed' : 'passed') : 'not_executed'; scenario.reason = scenario.state === 'not_executed' ? 'Stopped by the owner.' : undefined; }
 			else if (result.notApplicable && !added) { scenario.state = 'not_applicable'; scenario.reason = result.notApplicable; }
@@ -983,7 +1035,6 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				console.warn(`[qa-engine] scenario ${scenario.id} failed:`, error?.message);
 			}
 		} finally {
-			currentScenario = undefined;
 			await sayOutages();
 			if (scenario.state === 'pending') {
 				await activityLog.end(scenario.activityId, 'blocked', `Deferred · ${scenario.reason}`, { outcome: 'deferred' });
@@ -1238,9 +1289,22 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					const pending = plan.scenarios.filter(item => item.state === 'pending').length;
 					slice = Math.max(scenario.unit === 'explore' ? 180_000 : 20_000, remaining * weightOf(scenario) / (pending + 2));
 				}
-				await progress(scenario.phase === 'page' ? `Page ${plan.pagesStarted} · ${scenario.title}` : scenario.title);
-				await runScenario(scenario, Math.min(deadline, Date.now() + slice));
-				ran++;
+				// Side by side: the checks of the current page (or the quick site-wide checks)
+				// run in parallel browser tabs, the journey among them, so the page takes as
+				// long as its longest check instead of the sum of all of them.
+				const sideBySide = options.parallel > 1 && (options.order === 'page' || scenario.phase === 'page' || scenario.phase === 'site_first');
+				const group = sideBySide
+					? plan.scenarios.filter(item => item.state === 'pending' && (item.phase ?? 'site') === (scenario.phase ?? 'site') && (scenario.phase !== 'page' || item.page === scenario.page) && (item.unit !== 'visual' || item === scenario))
+					: [scenario];
+				if (group.length > 1) {
+					const groupDeadline = Math.min(deadline, scenario.phase === 'page' ? plan.pageDeadline : scenario.phase === 'site_first' ? Date.now() + Math.max(45_000, remaining * 0.15) : deadline);
+					await progress(scenario.phase === 'page' ? `Page ${plan.pagesStarted} · ${pathOf(scenario.page)}: ${plural(group.length, 'check')} side by side` : scenario.phase === 'site_first' ? `Security and site checks: ${plural(group.length, 'check')} side by side` : `Site-wide checks: ${plural(group.length, 'check')} side by side`);
+					ran += await runSideBySide(group, groupDeadline);
+				} else {
+					await progress(scenario.phase === 'page' ? `Page ${plan.pagesStarted} · ${scenario.title}` : scenario.title);
+					await runScenario(scenario, Math.min(deadline, Date.now() + slice));
+					ran++;
+				}
 				const revision = await replan(`After "${scenario.title}"${state.discoveries?.length ? ` (found ${state.discoveries.slice(-2).join(', ')})` : ''}`);
 				if (revision) await activityLog.note(`Plan revised (r${revision.revision})`, `+${plural(revision.added.length, 'scenario')}: ${revision.added.slice(0, 3).map(id => plan.scenarios.find(item => item.id === id)?.title ?? id).join('; ')}`, { type: 'plan', toolName: 'qa_replan' });
 				if (revision) await say(`I learned something new, so I updated the plan: +${plural(revision.added.length, 'scenario')} (${revision.added.slice(0, 3).map(id => plan.scenarios.find(item => item.id === id)?.title ?? id).join('; ')}).`, { id: `qa-replan-${revision.revision}-${state.startedAt}` });

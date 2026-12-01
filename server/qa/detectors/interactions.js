@@ -216,12 +216,19 @@ async function regionVisible(page, selector) {
  * Tests the toggles on one page. `reload()` restores the base state.
  * Returns { candidates, tested, frames: [{label, bytes}] }.
  */
-export async function testInteractions(page, { url, viewport, browser, reload, save, limit = 8, deadline = Infinity }) {
+export async function testInteractions(page, { url, viewport, browser, reload, save, limit = 8, deadline = Infinity, seen }) {
 	const out = [];
 	const filmstrips = [];
 	let tested = 0;
 	let leakChecks = 0;
-	let triggers = await findTriggers(page, limit);
+	// seen: controls already tested on an earlier page at this viewport (the shared header,
+	// menu, theme toggle). They are skipped, so each page spends its time on its own controls.
+	// The skip list is fixed for this page, so re-scans keep the same order and index.
+	const keyOf = trigger => `${trigger.label}|${trigger.selector}`;
+	const skip = new Set(seen ?? []);
+	const testedKeys = [];
+	const refind = async () => (await findTriggers(page, limit + Math.min(skip.size, 12))).filter(trigger => !skip.has(keyOf(trigger))).slice(0, limit);
+	let triggers = await refind();
 	for (let index = 0; index < triggers.length && Date.now() < deadline; index++) {
 		const trigger = triggers[index];
 		const healthBefore = await domHealth(page);
@@ -244,14 +251,15 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 			await page.waitForTimeout(1050);
 		});
 		const result = await inspect(page, trigger.id);
-		if (!clicked || !result) { await reload(); triggers = await findTriggers(page, limit); continue; }
+		if (!clicked || !result) { await reload(); triggers = await refind(); continue; }
 		tested++;
+		testedKeys.push(keyOf(trigger));
 		// A control that tried to leave the site or submit data is a link or a submit button:
 		// what follows (spinners, "Failed to fetch") is caused by QASE's block, so it is not graded.
 		const blockedAfter = browser.blocked?.() ?? {};
 		if ((blockedAfter.offsite_navigation ?? 0) > (blockedBefore.offsite_navigation ?? 0) || (blockedAfter.write_blocked ?? 0) > (blockedBefore.write_blocked ?? 0)) {
 			await reload();
-			triggers = await findTriggers(page, limit);
+			triggers = await refind();
 			continue;
 		}
 		const base = { url, viewport, selector: trigger.selector, steps: [`Open ${url} at the ${viewport} viewport`, `Click "${trigger.label}" (${trigger.selector})`] };
@@ -266,7 +274,7 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 
 		if (result.navigated) {
 			await reload();
-			triggers = await findTriggers(page, limit);
+			triggers = await refind();
 			continue;
 		}
 		if (!changed) {
@@ -396,17 +404,18 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 			}
 			// The repeated opening changed the page: start the next control from a clean load.
 			await reload();
-			triggers = await findTriggers(page, limit);
+			triggers = await refind();
 			continue;
 		}
 		if (stillOpen || result.mutations > 20 || result.position === 'fixed') {
 			await reload();
-			triggers = await findTriggers(page, limit);
+			triggers = await refind();
 		} else {
 			await page.keyboard.press('Escape').catch(() => {});
-			triggers = await findTriggers(page, limit);
+			triggers = await refind();
 		}
 	}
+	for (const key of testedKeys) seen?.add(key);
 	return { candidates: out, tested, filmstrips };
 }
 
