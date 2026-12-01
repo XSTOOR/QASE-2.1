@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "releaseId": "qase-2026-12-01-rail-r25",
+  "releaseId": "qase-2026-12-01-timer-fix-r26",
   "files": [
     {
       "path": ".dockerignore",
@@ -88,7 +88,7 @@
     },
     {
       "path": "Dockerfile",
-      "sha256": "b9734dfd381ca257247158565942930f5fd031800aa602cc48383a68c8b0a845"
+      "sha256": "4170f2235d84cfa3ae4437ef3d385343e4655689a31e3ad916e3b5dffa1b0c1d"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -244,7 +244,7 @@
     },
     {
       "path": "public/app.js",
-      "sha256": "0422030b6fadc772c23509a27440808fb032412c173926464e5a82822e133e7f"
+      "sha256": "42a7607af693c189b902d28c0a4650920f4cb936ad678316705c570593719ed0"
     },
     {
       "path": "public/auth.css",
@@ -464,7 +464,7 @@
     },
     {
       "path": "public/index.html",
-      "sha256": "5177093e78ff53267bee31cba343d7fea51a3042c5b7a16de984b97a8135ab4e"
+      "sha256": "a7e752ef2bfbeb6ae3cf78d8257208441ef222c004eaa324084e6097b17ffee3"
     },
     {
       "path": "public/jevExecutionView.js",
@@ -684,7 +684,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "a367a216f32c72db3b886e52809e7811f2aeee93aca494ee103db486206e5571"
+      "sha256": "4ca0ad60df3479c0316a5fef321d66999f1252bdbbe2ce077052c3ad77d95bbc"
     },
     {
       "path": "public/renderHealth.js",
@@ -757,6 +757,14 @@
     {
       "path": "public/runtimeStatusVocabulary.test.js",
       "sha256": "cdaf700b6a064da33401d7ef0a2761fd5fe422cff56672fb5838d11d8136cb16"
+    },
+    {
+      "path": "public/runTiming.js",
+      "sha256": "8e935bcd20bf44bbc4f656e35c9dae734178dcb7f63c3e1fb85f0adf854ac183"
+    },
+    {
+      "path": "public/runTiming.test.js",
+      "sha256": "e377da8228aac89b156bedead82c2308ebbd6e477845d0c4ed22196e82efdfd0"
     },
     {
       "path": "public/singleRunSelection.js",

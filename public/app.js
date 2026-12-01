@@ -51,6 +51,7 @@ import {
 	createBatchTracker, activeBatchRunId
 } from './bulkProgress.js';
 import { renderTokenMeter, bindTokenMeter } from './tokenMeter.js';
+import { runCompletedAtOf, finishedRunMs } from './runTiming.js';
 import { formatTokens, hostOf, list, markdown, miniSummaryText, paragraph, relativeTime, section, tokenSummaryText, truncate } from './uiPrimitives.js';
 import { createPageRouter, routeHash } from './pageRouter.js';
 import { blockedRunReason, preferredResultTab, runPresentationLabel, runPresentationStatus } from './runPresentation.js';
@@ -2004,6 +2005,8 @@ function formatElapsed(ms) {
 
 function runElapsedMs() {
 	const timer = state.runTimer;
+	const finished = finishedRunMs(state.session);
+	if (finished !== undefined) return finished;
 	const measured = state.session?.qaExecutionMode === 'hybrid' ? state.session.hybrid?.telemetry?.elapsedMs : undefined;
 	if (Number.isFinite(measured) && measured >= 0) {
 		if (timer.measuredMs !== measured || timer.measuredStatus !== state.session.status) {
@@ -2058,7 +2061,7 @@ function syncRunTimer(status) {
 		timer.interval = undefined;
 	}
 	if (typeof timer.startedAt === 'number' && typeof timer.endedAt !== 'number') {
-		timer.endedAt = Date.now();
+		timer.endedAt = runCompletedAtOf(state.session) ?? Date.now();
 	}
 	renderTimerChip();
 }
@@ -2072,7 +2075,7 @@ function resetRunMeta(session) {
 	}
 	timer.startedAt = typeof session?.runStartedAt === 'number' ? session.runStartedAt : undefined;
 	timer.endedAt = typeof session?.runStartedAt === 'number' && session.status !== 'running' && session.status !== 'awaiting_input'
-		? session.updatedAt ?? Date.now()
+		? runCompletedAtOf(session) ?? session.updatedAt ?? Date.now()
 		: undefined;
 	renderTimerChip();
 	renderTokenChip();
