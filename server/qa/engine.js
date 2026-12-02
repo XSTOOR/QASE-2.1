@@ -31,6 +31,7 @@ import { randomUUID } from 'node:crypto';
 import { createArtifactStore } from '../artifactStore.js';
 import { redact } from '../secrets.js';
 import { createQaBrowser, primaryProfile, VIEWPORTS } from './browser.js';
+import { memoryStatus, defaultParallel, underPressure } from './memoryBudget.js';
 import { createQaModels, qaModelSettings } from './models.js';
 import { candidate, severityRank } from './findings.js';
 import { auditPage } from './detectors/page.js';
@@ -133,7 +134,10 @@ export function engineOptions(env = process.env) {
 		// unit: the earlier order (full map, then each kind of check across all pages).
 		order: env.QASE_QA_ORDER === 'unit' ? 'unit' : 'page',
 		// Checks of one page run in this many parallel tabs (1 = one after another).
-		parallel: Math.min(6, Math.max(1, Math.round(Number(env.QASE_QA_PARALLEL) || 3))),
+		// Unset: follows the container's memory, so a small machine is not run out of memory.
+		parallel: Math.min(6, Math.max(1, Math.round(Number(env.QASE_QA_PARALLEL) || defaultParallel(memoryStatus().limit)))),
+		// Nearly full memory makes new checks wait for a free slot instead of opening more tabs.
+		memoryGuard: env.QASE_QA_MEMORY_GUARD !== 'false',
 		// Share of the execute time spent page by page; the rest is for site-wide checks and cross-page journeys.
 		pageShare: Math.min(0.9, Math.max(0.3, Number(env.QASE_QA_PAGE_SHARE) || 0.7)),
 		maxReauth: positive(env.QASE_QA_MAX_REAUTH, 5, 10),
@@ -668,19 +672,28 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		group = group.filter(entry => !TIMING_UNITS.has(entry.unit) && entry.state === 'pending');
 		const queue = [...group].sort((a, b) => (b.unit === 'explore') - (a.unit === 'explore') || (a.order ?? 0) - (b.order ?? 0));
 		let journeyRunning = false;
-		const worker = async () => {
+		const worker = async slot => {
 			for (;;) {
 				if (stopped() || Date.now() >= groupDeadline) return;
 				const index = queue.findIndex(item => item.state === 'pending' && !(journeyRunning && item.unit === 'explore'));
 				// Nothing this slot may take (only a second journey waiting): the busy slot picks it up next.
 				if (index < 0) return;
+				// Memory nearly full: only the first slot keeps taking checks until it eases.
+				if (slot > 0 && options.memoryGuard !== false && underPressure(memoryStatus())) {
+					if (!state.memoryPressureNoted) {
+						state.memoryPressureNoted = true;
+						await say('Memory is nearly full, so checks run one at a time until it eases.').catch(() => {});
+					}
+					await new Promise(resolve => setTimeout(resolve, 1500));
+					continue;
+				}
 				const item = queue.splice(index, 1)[0];
 				const isJourney = item.unit === 'explore';
 				if (isJourney) journeyRunning = true;
 				try { await runScenario(item, groupDeadline); count++; } finally { if (isJourney) journeyRunning = false; }
 			}
 		};
-		await Promise.all(Array.from({ length: Math.min(options.parallel, group.length) }, worker));
+		await Promise.all(Array.from({ length: Math.min(options.parallel, group.length) }, (_, slot) => worker(slot)));
 		return count;
 	}
 

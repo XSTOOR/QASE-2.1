@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "releaseId": "qase-2026-12-01-ai-note-r27",
+  "releaseId": "qase-2026-12-03-memory-guard-r28",
   "files": [
     {
       "path": ".dockerignore",
@@ -8,7 +8,7 @@
     },
     {
       "path": ".env.example",
-      "sha256": "ba6e90744b2b5e4df7e330b271c863cf9ed92211048bd3efa19d85948a626129"
+      "sha256": "31d2fdd4b646d39427cc5f368d45f7bc33d90cb2db3df424759c11de43586224"
     },
     {
       "path": ".gitattributes",
@@ -88,7 +88,7 @@
     },
     {
       "path": "Dockerfile",
-      "sha256": "2b95c35c252f26b29f4494d092ef9fa9efba59ebf8042bd1af6cdae124c20e92"
+      "sha256": "0301827e6652088d95593f20fb1b9dec75800029610028b61f991ce6431ef557"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -684,7 +684,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "4b05e01ecf557db1f1e4807b715330037eb5885175104595ae46bb584d13a1dd"
+      "sha256": "66515e04535713f16e7e641513c8a5b36e678dad0a20e0cb6d153734f4035a6a"
     },
     {
       "path": "public/renderHealth.js",
@@ -2240,11 +2240,11 @@
     },
     {
       "path": "server/qa/engine.integration.test.js",
-      "sha256": "d8e98b5db55bcfdb6b628a2aa30eb2f84282efdcec488a4580c4d6669d260986"
+      "sha256": "9056eb59140882e8af8fd6644eaaffc38f6378f651ab8a4e44c697c8fe0ef283"
     },
     {
       "path": "server/qa/engine.js",
-      "sha256": "d03df8d3a38e327be22a5a6008ac1feb2d2e5d8583e13505ef10f7ffea906a12"
+      "sha256": "a2f9da4b9a6f8f238dfc1625aed819bf0c0fabe844111519f2ad32e19ae9f9c5"
     },
     {
       "path": "server/qa/executors.js",
@@ -2273,6 +2273,14 @@
     {
       "path": "server/qa/jevDriver.js",
       "sha256": "c8ec72596b3f165ef679e85c19ac7d2b45a4f316196c9a1bf10c4df67a582064"
+    },
+    {
+      "path": "server/qa/memoryBudget.js",
+      "sha256": "dd121c85a40094073583084ba72680a107b7a2cbac0a0ef5b3bd9b97789752db"
+    },
+    {
+      "path": "server/qa/memoryBudget.test.js",
+      "sha256": "0e2d54d7d328acfac98b38400a6e3de366a6cb4f0022aeca8d5840006e1b983a"
     },
     {
       "path": "server/qa/modelOutage.test.js",
