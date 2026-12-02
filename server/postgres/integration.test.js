@@ -259,9 +259,11 @@ test(
 			assert.ok(path.basename(legacyDirectory).startsWith('qase-founder-upgrade-'));
 			await fs.rm(legacyDirectory, { recursive: true, force: true });
 		});
-		// Bootstrap requires migration 044; only the Founder action-state upgrade (045)
-		// is withheld while seeding the legacy Founder report.
-		for (const migration of await loadMigrations()) if (migration.version < 45) await fs.copyFile(path.join(MIGRATIONS_DIRECTORY, migration.filename), path.join(legacyDirectory, migration.filename));
+		// Seed the legacy report at version 044 before upgrading to the current schema.
+		const migrations = await loadMigrations();
+		for (const migration of migrations.filter(item => item.version < 45)) {
+			await fs.copyFile(path.join(MIGRATIONS_DIRECTORY, migration.filename), path.join(legacyDirectory, migration.filename));
+		}
 		assert.equal((await runPostgresMigrations(migrationPool, { directory: legacyDirectory })).currentVersion, 44);
 
 		tenantAPool = scopedPool(schema);
@@ -286,7 +288,9 @@ test(
 		const legacyFounder = { schemaVersion: 1, ownerUserId: contextA.actorUserId, targetUrl: 'https://fixture.invalid/', recommendationSet: { setVersion: 1, generatedAt: '2026-11-07T00:00:00.000Z', recommendations: [{ id: 'legacy-rec', title: 'Preserve legacy work' }] }, selections: ['legacy-rec'] };
 		await tenantARepository.saveFounderProjectState(legacyFounder);
 		const upgrade = await runPostgresMigrations(migrationPool);
-		assert.deepEqual(upgrade.applied.map(item => item.version), [45]);
+		const pendingVersions = migrations.filter(item => item.version >= 45).map(item => item.version);
+		assert.equal(pendingVersions[0], 45, 'The upgrade must include the Founder action-state migration.');
+		assert.deepEqual(upgrade.applied.map(item => item.version), pendingVersions);
 		assert.deepEqual(await tenantARepository.getFounderProjectState(), legacyFounder, 'Migration 045 preserves the exact legacy selection and report.');
 
 		await t.test('Founder actions serialize across separate PostgreSQL replicas and preserve another report during delivery', { timeout: 30_000 }, async subtest => {
