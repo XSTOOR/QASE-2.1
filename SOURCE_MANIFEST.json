@@ -2656,7 +2656,7 @@
     },
     {
       "path": "server/postgres/integration.test.js",
-      "sha256": "614a4b667c9e25105370ab4eee5ca813659d2670609b629c14aafbc06c3ff867"
+      "sha256": "a97e2d895bac06a4989a6d23757093657e6c95760570ae395d516a48e588ddb7"
     },
     {
       "path": "server/postgres/matrixRunRepository.js",
@@ -2672,7 +2672,7 @@
     },
     {
       "path": "server/postgres/migrations.test.js",
-      "sha256": "6e71170175b6354c5b146ca19ffacd96d4dbe34e47b274569db8f058664194c0"
+      "sha256": "3e094c3a45eb399be5cda083f3b695ed42b36b85e7648f96312d35e6dcb172b9"
     },
     {
       "path": "server/postgres/migrations/001_identity_tenancy.sql",
@@ -2877,6 +2877,10 @@
     {
       "path": "server/postgres/migrations/051_dom_case_generation.sql",
       "sha256": "3220a778db5950f791b71240c85b4e7633034d7b8e4112b67f70b20e8939022b"
+    },
+    {
+      "path": "server/postgres/migrations/053_admin_retry_link.sql",
+      "sha256": "199f372266e95b47f52937f8e822dec3ad11ca0ef364485b8bf9ca2396417091"
     },
     {
       "path": "server/postgres/pool.js",

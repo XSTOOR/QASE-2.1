@@ -329,7 +329,7 @@ test(
 			assert.equal((await tenantAPool.query('SELECT COUNT(*)::int AS count FROM founder_project_state')).rows[0].count, 0, 'Founder state defaults to deny without a transaction tenant.');
 		});
 
-		const value = runAggregate();
+		const value = { ...runAggregate(), retriedFromRunId: randomUUID() };
 		const created = await tenantARepository.create(value, {
 			eventType: 'session',
 			payload: { title: value.title }
@@ -338,6 +338,7 @@ test(
 
 		const tenantAGet = await tenantARepository.get(value.id);
 		assert.equal(tenantAGet.session.id, value.id);
+		assert.equal(tenantAGet.session.retriedFromRunId, value.retriedFromRunId);
 		assert.equal(tenantAGet.version, created.version);
 		assert.deepEqual((await tenantARepository.list()).map(run => run.id), [value.id]);
 
