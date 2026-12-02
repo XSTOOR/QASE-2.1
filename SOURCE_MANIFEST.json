@@ -496,7 +496,7 @@
     },
     {
       "path": "public/index.html",
-      "sha256": "0ca96594e04719cf83e48d678593defde098d18af4e9a10d7b1a5d714e176ef7"
+      "sha256": "e5e15099de1a3c9a4bcbd235ed4df5d1be80d9bfc01e7ff05c0be6c1d59b8f20"
     },
     {
       "path": "public/jevExecutionView.js",
@@ -716,7 +716,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "6bdb6ac398e8d7e75a901c0945dd05b777b224c0b3663bdf3abaf6814e655709"
+      "sha256": "70d60056f4fcefb7fd6667e65115e5bc32604d496399088d4f14a1165dbfcc82"
     },
     {
       "path": "public/renderHealth.js",
