@@ -239,8 +239,9 @@ export async function auditPage(page, { url, viewport, touch = false, log, save,
 	// page copy or conventions tie to that response (id/class/text containing
 	// the response's slug). The /missing-cart fixture is the canonical case.
 	{
+		const origin = new URL(url).origin;
 		const dataResponses = (log?.responses ?? []).filter(response =>
-			['xhr', 'fetch'].includes(response.resourceType) && response.status >= 200 && response.status < 300 && response.url.startsWith(origin) && !/favicon/.test(response.url));
+			['xhr', 'fetch'].includes(response.resourceType) && response.status >= 200 && response.status < 300 && response.url.startsWith(origin + '/') && !/favicon/.test(response.url));
 		for (const response of dataResponses.slice(0, 4)) {
 			const path = response.url.replace(origin, '').split('?')[0];
 			const slug = path.split('/').filter(Boolean).pop() ?? '';

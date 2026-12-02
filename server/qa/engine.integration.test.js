@@ -59,6 +59,34 @@ test('engine commits the entry result before requesting the second page', async 
 	assert.deepEqual(session.hybrid.pageReview.pages.map(p => p.path), ['/', '/solutions/']);
 });
 
+test('site mapping completes and the report includes a linked page with its observed heading', { timeout: 120_000 }, async t => {
+	const server = http.createServer((req, res) => {
+		if (req.url === '/api/details') {
+			res.writeHead(200, { 'Content-Type': 'application/json' });
+			return res.end(JSON.stringify({ heading: 'Delivery details' }));
+		}
+		const pages = {
+			'/': '<h1>Shop</h1><a href="/delivery">Delivery</a>',
+			'/delivery': '<h1></h1><script type="module">const response = await fetch("/api/details"); document.querySelector("h1").textContent = (await response.json()).heading;</script>'
+		};
+		res.writeHead(Object.hasOwn(pages, req.url) ? 200 : 404, { 'Content-Type': 'text/html' });
+		res.end(pages[req.url] ?? '');
+	});
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	t.after(() => new Promise(resolve => server.close(resolve)));
+	const { session, runStore, artifactStore } = harness('http://127.0.0.1:' + server.address().port + '/');
+	const controller = new AbortController();
+	runStore.commit = async (_, type, payload) => {
+		if (type === 'hybrid.state' && payload.checkpoint && payload.hybrid.phase === 'discover') controller.abort();
+	};
+	await runQaEngine({ session, runStore, record: {}, signal: controller.signal, env: ENV, settings: qaModelSettings({}, {}), artifactStore });
+	const discovery = session.hybrid.phases.discover;
+	assert.equal(discovery?.status, 'done', discovery?.detail);
+	const pages = session.report.qaEngine.applicationGraph.pages;
+	assert.ok(pages.some(page => page.url === '/' && page.title === 'Shop'));
+	assert.ok(pages.some(page => page.url === '/delivery' && page.title === 'Delivery details' && page.status === 200));
+});
+
 /** A scripted reasoner + JEV at the HTTP boundary. */
 function simulatedModels() {
 	const seen = { exploration: 0, vision: 0, report: 0, jev: 0 };
