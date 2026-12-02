@@ -50,7 +50,7 @@ import { reviewVisuals } from './visualReview.js';
 import { triage } from './triage.js';
 import { signIn, hasLoginForm, detectAuth, isSignInPage } from './signin.js';
 import { accountQuestion, waitForAccount } from './accountQuestion.js';
-import { buildReport, refineWithReasoner } from './report.js';
+import { buildReport, refineWithReasoner, recordedJourneyActions } from './report.js';
 import { buildDomSummary } from './dom/summary.js';
 import { createAppGraph, observeFeatures } from './appGraph.js';
 import { createPlan, scenariosFromGraph, proposeJourneys, authorizedSaveJourney, fallbackJourney, revisePlan, nextScenario, recoverInterrupted, closeOutPlan, unitOutcomes, planSummary, journeyCallBudget } from './planner.js';
@@ -1537,6 +1537,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 
 	await diagnostics.flush();
 	state.runtimeDiagnostics = diagnostics.snapshot();
+	state.coverage.journeyActions = recordedJourneyActions(state.runtimeDiagnostics.events);
 	if (state.runtimeDiagnostics.status !== 'Completed') limitation('observe', 'Runtime diagnostics: ' + state.runtimeDiagnostics.status + '. ' + (state.runtimeDiagnostics.reason || state.runtimeDiagnostics.issues.join('. ') || (state.runtimeDiagnostics.dropped ? 'Event retention limit reached.' : state.runtimeDiagnostics.unobservedContracts?.length ? 'Some configured contracts were not exercised.' : 'No browser page was observed.')), true);
 
 	// Triage and publish always run, even after a stop or failure.
@@ -1574,7 +1575,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		triaged = true;
 	}
 	try { await runStore.updateActivity(session, triageActivity, { status: 'done', summary: state.phases.triage.detail }); } catch { /* best effort */ }
-	if (!result.stats.verifiedBy?.length && result.stats.merged) limitation('triage', `Neither JEV nor the reasoning model was available to verify candidates (${baseModels.state.jev.lastError ?? baseModels.state.reasoner.lastError ?? 'no model configured'}); findings were selected by detector confidence.`);
+	if (!result.stats.verifiedBy?.length && result.stats.unverified) limitation('triage', `Neither JEV nor the reasoning model verified ${plural(result.stats.unverified, 'candidate')}. Detector confidence was used.`);
 	if (model.graph.auth.detected && !state.signedIn) limitation('signin', `The site has sign-in; pages behind it were not tested${model.graph.auth.blockedReason ? `: ${model.graph.auth.blockedReason}` : '.'}`, true);
 	if (blocked.writes && !state.allowWrites) limitation('forms', `QASE blocked ${blocked.writes} write request${blocked.writes === 1 ? '' : 's'} during interaction so no data was changed; server-side handling of submitted data was not tested.`);
 
@@ -1589,8 +1590,8 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	}
 	const verifier = result.stats.verifiedBy?.includes('jev') ? 'JEV' : result.stats.verifiedBy?.includes('reasoner') ? 'The reasoning model' : '';
 	await say(verifier
-		? `${verifier} checked ${plural(result.stats.merged ?? 0, 'possible issue')} (duplicates across pages and viewports merged): **${result.findings.length} confirmed**, ${result.dismissed.length} dismissed as false positives or test side-effects${result.stats.escalated ? `; ${result.stats.escalated} uncertain verdict(s) were escalated to the reasoning model` : ''}.`
-		: `I grouped ${plural(result.stats.merged ?? 0, 'possible issue')} and kept the ${result.findings.length} backed by high-confidence automated checks (no model was available to verify the rest).`, { id: `qa-step-triage-${state.startedAt}` });
+		? `Verification recorded **${result.findings.length} confirmed**, with ${result.dismissed.length} remaining observations. ${verifier} contributed to verification${result.stats.escalated ? `; ${result.stats.escalated} uncertain verdict(s) were escalated to the reasoning model` : ''}.`
+		: `I grouped ${plural(result.stats.merged ?? 0, 'possible issue')} and recorded ${plural(result.findings.length, 'confirmed finding')}. The report includes the available evidence for the remaining observations.`, { id: `qa-step-triage-${state.startedAt}` });
 
 	state.phase = 'publish';
 	state.phases.publish = { status: 'running', startedAt: Date.now() };

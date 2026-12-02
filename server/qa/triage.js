@@ -73,7 +73,10 @@ export async function triage({ candidates, models, context, signal, deadline = I
 	const stats = { candidates: candidates.length, merged: merged.length, verifiedBy: new Set(), unverified: 0 };
 	// High-confidence deterministic checks with exact evidence do not need a model's opinion,
 	// but they still get one when there is budget, so severity can be graded.
-	const queue = merged.slice(0, 120);
+	// This detector observes markup only. Its signal cannot establish how the
+	// server authenticates writes, irrespective of a model's confidence score.
+	const isMarkupIndicator = item => item.detector === 'security.csrf_token_missing';
+	const queue = merged.filter(item => !isMarkupIndicator(item)).slice(0, 120);
 	for (let start = 0; start < queue.length; start += BATCH) {
 		const batch = queue.slice(start, start + BATCH);
 		if (Date.now() >= deadline) break;
@@ -118,6 +121,11 @@ export async function triage({ candidates, models, context, signal, deadline = I
 	const promoted = [];
 	const dismissed = [];
 	for (const item of merged) {
+		if (isMarkupIndicator(item)) {
+			item.reviewReason = 'The form has no visible token. Server-side request protection was not assessed.';
+			dismissed.push(item);
+			continue;
+		}
 		const verification = item.verification;
 		let score;
 		if (verification) score = item.source === 'detector' ? 0.35 * item.confidence + 0.65 * verification.probability : verification.probability;

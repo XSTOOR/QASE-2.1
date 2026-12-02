@@ -183,7 +183,8 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 	metric(findings.length, findings.length === 1 ? 'finding' : 'findings');
 	metric(coverage.pages, 'pages audited');
 	metric((coverage.viewports ?? []).length, 'viewports');
-	metric(coverage.interactions, 'controls & animations tested');
+	metric(coverage.interactions, 'toggle, menu & dialog checks');
+	if (coverage.journeyActions) metric(coverage.journeyActions, 'recorded journey actions on controls');
 	metric(coverage.forms, 'forms tested');
 	metric(coverage.securityChecks, 'security checks');
 	if (coverage.exploration) metric(coverage.exploration, 'AI exploration steps');
@@ -407,7 +408,8 @@ function presentPlan(root, session, { error, retry, onFindings }) {
 	stat(findings.length, findings.length === 1 ? 'Finding' : 'Findings', findings.length && onFindings ? onFindings : undefined);
 	stat(coverage.pages, coverage.pages === 1 ? 'Page' : 'Pages');
 	stat((coverage.viewports ?? []).length, 'Viewports');
-	stat(coverage.interactions, 'Controls');
+	stat(coverage.interactions, 'Toggle, menu & dialog checks');
+	if (coverage.journeyActions) stat(coverage.journeyActions, 'Journey actions on controls');
 	stat(coverage.forms, 'Forms');
 	stat(coverage.securityChecks, 'Security checks');
 	if (!findings.length && state.candidates) stat(state.candidates, 'To verify');

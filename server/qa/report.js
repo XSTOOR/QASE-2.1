@@ -18,11 +18,24 @@ export function bySeverity(findings) {
 	return Object.fromEntries(SEVERITIES.map(severity => [severity, findings.filter(item => item.severity === severity).length]));
 }
 
+// Repeated clicks on the same control are separate actions. Count only steps
+// whose browser event recorded successful execution within a planned journey.
+export function recordedJourneyActions(events = []) {
+	return events.filter(event => event.type === 'interaction' && event.executed === true &&
+		event.scenarioId?.startsWith('explore:') && event.element && ['click','type','select'].includes(event.action)).length;
+}
+
 function deterministicSummary({ target, findings, coverage, verdict }) {
 	const counts = bySeverity(findings);
 	const parts = SEVERITIES.filter(severity => counts[severity]).map(severity => `${counts[severity]} ${severity}`);
 	const top = findings.slice(0, 3).map(item => item.title).join('; ');
-	const scope = `${coverage.pages} page${coverage.pages === 1 ? '' : 's'} across ${coverage.viewports.length} viewport${coverage.viewports.length === 1 ? '' : 's'}, ${coverage.interactions} interactive controls, ${coverage.forms} forms and ${coverage.securityChecks} security checks`;
+	const checks = [
+		coverage.interactions && `${coverage.interactions} toggle, menu or dialog checks`,
+		coverage.journeyActions && `${coverage.journeyActions} recorded journey action${coverage.journeyActions === 1 ? '' : 's'} on controls`,
+		coverage.forms && `${coverage.forms} form${coverage.forms === 1 ? '' : 's'}`,
+		coverage.securityChecks && `${coverage.securityChecks} security checks`
+	].filter(Boolean);
+	const scope = `${coverage.pages} page${coverage.pages === 1 ? '' : 's'} across ${coverage.viewports.length} viewport${coverage.viewports.length === 1 ? '' : 's'}${checks.length ? ', covering ' + checks.join(', ') : ''}`;
 	if (verdict === 'blocked') return `QASE could not load ${target}, so no testing was possible. See the limitations for the exact error.`;
 	if (!findings.length) return `QASE tested ${scope} on ${target} and found no defects that passed verification.`;
 	return `QASE tested ${scope} on ${target} and confirmed ${findings.length} defect${findings.length === 1 ? '' : 's'} (${parts.join(', ')}). Most important: ${top}.`;
@@ -46,6 +59,9 @@ export async function refineWithReasoner({ models, target, findings, coverage, l
 }
 
 export function buildReport({ session, findings, dismissed, coverage, limitations, models, triageStats, loaded, refined = {}, runtime, adaptive, domSummary }) {
+	const events = session.hybrid?.runtimeDiagnostics?.events;
+	if (events) coverage = {...coverage, journeyActions:recordedJourneyActions(events)};
+	const formOutcomes = (session.hybrid?.plan?.scenarios ?? []).flatMap(item => item.formOutcomes ?? []);
 	const sorted = [...findings].sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
 	// The completion gate overrides a clean verdict: an incomplete run is never a "pass".
 	const formSaveGaps = (session.hybrid?.plan?.scenarios ?? []).map(plannedSaveGap).filter(Boolean);
@@ -55,7 +71,9 @@ export function buildReport({ session, findings, dismissed, coverage, limitation
 		`${coverage.pages} page${coverage.pages === 1 ? '' : 's'} crawled and audited (${coverage.viewports.join(', ')})`,
 		'Layout: overlapping text, obscured controls, clipped text, horizontal overflow, broken/distorted images',
 		`Interactions and animation: ${coverage.interactions} toggles, menus, dialogs and accordions${coverage.hoverMenus ? `, ${coverage.hoverMenus} hover submenus` : ''}; reduced-motion behaviour`,
-		`Forms: ${coverage.forms} form${coverage.forms === 1 ? '' : 's'} (empty and malformed input, never submitted)`,
+		coverage.journeyActions ? `Recorded journey actions on controls: ${coverage.journeyActions}` : '',
+		coverage.forms ? `Form validation checks: ${coverage.forms} form${coverage.forms === 1 ? '' : 's'}` : '',
+		...formOutcomes.filter(item => item.receipt).map(item => `Verified submission receipt on ${item.path} (form ${item.form}): ${item.receipt.heading}`),
 		'Accessibility: names, labels, contrast, language, zoom, touch targets, focus and Escape handling',
 		'Console errors, failed requests, broken links, performance (LCP, CLS, long tasks, page weight)',
 		`Security (non-destructive): headers, cookies, CORS, exposed files, XSS/redirect/SQL-error probes on ${coverage.injectionUrls} URL${coverage.injectionUrls === 1 ? '' : 's'}, client-side secrets, vulnerable libraries`,
@@ -75,7 +93,7 @@ export function buildReport({ session, findings, dismissed, coverage, limitation
 		runtimeIdentity: runtime,
 		qaEngine: {
 			version: 2,
-			formOutcomes: (session.hybrid?.plan?.scenarios ?? []).flatMap(item => item.formOutcomes ?? []),
+			formOutcomes,
 			formSaveGaps,
 			runtimeDiagnostics: session.hybrid?.runtimeDiagnostics,
 			domCaseEvidence: session.hybrid?.domCaseEvidence,
@@ -92,7 +110,7 @@ export function buildReport({ session, findings, dismissed, coverage, limitation
 			},
 			triage: triageStats,
 			...(adaptive ? adaptiveReport({ session, findings: sorted, dismissed, coverage, limitations, models, triageStats, verdict, adaptive, recommendations: refined.recommendations }) : {}),
-			dismissed: dismissed.slice(0, 40).map(item => ({ title: item.title, category: item.category, severity: item.severity, url: item.url, score: item.score, source: item.source, reason: item.verification?.reason }))
+			dismissed: dismissed.slice(0, 40).map(item => ({ title: item.title, category: item.category, severity: item.severity, url: item.url, score: item.score, source: item.source, reason: item.reviewReason ?? item.verification?.reason }))
 		}
 	};
 }

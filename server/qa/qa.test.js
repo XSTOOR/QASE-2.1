@@ -124,6 +124,29 @@ test('verdicts are deterministic', () => {
 	assert.equal(verdictFor({ findings: [], loaded: true }), 'pass');
 });
 
+test('a markup-only indicator stays in the review notes without changing the verdict', async () => {
+	const models = createQaModels({settings:qaModelSettings({}, {}),state:{}});
+	const result = await triage({models, context:{}, candidates:[candidate({
+		detector:'security.csrf_token_missing', category:'security', severity:'low', confidence:0.5,
+		title:'Missing form token', actual:'No token in markup', url:'https://app.test/'
+	})]});
+	assert.equal(result.findings.length,0);
+	assert.match(result.dismissed[0].reviewReason,/Server-side request protection was not assessed/);
+});
+
+test('report distinguishes widget checks from recorded journey actions and links a completed save', () => {
+	const event = {type:'interaction', scenarioId:'explore:save', element:'e1', executed:true, action:'click'};
+	const events = [event,{...event,element:'e0',action:'type'},event,{...event,executed:false},{...event,scenarioId:'forms:/new'}];
+	const session = {targetUrl:'https://app.test/',hybrid:{runtimeDiagnostics:{events},plan:{scenarios:[{
+		formOutcomes:[{path:'/new',form:1,receipt:{heading:'Record saved'}}]
+	}]}}};
+	const report = buildReport({session,coverage:{pages:1,viewports:['desktop'],interactions:0,forms:1},
+		models:createQaModels({settings:qaModelSettings({}, {})}),findings:[],dismissed:[],limitations:[],loaded:true});
+	assert.equal(report.qaEngine.coverage.journeyActions,3);
+	assert.match(report.summary,/3 recorded journey actions on controls, 1 form/);
+	assert.ok(report.covered.some(text => text.includes('Record saved')));
+});
+
 test('report lists coverage, limitations and model usage', () => {
 	const models = createQaModels({ settings: qaModelSettings({}, {}), state: {} });
 	const report = buildReport({ session: { targetUrl: 'https://x.test/' }, findings: [{ title: 'A', severity: 'low' }], dismissed: [], loaded: true, models, triageStats: {},

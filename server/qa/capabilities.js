@@ -290,6 +290,8 @@ export function capabilityCoverage({ graph, units, diagnostics, findings = [], d
 			return { ...row, state: errored ? 'inconclusive' : 'not_executed', reason: reasons[0] ?? (outcomes.length ? 'The scenario was planned but did not run (time budget or stop).' : 'No scenario for this category was planned for this application.') };
 		}
 		const doubted = dismissed.filter(item => matches(item.detector, capability.detectors)).length;
+		const unresolved = dismissed.find(item => item.reviewReason && matches(item.detector, capability.detectors));
+		if (unresolved) return {...row, state:'inconclusive', reason:unresolved.reviewReason};
 		return { ...row, state: 'passed', reason: capability.pass, note: capability.note, ...(doubted ? { dismissed: doubted } : {}) };
 	});
 }
