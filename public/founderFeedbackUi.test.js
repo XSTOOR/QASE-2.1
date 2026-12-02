@@ -34,7 +34,7 @@ test('#16653 founder terminal event syncs feedback state', () => {
 });
 
 test('#16653 the Founder review renders a Provide/View Feedback button', () => {
-	assert.match(founderView, /actions\.feedbackRated \? 'View Feedback' : 'Provide Feedback'/);
+	assert.match(founderView, /actions\.feedbackRated \? 'View feedback' : 'Give feedback'/);
 	assert.match(founderView, /actions\.onProvideFeedback/);
 });
 

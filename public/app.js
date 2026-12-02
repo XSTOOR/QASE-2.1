@@ -51,6 +51,8 @@ import {
 	loadBatches, recordBatch, aggregateBatch,
 	createBatchTracker, activeBatchRunId
 } from './bulkProgress.js';
+import { renderTokenMeter, bindTokenMeter } from './tokenMeter.js';
+import { runCompletedAtOf, finishedRunMs } from './runTiming.js';
 import { formatTokens, hostOf, list, markdown, miniSummaryText, paragraph, relativeTime, section, tokenSummaryText, truncate } from './uiPrimitives.js';
 import { createPageRouter, routeHash } from './pageRouter.js';
 import { blockedRunReason, preferredResultTab, runPresentationLabel, runPresentationStatus } from './runPresentation.js';
@@ -852,6 +854,10 @@ function renderRun(run) {
 	node.title = accessibleDetails;
 	node.setAttribute('aria-label', accessibleDetails);
 	node.dataset.status = displayStatus;
+	// Collapsed rail: each run is a key with its site's initial and a status dot.
+	node.dataset.mode = run.mode ?? 'qa';
+	const host = accessibleTitle.replace(/^www\./i, '');
+	node.dataset.initial = /^(\d{1,3}\.){3}\d{1,3}|^localhost/i.test(host) ? 'L' : (host.match(/[a-z0-9]/i)?.[0] ?? '•').toUpperCase();
 
 	const meta = document.createElement('div');
 	meta.className = 'run-meta';
@@ -1845,6 +1851,9 @@ function renderHeader() {
 	document.body.dataset.hasRun = String(hasRun);
 	el.statusChip.hidden = !hasRun;
 	el.runSummary.hidden = !hasRun;
+	const tokenMeter = document.getElementById('token-meter');
+	bindTokenMeter(tokenMeter);
+	if (hasRun) renderTokenMeter(tokenMeter, session); else if (tokenMeter) tokenMeter.hidden = true;
 	const usageSummary = tokenSummaryText(session?.tokenUsage);
 	el.tokenText.hidden = isQaEvidenceRun(session);
 	if (usageSummary) {
@@ -2068,6 +2077,8 @@ function formatElapsed(ms) {
 
 function runElapsedMs() {
 	const timer = state.runTimer;
+	const finished = finishedRunMs(state.session);
+	if (finished !== undefined) return finished;
 	const measured = state.session?.qaExecutionMode === 'hybrid' ? state.session.hybrid?.telemetry?.elapsedMs : undefined;
 	if (Number.isFinite(measured) && measured >= 0) {
 		if (timer.measuredMs !== measured || timer.measuredStatus !== state.session.status) {
@@ -2122,7 +2133,7 @@ function syncRunTimer(status) {
 		timer.interval = undefined;
 	}
 	if (typeof timer.startedAt === 'number' && typeof timer.endedAt !== 'number') {
-		timer.endedAt = Date.now();
+		timer.endedAt = runCompletedAtOf(state.session) ?? Date.now();
 	}
 	renderTimerChip();
 }
@@ -2136,7 +2147,7 @@ function resetRunMeta(session) {
 	}
 	timer.startedAt = typeof session?.runStartedAt === 'number' ? session.runStartedAt : undefined;
 	timer.endedAt = typeof session?.runStartedAt === 'number' && session.status !== 'running' && session.status !== 'awaiting_input'
-		? session.updatedAt ?? Date.now()
+		? runCompletedAtOf(session) ?? session.updatedAt ?? Date.now()
 		: undefined;
 	renderTimerChip();
 	renderTokenChip();
@@ -4340,7 +4351,7 @@ function renderReport() {
 	const provideFeedback = document.createElement('button');
 	provideFeedback.className = 'btn btn-ghost btn-sm';
 	provideFeedback.type = 'button';
-	provideFeedback.textContent = rated ? 'View Feedback' : 'Provide Feedback';
+	provideFeedback.textContent = rated ? 'View feedback' : 'Give feedback';
 	provideFeedback.title = rated
 		? 'View your submitted feedback for this run.'
 		: 'Rate this QASE testing run and tell us how it went.';

@@ -1,0 +1,103 @@
+/* Token meter in the run header — see public/tokenMeter.js.
+   Opus is the signal blue, JEV a cool steel; the panel is the same glass as the
+   sidebar so the two read as one system. */
+
+html[data-theme] body.studio-workspace {
+  --tm-opus: var(--fm-signal, #2148c0);
+  --tm-jev: #8b98ad;
+  --tm-other: var(--border-strong);
+}
+html[data-theme="light"] body.studio-workspace { --tm-jev: #5d6b82; }
+
+html[data-theme] body.studio-workspace .token-meter { position: relative; display: inline-flex; }
+html[data-theme] body.studio-workspace .token-meter[hidden] { display: none; }
+
+/* Chip */
+html[data-theme] body.studio-workspace .token-meter-chip {
+  display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 11px 0 10px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--surface-1);
+  color: var(--text); font: 500 12px/1 var(--font-ui); cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+html[data-theme] body.studio-workspace .token-meter-chip:hover,
+html[data-theme] body.studio-workspace .token-meter-chip[aria-expanded="true"] { border-color: var(--border-strong); background: var(--surface-2); }
+html[data-theme] body.studio-workspace .token-meter-value { font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+html[data-theme] body.studio-workspace .token-meter-unit { color: var(--text-muted); font-weight: 400; }
+
+/* Two-part bar: Opus share, then JEV share. */
+html[data-theme] body.studio-workspace .token-meter-bar {
+  --opus: 0; --jev: 0;
+  position: relative; display: flex; width: 26px; height: 6px; overflow: hidden;
+  border-radius: 3px; background: var(--surface-3);
+}
+html[data-theme] body.studio-workspace .token-meter-bar > .is-opus { flex: 0 0 calc(var(--opus) * 100%); background: var(--tm-opus); }
+html[data-theme] body.studio-workspace .token-meter-bar > .is-jev { flex: 0 0 calc(var(--jev) * 100%); background: var(--tm-jev); }
+html[data-theme] body.studio-workspace .token-meter-bar > span { transition: flex-basis 420ms var(--fm-ease, ease); }
+
+/* Live: a quiet pulse on the bar while the run is spending tokens. */
+html[data-theme] body.studio-workspace .token-meter-chip[data-state="live"] .token-meter-bar::after {
+  content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, #ffffff59, transparent);
+  transform: translateX(-100%); animation: tm-sweep 2.4s ease-in-out infinite;
+}
+html[data-theme] body.studio-workspace .token-meter-chip[data-state="pending"] .token-meter-value { color: var(--text-faint); }
+@keyframes tm-sweep { to { transform: translateX(100%); } }
+
+/* Panel */
+html[data-theme] body.studio-workspace .token-meter-panel {
+  position: absolute; top: calc(100% + 8px); right: 0; z-index: 60; width: 300px; padding: 16px;
+  border-radius: 14px; border: 1px solid transparent; color: var(--text);
+  background:
+    linear-gradient(180deg, var(--tm-panel-top), var(--tm-panel-bottom)) padding-box,
+    linear-gradient(150deg, var(--tm-rim-hi), var(--tm-rim-lo) 40%, var(--tm-rim-lo) 70%, var(--tm-rim-mid)) border-box;
+  box-shadow: inset 0 1px 0 var(--tm-highlight), 0 1px 2px #00000033, 0 24px 48px -18px #000000b3;
+  -webkit-backdrop-filter: blur(24px) saturate(160%); backdrop-filter: blur(24px) saturate(160%);
+}
+html[data-theme="dark"] body.studio-workspace .token-meter-panel {
+  --tm-panel-top: #1b1c21eb; --tm-panel-bottom: #141519f2; --tm-rim-hi: #ffffff40; --tm-rim-mid: #ffffff1a; --tm-rim-lo: #ffffff0a; --tm-highlight: #ffffff14;
+}
+html[data-theme="light"] body.studio-workspace .token-meter-panel {
+  --tm-panel-top: #ffffffeb; --tm-panel-bottom: #f8f9fcf2; --tm-rim-hi: #ffffff; --tm-rim-mid: #14141221; --tm-rim-lo: #14141212; --tm-highlight: #ffffff;
+  box-shadow: inset 0 1px 0 #ffffff, 0 1px 2px #1414120f, 0 24px 48px -20px #1e3a8a4d;
+}
+html[data-theme] body.studio-workspace .token-meter-panel[hidden] { display: none; }
+
+html[data-theme] body.studio-workspace .token-meter-head { display: grid; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+html[data-theme] body.studio-workspace .token-meter-title { color: var(--text-muted); font: 500 12px/1 var(--font-ui); }
+html[data-theme] body.studio-workspace .token-meter-total { display: flex; align-items: baseline; gap: 6px; }
+html[data-theme] body.studio-workspace .token-meter-total-value { font: 600 26px/1.05 var(--font-ui); letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+html[data-theme] body.studio-workspace .token-meter-total-unit { color: var(--text-muted); font-size: 13px; }
+html[data-theme] body.studio-workspace .token-meter-split {
+  --opus: 0; --jev: 0;
+  display: flex; gap: 2px; height: 8px; margin-top: 2px; overflow: hidden; border-radius: 4px;
+}
+html[data-theme] body.studio-workspace .token-meter-split > span { border-radius: 2px; min-width: 0; }
+html[data-theme] body.studio-workspace .token-meter-split > .is-opus { flex: var(--opus) 1 0; background: var(--tm-opus); }
+html[data-theme] body.studio-workspace .token-meter-split > .is-jev { flex: var(--jev) 1 0; background: var(--tm-jev); }
+html[data-theme] body.studio-workspace .token-meter-split > .is-other { flex: calc(1 - var(--opus) - var(--jev)) 1 0; background: var(--tm-other); }
+
+html[data-theme] body.studio-workspace .token-meter-rows { display: grid; gap: 2px; margin: 10px 0 0; }
+html[data-theme] body.studio-workspace .token-meter-row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 12px; padding: 8px 0; }
+html[data-theme] body.studio-workspace .token-meter-row + .token-meter-row { border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+html[data-theme] body.studio-workspace .token-meter-row dt { display: flex; align-items: center; gap: 8px; margin: 0; font: 500 13px/1.2 var(--font-ui); }
+html[data-theme] body.studio-workspace .token-meter-row dd { display: grid; justify-items: end; gap: 3px; margin: 0; }
+html[data-theme] body.studio-workspace .token-meter-swatch { width: 8px; height: 8px; border-radius: 2px; background: var(--tm-other); }
+html[data-theme] body.studio-workspace .token-meter-row.is-opus .token-meter-swatch { background: var(--tm-opus); }
+html[data-theme] body.studio-workspace .token-meter-row.is-jev .token-meter-swatch { background: var(--tm-jev); }
+html[data-theme] body.studio-workspace .token-meter-share { color: var(--text-faint); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
+html[data-theme] body.studio-workspace .token-meter-row-total { font: 600 14px/1 var(--font-ui); font-variant-numeric: tabular-nums; }
+html[data-theme] body.studio-workspace .token-meter-row-detail { color: var(--text-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+html[data-theme] body.studio-workspace .token-meter-foot { white-space: nowrap; display: flex; justify-content: space-between; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); color: var(--text-faint); font-size: 11.5px; }
+html[data-theme] body.studio-workspace .token-meter-empty { margin: 0; color: var(--text-muted); font-size: 13px; }
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-theme] body.studio-workspace .token-meter-chip[data-state="live"] .token-meter-bar::after { animation: none; display: none; }
+  html[data-theme] body.studio-workspace .token-meter-bar > span { transition: none; }
+}
+/* Narrow headers: the bar and the number carry it; the label is in the aria-label and panel. */
+@media (max-width: 1500px) {
+  html[data-theme] body.studio-workspace .token-meter-unit { display: none; }
+}
+@media (max-width: 720px) {
+  html[data-theme] body.studio-workspace .token-meter-unit { display: none; }
+  html[data-theme] body.studio-workspace .token-meter-panel { position: fixed; top: auto; bottom: 88px; left: 12px; right: 12px; width: auto; }
+}

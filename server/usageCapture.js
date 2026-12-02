@@ -84,7 +84,9 @@ export function applyUsage(current, incoming) {
 	const modelUsage = Object.hasOwn(byModel, modelKey) ? byModel[modelKey] : { inputTokens: 0, outputTokens: 0 };
 	const accumulated = {
 		inputTokens: modelUsage.inputTokens + (incoming.inputTokens ?? 0),
-		outputTokens: modelUsage.outputTokens + (incoming.outputTokens ?? 0)
+		outputTokens: modelUsage.outputTokens + (incoming.outputTokens ?? 0),
+		// One usage event is one model call; the token meter shows calls per model.
+		calls: (modelUsage.calls ?? 0) + (incoming.calls ?? 1)
 	};
 	return {
 		inputTokens,

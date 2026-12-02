@@ -26,6 +26,8 @@
 <link rel="stylesheet" href="sqaCompliance.css?v=20261127-1">
 <link rel="stylesheet" href="fieldManual.css?v=20261127-1">
 <link rel="stylesheet" href="findingReviewView.css?v=20261127-1">
+<link rel="stylesheet" href="polish.css?v=20261201-5">
+<link rel="stylesheet" href="tokenMeter.css?v=20261201-1">
 <link rel="icon" type="image/svg+xml" href="qase-mark.svg">
 </head>
 <body class="cli-theme studio-workspace" data-has-run="false">
@@ -289,6 +291,15 @@
         <span class="status-chip" id="status-chip" data-status="idle" role="status" aria-live="polite" aria-atomic="true">idle</span>
         <span class="meta-chip" id="timer-chip" hidden title="Elapsed run time">00:00</span>
         <span class="meta-chip" id="token-chip" hidden title="Model context window used by this run">0%</span>
+        <!-- Token meter: Opus + JEV usage for this run (public/tokenMeter.js). -->
+        <div class="token-meter" id="token-meter" hidden>
+          <button class="token-meter-chip" id="token-meter-chip" type="button" aria-expanded="false" aria-controls="token-meter-panel">
+            <span class="token-meter-bar" aria-hidden="true"><span class="is-opus"></span><span class="is-jev"></span></span>
+            <span class="token-meter-value">—</span>
+            <span class="token-meter-unit">tokens</span>
+          </button>
+          <div class="token-meter-panel" id="token-meter-panel" role="dialog" aria-label="Token usage" hidden></div>
+        </div>
         <!-- DEV run-timer: kept in the DOM for the merged timing code paths; the
              Phase-4 #timer-chip above is the visible elapsed-time display. -->
         <span class="run-timer" id="run-timer" hidden aria-hidden="true">
@@ -416,6 +427,7 @@
       <span class="sr-only" id="composer-hint">Press Enter to send. Press Shift and Enter for a new line.</span>
       <button type="submit" class="btn btn-primary" id="send-btn">Send</button>
       <p class="composer-hint" id="composer-running-hint" hidden>Agent is working. You can reply when it pauses.</p>
+      <p class="composer-disclaimer" id="composer-disclaimer">QASE is AI and can make mistakes.</p>
     </form>
   </main>
 
@@ -1241,7 +1253,7 @@
   <form class="modal-inner" id="feedback-form">
     <header class="modal-head" data-path="~/qase/feedback">
       <div>
-        <h2 id="feedback-title">Provide Feedback</h2>
+        <h2 id="feedback-title">Give feedback</h2>
         <p id="feedback-description">Share your experience with the Qase team. Your feedback goes to the Feedback Inbox for human review.</p>
       </div>
       <button class="btn btn-ghost btn-sm" type="button" id="feedback-close" title="Close without submitting">Close</button>
@@ -1797,6 +1809,6 @@
   </div>
 </dialog>
 <script src="entry.js?v=20261014-6" type="module"></script>
-<script src="app.js?v=20261127-1" type="module"></script>
+<script src="app.js?v=20261202-dashboard" type="module"></script>
 </body>
 </html>
