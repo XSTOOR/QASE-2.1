@@ -100,6 +100,51 @@ test('JEV gets browser validation state for the planned save form only', async t
 	assert.doesNotMatch(JSON.stringify(decisions), /fixture-private-value/);
 });
 
+test('one reasoner screen plan drives three JEV form actions on the authorized form', async t => {
+	const chromiumBrowser = await chromium.launch();
+	t.after(() => chromiumBrowser.close());
+	const page = await chromiumBrowser.newPage();
+	const startUrl = 'http://qa.test/new';
+	const writes = [];
+	await page.route('http://qa.test/**', route => {
+		if (route.request().method() === 'POST') {
+			writes.push(route.request().postData());
+			return route.fulfill({contentType:'text/html', body:'<h1>Record saved</h1>'});
+		}
+		return route.fulfill({contentType:'text/html', body:
+			'<form action="/save" method="post"><label>Name<input required name="name"></label><button>Save record</button></form>' +
+			'<form><button>Other form</button></form>'});
+	});
+	const browser = {
+		openPage:async () => ({page,log:{}}), setActivePage() {},
+		goto:(p,url) => p.goto(url), interact:action => action(), settle:async () => {}
+	};
+	let plans = 0;
+	const decisions = [];
+	const models = {
+		reasonerAvailable:() => !plans, visionAvailable:() => false, jevAvailable:() => true,
+		async chat() {
+			plans++;
+			const refs = await page.locator('input,button').evaluateAll(els => els.map(el => el.dataset.qaseRef));
+			return {toolCalls:[{id:'plan',function:{name:'plan_form',arguments:JSON.stringify({focus:refs,inputs:{[refs[0]]:'Fixture marker'}})}}]};
+		},
+		async decide(_, {next}) {
+			decisions.push(next.criteria);
+			return {next:{type:'choice',choice:'step0'}};
+		}
+	};
+	const {summary} = await explore({browser,profile:VIEWPORTS.desktop,startUrl,models,
+		observeForms:true,saveTarget:{path:'/new',form:1},save:async () => 'receipt',
+		blockedWrites:() => 0,maxSteps:5,deadline:Date.now()+30000});
+	assert.equal(plans,1);
+	assert.deepEqual(decisions.map(d => d.step0.split(' ')[0]),['click','type','click']);
+	assert.ok(decisions.every(d => !d.step1));
+	assert.doesNotMatch(JSON.stringify(decisions),/Fixture marker|qa\.test/);
+	assert.deepEqual(writes,['name=Fixture+marker']);
+	assert.equal(summary.formOutcomes[0].receipt.heading,'Record saved');
+	assert.equal(summary.finished,true);
+});
+
 // Drive the real explorer with a fixed intent. The page's event listener is an
 // independent witness of which control actually received the browser click.
 for (const variant of ['working', 'copied', 'replaced', 'covered', 'wrong destination', 'unrelated page change']) {
@@ -189,6 +234,42 @@ for (const variant of ['working', 'copied', 'replaced', 'covered', 'wrong destin
 		assert.deepEqual(result.candidates.map(issue => issue.title), variant === 'wrong destination' ? ['Solutions opens Pricing'] : []);
 	});
 }
+
+test('losing a committed form response never sends the planned POST twice', async t => {
+	const writes = [];
+	const server = http.createServer(async (req, res) => {
+		if (req.method === 'POST') {
+			let body = '';
+			for await (const chunk of req) body += chunk;
+			writes.push(body);
+			if (req.url === '/lost') { res.destroy(); return; }
+			res.writeHead(201, {'Content-Type':'application/json'}).end('{"id":"one"}');
+		} else res.writeHead(200, {'Content-Type':'text/html'}).end('Ready');
+	});
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+	const base = 'http://127.0.0.1:' + server.address().port;
+	const browser = await createQaBrowser({session:{targetUrl:base,engine:'chromium'}, allowWrites:true,
+		env:{...process.env,NODE_ENV:'test',QASE_BROWSER_ALLOWED_PRIVATE_HOSTS:'127.0.0.1'}});
+	t.after(() => browser.close());
+	for (const endpoint of ['/lost','/success']) {
+		const {page} = await browser.openPage(VIEWPORTS.desktop);
+		await page.goto(base);
+		await page.evaluate(() => fetch('/warm').then(response => response.text()));
+		browser.armPlannedPost(page,base + endpoint);
+		const post = () => page.evaluate(async path => {
+			try {
+				const response = await fetch(path,{method:'POST',body:path});
+				return [response.status,await response.json()];
+			} catch { return null; }
+		},endpoint);
+		assert.deepEqual(await post(),endpoint === '/lost' ? null : [201,{id:'one'}]);
+		assert.equal(await post(),null);
+		assert.equal(browser.blocked(page).write_blocked,1);
+		await page.close();
+	}
+	assert.deepEqual(writes,['/lost','/success']);
+});
 
 test('navigation evidence from the browser runtime', async t => {
 	const server = http.createServer((request, response) => {

@@ -76,7 +76,7 @@ export function plannedSaveGap(scenario) {
 
 // Observe the browser action already chosen by the explorer. Only associate a
 // receipt with the same form that previously rejected a blank required field.
-export function formOutcomeObserver(page, save, target) {
+export function formOutcomeObserver(page, save, target, armPlannedPost) {
 	const outcomes = [];
 	let pending;
 	let activeStep;
@@ -109,6 +109,7 @@ export function formOutcomeObserver(page, save, target) {
 			}).catch(() => null);
 			if (!meta || target && (meta.path !== target.path || meta.form !== target.form)) return await perform();
 			const same = pending && await form.evaluate((f, previous) => f === previous, pending.form).catch(() => false);
+			if (target && same) armPlannedPost?.(page, meta.action);
 			const before = same ? { headings: await page.evaluate(confirmations).catch(() => null), receipts: await page.evaluate(visibleReceipts).catch(() => null) } : null;
 			activeStep = crypto.randomUUID();
 			submittedStep = undefined;

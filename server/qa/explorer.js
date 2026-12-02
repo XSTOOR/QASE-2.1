@@ -36,6 +36,51 @@ const TOOLS = [
 	{ name: 'finish', description: 'Stop exploring and summarize what you tested.', parameters: { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'] } }
 ].map(tool => ({ type: 'function', function: tool }));
 
+// The reasoner plans one screen. JEV chooses each action from live controls on
+// the authorized form; the usual dispatcher records validation and the receipt.
+const formPlanTool = { type: 'function', function: {
+	name: 'plan_form', description: 'Plan the entire record creation form on this screen. Supply its submit and required field refs and a synthetic test value for each text field. QASE and JEV will execute the plan and verify the receipt.',
+	parameters: { type: 'object', properties: {
+		focus: { type: 'array', items: { type: 'string' } },
+		inputs: { type: 'object', additionalProperties: { type: 'string' } }
+	}, required: ['focus', 'inputs'] }
+} };
+
+function formChoices(state, {target, origin, plan, validated}) {
+	const path = location.pathname + (location.hash.startsWith('#/') ? location.hash.split('?')[0] : '');
+	const form = document.forms[target.form - 1];
+	if (location.origin !== origin || path !== target.path || !form || form.method !== 'post' ||
+		new URL(form.action).origin !== origin || form.querySelector('input[type=file],input[type=password],[autocomplete^="cc-"]')) return [];
+	const choices = [];
+	for (const ref of plan.focus) {
+		const el = state.controls.get(ref)?.();
+		if (!el || el.form !== form || el.matches(':disabled') || !el.getClientRects().length) continue;
+		if (el.type === 'submit' && !el.formNoValidate && !form.noValidate && !el.matches('[formaction],[formmethod],[formtarget]') &&
+			/^(?:add|create|save) (?:a |new )?(?:note|record|project|entry|item)$/i.test((el.innerText || el.value || '').trim()) &&
+			(validated ? form.matches(':valid') : Array.from(form.elements).some(field => field.willValidate && field.validity.valueMissing))) {
+			choices.push({name:'click', args:{ref, expect:validated ? 'Save record and verify receipt' : 'Check required field validation'}});
+		} else if (validated && el.willValidate && el.validity.valueMissing && !el.readOnly &&
+			['text','textarea','email','search','url','tel','number'].includes(el.type) && plan.inputs[ref]?.trim()) {
+			choices.push({name:'type', args:{ref, text:plan.inputs[ref], submit:false, expect:'Correct required field'}});
+		}
+	}
+	return choices;
+}
+
+function parseFormPlan(args) {
+	try {
+		const {focus, inputs} = JSON.parse(args);
+		if (!Array.isArray(focus) || !inputs || typeof inputs !== 'object' || Array.isArray(inputs)) return;
+		const refs = [...new Set(focus.filter(ref => typeof ref === 'string' && /^e\d+$/.test(ref)))].slice(0, 14);
+		if (!refs.length) return;
+		const values = {};
+		for (const ref of refs) {
+			if (typeof inputs[ref] === 'string') values[ref] = inputs[ref].slice(0, 300);
+		}
+		return {focus:refs, inputs:values};
+	} catch { return undefined; }
+}
+
 const systemPrompt = saveTarget => `You are QASE, a senior QA engineer testing a live website in a real browser.
 Goal: find REAL defects a user would hit — broken flows, wrong results, dead ends, error states, confusing or inconsistent behaviour, missing feedback, broken search/filter/sort, pagination, cart or counters that do not update, wrong totals, links to wrong places, UI that breaks after an interaction, visual glitches after state changes.
 Automated detectors already cover static layout, contrast, headers, console errors and simple toggles; focus on behaviour and user journeys.
@@ -189,7 +234,7 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 	let lastUrl;
 	if (!models.reasonerAvailable()) return { candidates: out, summary: { ...summary, skipped: 'reasoner unavailable' } };
 	const { page, log } = await browser.openPage(profile);
-	const forms = observeForms ? formOutcomeObserver(page, save, saveTarget) : undefined;
+	const forms = observeForms ? formOutcomeObserver(page, save, saveTarget, browser.armPlannedPost) : undefined;
 	if (forms) summary.formOutcomes = forms.outcomes;
 	browser.setActivePage(page);
 	const trail = [];
@@ -203,12 +248,17 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 			}
 		});
 		await browser.goto(page, startUrl, log).catch(() => {});
-		const SYSTEM = systemPrompt(saveTarget);
+		const formPlanning = Boolean(forms && saveTarget);
+		const SYSTEM = systemPrompt(saveTarget) + (formPlanning ? '\nWhen the authorized native form is visible, use plan_form once with the refs of its required text fields and submit button. Let JEV execute the plan.' : '');
+		const tools = formPlanning ? [...TOOLS, formPlanTool] : TOOLS;
+		let formPlan;
+		const attemptedFormActions = new Set();
+		let actionSequence = 0;
 		const messages = [
 			{ role: 'system', content: `${SYSTEM}\n${UNTRUSTED_CONTENT_RULE}` },
 			{ role: 'user', content: `Site under test: ${startUrl}\nViewport: ${profile.label}\nSession: ${signedIn ? 'signed in with the owner\'s test account' : 'not signed in'}\n${goal ? `Journey to test now (from the test plan): ${goal}\n` : ''}${untested.length ? `Feature areas mapped but not yet exercised in this run (cover the ones that belong to this journey):\n${untested.slice(0, 25).map(item => `- ${item}`).join('\n')}\n` : ''}${focus ? `Owner's focus: ${focus}\n` : ''}${pages.length ? `Pages already found by the crawler: ${pages.slice(0, 25).join(', ')}\n` : ''}Already reported by automated checks (do not repeat): ${knownIssues.slice(0, 40).join('; ') || 'none'}\n\nCurrent page:\n${await observe(page, log)}` }
 		];
-		while (summary.steps < maxSteps && Date.now() < deadline && models.reasonerAvailable() && (models.state?.reasoner?.calls ?? 0) < callLimit) {
+		while (summary.steps < maxSteps && Date.now() < deadline && (formPlan || (models.reasonerAvailable() && (models.state?.reasoner?.calls ?? 0) < callLimit))) {
 			signal?.throwIfAborted();
 			// Keep the context small: older observations are trimmed, and only the latest
 			// screenshot is sent (older ones describe screens that no longer exist).
@@ -218,9 +268,31 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 				if (i < messages.length - 8 && messages[i].role === 'tool' && messages[i].content.length > 300) messages[i] = { ...messages[i], content: `${messages[i].content.slice(0, 200)}\n[older observation trimmed]` };
 				if (i !== latestImage && messages[i].role === 'user' && Array.isArray(messages[i].content)) messages[i] = { role: 'user', content: '[older screenshot trimmed]' };
 			}
-			const reply = await models.chat(messages, { tools: TOOLS, maxTokens: 2048, signal, purpose: 'exploration', callLimit });
+			let reply;
+			const validated = forms?.outcomes.some(item => item.path === saveTarget?.path && item.form === saveTarget?.form && item.validation && !item.attempted);
+			if (formPlan) {
+				const observed = await observations.get(page)?.evaluate(formChoices, {target:saveTarget, origin:new URL(startUrl).origin, plan:formPlan, validated}).catch(() => []);
+				const choices = observed?.filter(({name,args}) => !attemptedFormActions.has(name + ':' + args.ref + ':' + validated));
+				if (!choices?.length) {
+					summary.actionGap = 'The planned form no longer has an eligible observed control for the next step.';
+					break;
+				}
+				reply = {toolCalls:choices.map(({name,args}) => ({id:'form_action_' + ++actionSequence, type:'function', function:{name, arguments:JSON.stringify(args)}}))};
+			} else {
+				reply = await models.chat(messages, { tools, maxTokens: 2048, signal, purpose: 'exploration', callLimit });
+			}
 			if (!reply) break;
 			messages.push({ role: 'assistant', content: reply.text || null, ...(reply.toolCalls.length ? { tool_calls: reply.toolCalls } : {}) });
+			if (formPlanning && reply.toolCalls.some(call => call.function?.name === 'plan_form')) {
+				summary.steps++;
+				for (const call of reply.toolCalls) {
+					if (!formPlan && call.function?.name === 'plan_form') {
+						formPlan = parseFormPlan(call.function.arguments);
+					}
+					messages.push({role:'tool',tool_call_id:call.id,content:formPlan ? 'Form plan received. Browser actions require a JEV decision.' : 'Provide observed field refs and synthetic test values.'});
+				}
+				continue;
+			}
 			if (!reply.toolCalls.length) {
 				messages.push({ role: 'user', content: 'Continue testing with a tool call, or call finish.' });
 				summary.steps++;
@@ -243,16 +315,20 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 							else formState = 'Form is valid';
 						}
 						return {kind:el.localName,label:el.getAttribute('aria-label') || el.labels?.[0]?.innerText || (['button','a','summary'].includes(el.localName) ? el.innerText : ''),formState};
-					},{id:ref,target:saveTarget,validationObserved:forms?.outcomes.some(outcome =>
-						outcome.path === saveTarget?.path && outcome.form === saveTarget?.form && outcome.validation && !outcome.attempted)}).catch(() => undefined)});
+					},{id:ref,target:saveTarget,validationObserved:validated}).catch(() => undefined)});
 				if (selection.blocked) { summary.actionGap = selection.blocked; break; }
 				if (selection.replan) {
+					formPlan = undefined;
 					for (const call of reply.toolCalls) messages.push({role:'tool',tool_call_id:call.id,content:'No action taken. JEV requested a revised step.'});
 					if (++replans >= 2) { summary.actionGap = 'JEV requested a different step twice. No further action was taken.'; break; }
 					messages.push({role:'user',content:'Plan a different step from this fresh observation:\n' + await observe(page, log)});
 					continue;
 				}
 				replans = 0;
+				if (formPlan) {
+					const selected = selection.call.function;
+					attemptedFormActions.add(selected.name + ':' + JSON.parse(selected.arguments).ref + ':' + validated);
+				}
 			}
 			let screenshot;
 			let acted = false;

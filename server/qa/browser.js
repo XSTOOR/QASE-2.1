@@ -184,6 +184,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		return verdicts.get(key);
 	};
 	const contexts = new Map();
+	const plannedPosts = new WeakMap();
 	let interacting = 0;
 	let writesAllowedUntil = 0;
 	let storageState;
@@ -276,10 +277,34 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 					noteBlocked({ kind: 'write_blocked', url: request.url(), method: request.method(), navigation: request.isNavigationRequest() }, request);
 					return await refuse();
 				}
+				if (request.method() === 'POST' && ['xhr','fetch'].includes(request.resourceType())) {
+					const frame = request.frame();
+					const page = frame.page();
+					const planned = plannedPosts.get(page);
+					if (planned?.url === request.url() && frame === page.mainFrame() && new URL(frame.url()).origin === new URL(planned.url).origin) {
+						if (planned.sent) {
+							noteBlocked({kind:'write_blocked', url:planned.url, method:'POST', navigation:false}, request);
+							return await route.abort('blockedbyclient');
+						}
+						planned.sent = true;
+						// Chromium may resend a POST on a reused connection if the server
+						// commits the write and the response is lost. Forward this save once.
+						let response;
+						try {
+							response = await route.fetch({maxRetries:0, maxRedirects:0});
+							await route.fulfill({response});
+						} catch {
+							await route.abort('failed').catch(() => {});
+						} finally {
+							await response?.dispose().catch(() => {});
+						}
+						return;
+					}
+				}
 				return await route.continue();
 			} catch {
 				// Never leave a request unrouted. A write we could not classify is blocked.
-				if (!allowWrites && !SAFE_METHODS.has(request.method())) await route.abort('blockedbyclient').catch(() => {});
+				if (!SAFE_METHODS.has(request.method())) await route.abort('blockedbyclient').catch(() => {});
 				else await route.continue().catch(() => {});
 			}
 		});
@@ -655,6 +680,12 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		version: browser.version(),
 		origins,
 		inScope: url => originAllowed(url, origins),
+		armPlannedPost(page, url) {
+			if (allowWrites && !plan.remote && engine.id === 'chromium' && !plannedPosts.has(page) &&
+				originAllowed(url, origins) && new URL(url).origin === new URL(page.url()).origin) {
+				plannedPosts.set(page, {url, sent:false});
+			}
+		},
 		policyAllows,
 		/** fetch() for server-side probes, restricted by the same policy. */
 		guardedFetch: fetchImpl => async (url, init) => {
