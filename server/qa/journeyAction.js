@@ -26,7 +26,7 @@ export async function selectJourneyAction({models,calls,goal,signal,deadline,des
 			control = await describe(args.ref);
 		}
 		const key = 'step' + candidates.length;
-		candidates.push({key,call,description:[name,cues(control?.kind),cues(control?.label),cues(args.expect),cues(args.key ?? args.direction)].filter(Boolean).join(' ')});
+		candidates.push({key,call,description:[name,cues(control?.kind),cues(control?.label),control?.formState,cues(args.expect),cues(args.key ?? args.direction)].filter(Boolean).join(' ')});
 	}
 	if (!candidates.length) return {replan:true};
 	const criteria = Object.fromEntries(candidates.map(c => [c.key,c.description]));

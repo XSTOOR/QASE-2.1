@@ -229,11 +229,22 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 			let selection;
 			if (reply.toolCalls.some(isJourneyAction)) {
 				selection = await selectJourneyAction({models,calls:reply.toolCalls,goal:goal ?? focus,signal,deadline,
-					describe: ref => observations.get(page)?.evaluate((state,id) => {
+					describe: ref => observations.get(page)?.evaluate((state,{id,target,validationObserved}) => {
 						const el = state.controls.get(id)?.();
 						if (!el) return undefined;
-						return {kind:el.localName,label:el.getAttribute('aria-label') || el.labels?.[0]?.innerText || (['button','a','summary'].includes(el.localName) ? el.innerText : '')};
-					},ref).catch(() => undefined)});
+						const path = location.pathname + (location.hash.startsWith('#/') ? location.hash.split('?')[0] : '');
+						const plannedForm = target && path === target.path && el.form && el.form === document.forms[target.form - 1];
+						let formState;
+						if (plannedForm && el.willValidate && el.validity.valueMissing) {
+							formState = 'Required field is empty';
+						} else if (plannedForm && el.type === 'submit' && !el.disabled) {
+							if (!el.form.matches(':valid')) formState = 'Form is invalid';
+							else if (validationObserved) formState = 'Empty submission was checked. The corrected form is valid. The owner authorized one test record. This button submits it for receipt verification.';
+							else formState = 'Form is valid';
+						}
+						return {kind:el.localName,label:el.getAttribute('aria-label') || el.labels?.[0]?.innerText || (['button','a','summary'].includes(el.localName) ? el.innerText : ''),formState};
+					},{id:ref,target:saveTarget,validationObserved:forms?.outcomes.some(outcome =>
+						outcome.path === saveTarget?.path && outcome.form === saveTarget?.form && outcome.validation && !outcome.attempted)}).catch(() => undefined)});
 				if (selection.blocked) { summary.actionGap = selection.blocked; break; }
 				if (selection.replan) {
 					for (const call of reply.toolCalls) messages.push({role:'tool',tool_call_id:call.id,content:'No action taken. JEV requested a revised step.'});

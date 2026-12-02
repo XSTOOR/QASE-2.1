@@ -58,6 +58,48 @@ test('JEV chooses which proposed click reaches the browser', async t => {
 	}
 });
 
+test('JEV gets browser validation state for the planned save form only', async t => {
+	const chromiumBrowser = await chromium.launch();
+	t.after(() => chromiumBrowser.close());
+	const startUrl = 'http://qa.test/new';
+	const page = await chromiumBrowser.newPage();
+	await page.route(startUrl, route => route.fulfill({contentType:'text/html', body:
+		'<form method="post"><input name="name" aria-label="first" required><button>Save</button></form>' +
+		'<form><input aria-label="second" required><button>Save</button></form>'}));
+	const browser = {
+		openPage: async () => ({page, log:{}}), setActivePage() {},
+		goto: (target, url) => target.goto(url), interact: action => action(), settle: async () => {}
+	};
+	const decisions = [];
+	const models = {
+		...createRouter({models:createQaModels({settings:qaModelSettings({QASE_API_KEY:'fixture-key'}, {})})}).models,
+		visionAvailable: () => false, jevAvailable: () => true,
+		decide: async (_, questions) => {
+			decisions.push(questions.next.criteria);
+			return {next:{type:'choice',choice: decisions.length < 3 ? 'step0' : 'replan'}};
+		},
+		chat: async () => {
+			const toolCalls = [];
+			const correcting = decisions.length === 1;
+			for (const label of ['first', 'second']) {
+				const form = page.locator('form').filter({has:page.getByLabel(label)});
+				const control = correcting ? page.getByLabel(label) : form.getByRole('button');
+				const ref = await control.getAttribute('data-qase-ref');
+				const args = correcting ? {ref, text:'fixture-private-value'} : {ref};
+				toolCalls.push({id:label,function:{name:correcting ? 'type' : 'click',arguments:JSON.stringify(args)}});
+			}
+			return {toolCalls};
+		}
+	};
+	await explore({browser, profile:VIEWPORTS.desktop, startUrl, models, goal:'Correct the required field',
+		saveTarget:{path:'/new',form:1}, observeForms:true, blockedWrites:() => 0, maxSteps:4, deadline:Date.now()+30000});
+	assert.match(decisions[0].step0, /Form is invalid/);
+	assert.match(decisions[1].step0, /Required field is empty/);
+	assert.match(decisions[2].step0, /corrected form is valid/);
+	for (const choices of decisions) assert.doesNotMatch(choices.step1, /invalid|empty|authorized/i);
+	assert.doesNotMatch(JSON.stringify(decisions), /fixture-private-value/);
+});
+
 // Drive the real explorer with a fixed intent. The page's event listener is an
 // independent witness of which control actually received the browser click.
 for (const variant of ['working', 'copied', 'replaced', 'covered', 'wrong destination', 'unrelated page change']) {
