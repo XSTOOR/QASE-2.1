@@ -218,7 +218,7 @@ async function regionVisible(page, selector) {
  * Tests the toggles on one page. `reload()` restores the base state.
  * Returns { candidates, tested, frames: [{label, bytes}] }.
  */
-export async function testInteractions(page, { url, viewport, browser, reload, save, limit = 8, deadline = Infinity, seen }) {
+export async function testInteractions(page, { url, viewport, browser, reload, save, limit = 8, deadline = Infinity, seen, loaders = true }) {
 	const out = [];
 	const filmstrips = [];
 	let tested = 0;
@@ -231,7 +231,7 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 	const testedKeys = [];
 	const refind = async () => (await findTriggers(page, limit + Math.min(skip.size, 12))).filter(trigger => !skip.has(keyOf(trigger))).slice(0, limit);
 	// Before touching anything: loaders that never finish, and invisible layers already blocking clicks.
-	out.push(...await checkStuckLoaders(page, { url, viewport }).catch(() => []));
+	if (loaders) out.push(...await checkStuckLoaders(page, { url, viewport }).catch(() => []));
 	const blockersAtLoad = await findClickBlockers(page);
 	out.push(...clickBlockerCandidates(blockersAtLoad, { url, viewport }));
 	let triggers = await refind();

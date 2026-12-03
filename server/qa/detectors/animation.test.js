@@ -16,14 +16,16 @@ const ctx = { url: 'https://app.test/', viewport: 'desktop' };
 
 test('a spinner that never goes away is a stuck loader; one that finishes is not', async () => {
 	const stuck = await page('<main><div class="spinner" style="width:40px;height:40px;border:4px solid #333;border-radius:50%"></div><p>Dashboard</p></main>');
-	const found = await checkStuckLoaders(stuck, { ...ctx, waitMs: 600, settle: async () => {} });
+	const found = await checkStuckLoaders(stuck, { ...ctx, waitMs: 600 });
 	assert.equal(found.length, 1);
 	assert.equal(found[0].detector, 'motion.stuck_loader');
 	assert.match(found[0].actual, /div\.spinner/);
 	await stuck.close();
 
-	const finishes = await page('<main><div class="loading" id="l" style="width:40px;height:40px;background:#333"></div></main><script>setTimeout(() => document.getElementById("l").remove(), 200)</script>');
-	assert.equal((await checkStuckLoaders(finishes, { ...ctx, waitMs: 600, settle: async () => {} })).length, 0);
+	const finishes = await page('<main><div class="loading" id="l" style="width:40px;height:40px;background:#333"></div></main><script>setTimeout(() => document.getElementById("l").remove(), 300)</script>');
+	const quick = Date.now();
+	assert.equal((await checkStuckLoaders(finishes, { ...ctx, waitMs: 6000 })).length, 0);
+	assert.ok(Date.now() - quick < 2000, 'a loader that finishes ends the wait early');
 	await finishes.close();
 
 	const none = await page('<main><button>Save</button></main>');

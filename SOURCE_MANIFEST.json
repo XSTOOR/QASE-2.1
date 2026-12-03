@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "releaseId": "qase-2026-12-04-signin-check-r36",
+  "releaseId": "qase-2026-12-04-no-memory-limit-r37",
   "files": [
     {
       "path": ".dockerignore",
@@ -8,7 +8,7 @@
     },
     {
       "path": ".env.example",
-      "sha256": "31d2fdd4b646d39427cc5f368d45f7bc33d90cb2db3df424759c11de43586224"
+      "sha256": "ff70058109ca9244c185d860d4b3d803dad3011faa3ca8afdd8cb7a062c7805e"
     },
     {
       "path": ".gitattributes",
@@ -88,7 +88,7 @@
     },
     {
       "path": "Dockerfile",
-      "sha256": "ffc8ee7c235a2093e2eb95cbad77e8c2fabdc17514a46fd044b4c200a1cad7df"
+      "sha256": "ae012e3f59f926f6249773951cdb38a15dc3933a2972cf129c4d1399ec1def26"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -692,7 +692,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "a0752ba19d3b24928ffcad728a3782cb392236a9790bc268720253968b85f9fc"
+      "sha256": "d22891e60bd6d77a369917bdd7aec334d0c2b5aafe495d33586709bec439769e"
     },
     {
       "path": "public/renderHealth.js",
@@ -2272,11 +2272,11 @@
     },
     {
       "path": "server/qa/detectors/animation.js",
-      "sha256": "bbc9a108d8c30107cb0e5267ef4c3c91c198f99f866e1da00c379085a76a9b72"
+      "sha256": "621efcf5dbd77ca14035bf8f2a2b78bfd7699e3918975bf91aca548c259c6462"
     },
     {
       "path": "server/qa/detectors/animation.test.js",
-      "sha256": "439429a143fde61fec2d398fa708a7eafad9aca9bcacc9f08f9a296d04532c05"
+      "sha256": "62e47923fbf6c91777d1566f5b92a4031ac4a4d45a479f02f0e1490077f3ad84"
     },
     {
       "path": "server/qa/detectors/dom.js",
@@ -2296,7 +2296,7 @@
     },
     {
       "path": "server/qa/detectors/interactions.js",
-      "sha256": "bd65174cd47a156fb0ce3c912132eac215c8798e3d25a0340955450889b943f1"
+      "sha256": "9bda73441066cbd025a1345d55f53748bd6a65f87a715e2c989566074299c801"
     },
     {
       "path": "server/qa/detectors/page.js",
@@ -2312,11 +2312,11 @@
     },
     {
       "path": "server/qa/engine.integration.test.js",
-      "sha256": "69e90f92af8671c64620bef14695c14782a1a140a4b64661062ea95b600d6811"
+      "sha256": "6fa889b293e8cabfd74fc8cdbb5589c7e648692e799ba1ed4203246369fcb220"
     },
     {
       "path": "server/qa/engine.js",
-      "sha256": "b58e1fab5c912ac9a53b4006ab6a8f0cd67bd2c361dc73620e54d683763f6c57"
+      "sha256": "d4a3a56c63bc40eaa2488bcf0dc113c89e251fed5a450c95ce313447af1e12eb"
     },
     {
       "path": "server/qa/executors.js",
@@ -2345,14 +2345,6 @@
     {
       "path": "server/qa/jevDriver.js",
       "sha256": "c8ec72596b3f165ef679e85c19ac7d2b45a4f316196c9a1bf10c4df67a582064"
-    },
-    {
-      "path": "server/qa/memoryBudget.js",
-      "sha256": "f8f1013c16e20241f04568fc740512add596d5dd0dc5f795cb772b102a1538a3"
-    },
-    {
-      "path": "server/qa/memoryBudget.test.js",
-      "sha256": "584ced011d92d19514fcf0f6bb77c77e2d9a351bb80fe86d51777bad9cdb6bb0"
     },
     {
       "path": "server/qa/modelOutage.test.js",

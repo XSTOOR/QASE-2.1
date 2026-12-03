@@ -50,15 +50,18 @@ export async function visibleLoaders(page) {
  * Loaders still showing after the page settled. Waits only when one is showing,
  * so pages without loaders cost nothing.
  */
-export async function checkStuckLoaders(page, { url, viewport, waitMs = 7000, settle = () => page.waitForLoadState('networkidle', { timeout: waitMs }).catch(() => {}) }) {
+export async function checkStuckLoaders(page, { url, viewport, waitMs = 7000, pollMs = 500 }) {
 	const first = await visibleLoaders(page);
 	if (!first.length) return [];
-	const started = Date.now();
-	await settle();
-	const left = waitMs - (Date.now() - started);
-	if (left > 0) await page.waitForTimeout(left).catch(() => {});
-	const still = await visibleLoaders(page);
-	const stuck = still.filter(item => first.some(before => before.selector === item.selector));
+	// Poll instead of waiting the full time: most loaders finish in a second or two.
+	const deadline = Date.now() + waitMs;
+	let stuck = first;
+	while (Date.now() < deadline) {
+		await page.waitForTimeout(Math.min(pollMs, deadline - Date.now())).catch(() => {});
+		const now = await visibleLoaders(page);
+		stuck = now.filter(item => stuck.some(before => before.selector === item.selector));
+		if (!stuck.length) return [];
+	}
 	return stuck.slice(0, 3).map(item => candidate({
 		detector: 'motion.stuck_loader', category: 'animation', severity: 'medium', confidence: 0.75, url, viewport, selector: item.selector,
 		title: `Loading indicator never finishes (${item.selector})`,

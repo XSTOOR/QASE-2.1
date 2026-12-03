@@ -243,7 +243,7 @@ test('page by page: no up-front map, security first, each page finished before t
 		const models = simulatedModels();
 		// Slow AI: every model call takes 1.5 s, so journeys are what costs the time.
 		const slowFetch = async (url, init) => { await new Promise(resolve => setTimeout(resolve, 1500)); return models.fetchImpl(url, init); };
-		await runQaEngine({ session, runStore, record: {}, env: { ...ENV, QASE_QA_MAX_MINUTES: '6', QASE_QA_MAX_PAGES: '6', QASE_QA_EXPLORE_STEPS: '30', QASE_QA_PARALLEL: '3', QASE_QA_MEMORY_GUARD: 'false' }, settings: qaModelSettings({ QASE_API_KEY: 'test-key' }, {}), modelFetch: slowFetch, artifactStore });
+		await runQaEngine({ session, runStore, record: {}, env: { ...ENV, QASE_QA_MAX_MINUTES: '6', QASE_QA_MAX_PAGES: '6', QASE_QA_EXPLORE_STEPS: '30', QASE_QA_PARALLEL: '3' }, settings: qaModelSettings({ QASE_API_KEY: 'test-key' }, {}), modelFetch: slowFetch, artifactStore });
 		assert.equal(session.status, 'done');
 		const texts = session.messages.map(item => item.text ?? '');
 		assert.ok(!texts.some(text => /^I mapped \d+ screen/.test(text)), 'nothing is mapped before testing starts');
