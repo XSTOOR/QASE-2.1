@@ -20,6 +20,7 @@ import { authThrottleKey, createAuthThrottle } from './authThrottle.js';
 import { InviteError } from './invites.js';
 import { sanitizeErrorDetail } from './errorSanitizer.js';
 import { publicQaState, createQaState } from './qa/engine.js';
+import { retestFinding } from './qa/retest.js';
 import { createFounderActions } from './founderActions.js';
 import { FounderHandoffError } from './founderHandoff.js';
 import { computeMatrixCoverage } from './matrixCoverage.js';
@@ -2108,6 +2109,34 @@ export function createApplication(options = {}) {
 				return response.status(400).json({ error: error.message });
 			}
 			safeErrorResponse(request, response, error);
+		}
+	});
+
+	// One-click bug retest: re-checks one finding (read-only) and records Fixed / Still broken.
+	const retesting = new Set();
+	const retest = options.retestFinding ?? retestFinding;
+	app.post('/api/sessions/:id/findings/:findingId/retest', async (request, response) => {
+		const session = await requireSession(request, response);
+		if (!session) return;
+		const finding = (session.findings ?? []).find(item => item.id === request.params.findingId);
+		if (!finding) return response.status(404).json({ error: 'That bug does not exist on this run.' });
+		if (session.mode !== 'qa') return response.status(400).json({ error: 'Retest is available for QA findings.' });
+		if (['running', 'awaiting_input'].includes(session.status)) return response.status(409).json({ error: 'Wait for the run to finish, then retest.' });
+		const key = `${session.id}:${finding.id}`;
+		if (retesting.has(key)) return response.status(409).json({ error: 'This bug is already being retested.' });
+		retesting.add(key);
+		try {
+			const result = await retest({ session, finding, artifactStore: services.artifacts });
+			finding.retests = [...(finding.retests ?? []), result].slice(-5);
+			finding.lastRetest = result;
+			const status = result.result === 'fixed' ? 'fixed' : result.result === 'still_broken' && finding.status !== 'wont_fix' ? 'open' : finding.status ?? 'open';
+			const note = result.result === 'fixed' ? 'Confirmed fixed by retest.' : result.result === 'still_broken' ? 'Retest: still broken.' : undefined;
+			const saved = await services.runs.setFindingStatus(session, finding.id, { status, ...(note ? { note } : {}) });
+			response.json({ ok: true, retest: result, finding: saved });
+		} catch (error) {
+			safeErrorResponse(request, response, error);
+		} finally {
+			retesting.delete(key);
 		}
 	});
 

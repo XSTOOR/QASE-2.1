@@ -8,6 +8,7 @@
  */
 import { runPresentationLabel } from './runPresentation.js';
 import { buildFindingFixPrompt } from './fixPromptBuilder.js';
+import { renderResultsSummary } from './resultsSummary.js';
 
 export const isQaEvidenceRun = session => session?.mode === 'qa' && session.hybrid?.version === 2;
 
@@ -78,6 +79,16 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 		workspace.append(notice);
 	}
 
+	// Every check as Passed, Failed or Blocked, with its evidence.
+	// The chosen filter and open checks survive live refreshes.
+	const previous = root.querySelector('.rs');
+	const summaryView = renderResultsSummary(session, { document: doc, onFinding, filter: previous?.querySelector('.rs-filter.is-on')?.dataset.outcome, open: [...(previous?.querySelectorAll('.rs-row details[open]') ?? [])].map(node => node.closest('.rs-row').dataset.checkId) });
+	if (summaryView) workspace.append(summaryView);
+
+	// Technical detail stays one click away, so the results read first.
+	const technical = details('Technical details: coverage, plan, stages and models');
+	technical.classList.add('qe-technical-more');
+
 	// Metrics.
 	const metrics = create('div', 'qe-metrics');
 	const metric = (value, label) => { const node = create('div', 'qe-metric'); node.append(create('span', '', label), create('strong', '', String(value ?? 0))); metrics.append(node); };
@@ -88,14 +99,14 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 	metric(coverage.forms, 'forms tested');
 	metric(coverage.securityChecks, 'security checks');
 	if (coverage.exploration) metric(coverage.exploration, 'AI exploration steps');
-	workspace.append(metrics);
+	technical.append(metrics);
 
 
 	// Coverage and the dynamic plan replace the old fixed phase list.
 	const coverageView = coverageCard(create, session);
-	if (coverageView) workspace.append(coverageView);
-	const scenarioView = scenarioCard(create, session, { live });
-	if (scenarioView) workspace.append(scenarioView);
+	if (coverageView) technical.append(coverageView);
+	const scenarioView = summaryView ? undefined : scenarioCard(create, session, { live });
+	if (scenarioView) technical.append(scenarioView);
 	const phases = create('section', 'qe-card qx-stages');
 	phases.append(create('h3', '', 'Stages'));
 	const phaseList = create('ol', 'qe-list qe-phases');
@@ -107,7 +118,7 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 		phaseList.append(item);
 	}
 	phases.append(phaseList);
-	workspace.append(phases);
+	technical.append(phases);
 
 	// Findings grouped by severity.
 	const findingCard = create('section', 'qe-card');
@@ -163,7 +174,7 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 	const limitations = session.report?.notCovered?.length ? session.report.notCovered : (state.limitations ?? []).map(item => item.message);
 	if (limitations.length) {
 		const card = create('section', 'qe-card');
-		card.append(create('h3', '', 'Limitations'));
+		card.append(create('h3', '', 'Not covered'));
 		const list = create('ul', 'qe-list');
 		for (const item of limitations) list.append(create('li', '', item));
 		card.append(list);
@@ -179,7 +190,7 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 		list.append(create('li', '', `Reasoning model ${reasoner.model ?? ''}: ${reasoner.enabled === false ? 'not configured' : `${reasoner.calls ?? 0} calls${reasoner.failures ? `, ${reasoner.failures} failed` : ''}`}`));
 		list.append(create('li', '', `JEV ${jev.model ?? ''}: ${jev.enabled === false ? 'not configured' : `${jev.calls ?? 0} verification calls${jev.failures ? `, ${jev.failures} failed` : ''}`}`));
 		card.append(list);
-		workspace.append(card);
+		technical.append(card);
 	}
 
 	// Candidates triage dismissed (transparency).
@@ -190,8 +201,9 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 		const list = create('ul', 'qe-list');
 		for (const item of dismissed) list.append(create('li', '', `${item.title} — ${item.category}, score ${item.score ?? 'n/a'}${item.reason ? ` (${item.reason})` : ''}`));
 		card.append(list);
-		workspace.append(card);
+		technical.append(card);
 	}
+	workspace.append(technical);
 	if (onActivity) {
 		const footer = create('p', '');
 		footer.append(button('Open the activity log', onActivity));

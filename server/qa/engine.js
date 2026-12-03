@@ -32,6 +32,7 @@ import { createArtifactStore } from '../artifactStore.js';
 import { redact } from '../secrets.js';
 import { createQaBrowser, primaryProfile, VIEWPORTS } from './browser.js';
 import { memoryStatus, defaultParallel, underPressure } from './memoryBudget.js';
+import { requestedWorkflow, workflowScenario, workflowInstructions, verifyWorkflow, workflowOutcome, savesData } from './workflow.js';
 import { createQaModels, qaModelSettings } from './models.js';
 import { candidate, severityRank } from './findings.js';
 import { auditPage } from './detectors/page.js';
@@ -947,9 +948,11 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			const startUrl = scenario.start ? new URL(scenario.start, state.signedInUrl ?? session.targetUrl).href : state.signedInUrl ?? session.targetUrl;
 			const pendingJourneys = plan.scenarios.filter(item => item.unit === 'explore' && item.state === 'pending').length + 1;
 			const jevLeft = settings.jev.maxCalls - (settings.jev.triageReserve ?? 0) - baseModels.state.jev.calls;
-			const stepBudget = Math.max(8, Math.min(scenario.pageJourney ? options.pageJourneySteps : options.exploreSteps, Math.floor((jevDrives ? jevLeft : left - reserve) / pendingJourneys)));
+			// The owner's own workflow gets the full step budget: it is what they asked to see working.
+			const stepBudget = scenario.workflow ? options.exploreSteps : Math.max(8, Math.min(scenario.pageJourney ? options.pageJourneySteps : options.exploreSteps, Math.floor((jevDrives ? jevLeft : left - reserve) / pendingJourneys)));
+			const writesBefore = blocked.writes;
 			const result = await explore({ browser, profile: primary, startUrl: browser.inScope(startUrl) ? startUrl : session.targetUrl, models, knownIssues: state.candidates.map(item => item.title).slice(0, 40), maxSteps: stepBudget, deadline, signal,
-				blockedWrites: () => blocked.writes, save, signedIn: Boolean(state.signedIn), pages: pageList().map(pathOf), goal: scenario.goal,
+				blockedWrites: () => blocked.writes, save, signedIn: Boolean(state.signedIn), pages: pageList().map(pathOf), goal: scenario.workflow ? workflowInstructions(scenario.goal, { allowWrites: state.allowWrites === true }) : scenario.goal,
 				exercised, untested: untestedAreas(scenario.pageJourney ? scenario.page : undefined),
 				focus: session.testCaseSnapshot?.title ?? session.messages?.find(message => message.role === 'user')?.text?.slice(0, 500),
 				onStep: step => {
@@ -983,6 +986,18 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				limitation('execute', `In "${scenario.goal}", JEV stopped driving (${result.summary.jevFallback}) and the reasoning model took over the remaining steps.`);
 			}
 			if (result.summary.summary) evidence.push(`Model summary (not used as completion evidence): ${result.summary.summary.slice(0, 300)}`);
+			if (scenario.workflow) {
+				// Judge the owner's workflow end to end: reload where it ended and check the result is still there.
+				const visited = [...(result.summary.visited ?? [])];
+				const endUrl = visited.at(-1) ?? startUrl;
+				await progress('Checking your workflow after a reload');
+				const verdict = result.summary.steps ? await verifyWorkflow({ goal: scenario.goal, trail: scenario.trail, url: endUrl, openPage, models, save, signal }).catch(() => undefined) : undefined;
+				const outcome = workflowOutcome({ goal: scenario.goal, steps: result.summary.steps, verdict, blockedWrites: blocked.writes - writesBefore, allowWrites: state.allowWrites === true, savesData: savesData(scenario.goal) });
+				if (outcome.candidates?.length) addCandidates(outcome.candidates);
+				scenario.workflowVerdict = verdict ? { completed: verdict.completed, persisted: verdict.persisted, url: verdict.url, artifactId: verdict.artifactId } : undefined;
+				if (verdict?.artifactId) scenario.artifactId = verdict.artifactId;
+				return { ...outcome, evidence: [...outcome.evidence, ...evidence.slice(1)] };
+			}
 			if (!result.summary.steps) return { tested: 0, evidence, inconclusive: baseModels.reasonerAvailable() ? 'The journey ran out of time before its first step.' : `The reasoning model was unavailable (${baseModels.state.reasoner.lastError ?? `call budget ${baseModels.state.reasoner.calls}/${settings.reasoner.maxCalls} reached`}).` };
 			return { tested: result.summary.steps, evidence };
 		},
@@ -1038,6 +1053,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			if (stopped()) { scenario.state = added || scenario.tested ? (added ? 'failed' : 'passed') : 'not_executed'; scenario.reason = scenario.state === 'not_executed' ? 'Stopped by the owner.' : undefined; }
 			else if (result.notApplicable && !added) { scenario.state = 'not_applicable'; scenario.reason = result.notApplicable; }
 			else if (result.inconclusive && !added) { scenario.state = 'inconclusive'; scenario.reason = result.inconclusive; }
+			else if (result.blocked && !added) { scenario.state = 'blocked'; scenario.reason = result.blocked; }
 			else if (!scenario.tested && !added) { scenario.state = Date.now() >= deadline ? 'not_executed' : 'inconclusive'; scenario.reason = Date.now() >= deadline ? 'Its time slice ended before anything was tested.' : 'The executor ran but had nothing it could test.'; }
 			else { scenario.state = added ? 'failed' : 'passed'; scenario.reason = added ? `${plural(added, 'possible issue')} pending verification.` : undefined; }
 		} catch (error) {
@@ -1230,6 +1246,12 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				limitation('plan', baseModels.state.reasoner.enabled ? `AI exploratory testing was unavailable (reasoning model error: ${baseModels.state.reasoner.lastError ?? 'no response'}); user journeys were not planned.` : 'AI exploratory testing was skipped: no reasoning model is configured, so user journeys were not planned.');
 			}
 			revisePlan(plan, derived.slice(0, options.maxScenarios), { trigger: `Initial plan from observing ${plural(model.stats().pages, 'page')}`, journeys });
+			// The owner's own workflow ("What should work?") runs before every other check.
+			const workflow = requestedWorkflow(session);
+			if (workflow && !plan.scenarios.some(item => item.workflow)) {
+				plan.scenarios.unshift({ ...workflowScenario(workflow), ...(state.signedIn && state.signedInUrl ? { start: state.signedInUrl } : {}) });
+				if (savesData(workflow) && !state.allowWrites) limitation('plan', 'Your workflow saves data, but "Allow test data writes" is off: QASE follows it up to the final save and cannot confirm that saving works.');
+			}
 			return `${plan.scenarios.length} scenarios`;
 		}, () => {
 			const units = {};
@@ -1294,6 +1316,9 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					}
 					const weights = samePage.reduce((sum, item) => sum + weightOf(item), 0) || 1;
 					slice = Math.max(UNIT_FLOOR_MS[scenario.unit] ?? 15_000, pageLeft * weightOf(scenario) / weights);
+				} else if (scenario.phase === 'workflow') {
+					// The owner's workflow: up to a third of the run, at least 4 minutes.
+					slice = Math.max(240_000, remaining * 0.35);
 				} else if (scenario.phase === 'site_first') {
 					// Quick site-wide checks before the pages: together at most ~15% of the run.
 					const firstLeft = plan.scenarios.filter(item => item.phase === 'site_first' && item.state === 'pending').length;
@@ -1305,7 +1330,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				// Side by side: the checks of the current page (or the quick site-wide checks)
 				// run in parallel browser tabs, the journey among them, so the page takes as
 				// long as its longest check instead of the sum of all of them.
-				const sideBySide = options.parallel > 1 && (options.order === 'page' || scenario.phase === 'page' || scenario.phase === 'site_first');
+				const sideBySide = options.parallel > 1 && scenario.phase !== 'workflow' && (options.order === 'page' || scenario.phase === 'page' || scenario.phase === 'site_first');
 				const group = sideBySide
 					? plan.scenarios.filter(item => item.state === 'pending' && (item.phase ?? 'site') === (scenario.phase ?? 'site') && (scenario.phase !== 'page' || item.page === scenario.page) && (item.unit !== 'visual' || item === scenario))
 					: [scenario];

@@ -239,6 +239,9 @@ export function revisePlan(plan, derived, { trigger, journeys = [] } = {}) {
 export function nextScenario(plan) {
 	const pending = plan.scenarios.filter(item => item.state === 'pending');
 	if (!pending.length) return undefined;
+	// The owner's own workflow comes before everything else.
+	const workflow = pending.find(item => item.phase === 'workflow');
+	if (workflow) return workflow;
 	const first = pending.filter(item => item.phase === 'site_first');
 	if (first.length) return first.reduce((best, item) => ((PRIORITY[item.unit] ?? 5) < (PRIORITY[best.unit] ?? 5) ? item : best), first[0]);
 	const pagePending = pending.filter(item => item.phase === 'page');

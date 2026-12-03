@@ -391,3 +391,9 @@ readable; continuing one starts the engine.
    needs, and map its detector ids to categories in `capabilities.js`.
 3. Plant the defect in `fixtureSite.js`, add it to `SEEDED_DEFECTS`, and make
    sure `/clean` still produces no page-level findings.
+
+## Phase 1 QA features (Dec 2026)
+
+- **Your workflow (signed-in testing).** The "What should work?" text on the launch form becomes the first check of the run (`server/qa/workflow.js`). It starts on the signed-in page when the run signs in, follows the steps with the full journey budget, then reloads the final page in a new tab and asks the reasoning model, on that screenshot, whether the workflow completed and whether saved data is still shown. A workflow that saves data needs "Allow test data writes"; without it the check is **Blocked** with that reason.
+- **Results summary.** The Results tab opens on every check as Passed, Failed or Blocked (`public/resultsSummary.js`), each with what was checked, why it was blocked, its duration, the issues it produced and their screenshots. Coverage, plan, stages and model details sit under "Technical details".
+- **One-click bug retest.** `POST /api/sessions/:id/findings/:findingId/retest` (`server/qa/retest.js`) re-checks one finding, read-only: the same security or page check where one exists, otherwise the reasoning model compares the old and new screenshots. The result (Fixed, Still broken, Could not confirm) is stored on the finding and sets its status. Security findings are retested without screenshots; active probes (open redirect, injection) need a new run.

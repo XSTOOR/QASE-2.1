@@ -35,7 +35,7 @@ const SEVERITY_RUBRIC = [
 function summary(item) {
 	return [
 		`Title: ${item.title}`,
-		`Category: ${item.category}; proposed severity: ${item.severity}; source: ${item.source === 'detector' ? `automated check ${item.detector}` : item.source === 'visual' ? 'visual review of a screenshot' : 'exploratory test by an AI tester'}`,
+		`Category: ${item.category}; proposed severity: ${item.severity}; source: ${item.source === 'detector' ? `automated check ${item.detector}` : item.source === 'visual' ? 'visual review of a screenshot' : item.source === 'workflow' ? 'the owner\'s own workflow, checked on a screenshot after a reload' : 'exploratory test by an AI tester'}`,
 		`Page: ${item.url}${item.viewports?.length ? `; viewports: ${item.viewports.join(', ')}` : ''}${item.selector ? `; element: ${item.selector}` : ''}`,
 		`Observed: ${item.actual}`,
 		`Expected: ${item.expected}`,

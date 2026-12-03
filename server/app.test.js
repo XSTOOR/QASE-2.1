@@ -343,6 +343,7 @@ async function startFixture(options = {}) {
 		environment: options.environment ?? {},
 		isDraining: options.isDraining,
 		probeTargetReachability: options.probeTargetReachability ?? (async () => ({ ok: true })),
+		...(options.retestFinding ? { retestFinding: options.retestFinding } : {}),
 		sseHeartbeatMs: 1_000
 	});
 	const server = await new Promise(resolve => {
@@ -1440,4 +1441,33 @@ test('a Founder brief answer after a restart is saved into the brief and resumes
 	assert.ok(session.messages.some(message => message.role === 'user' && /Agencies/.test(message.text)));
 	await new Promise(resolve => setTimeout(resolve, 20));
 	assert.equal(fixture.state.runCalls.length, 1, 'the engine resumes once');
+});
+
+test('finding retest POST records the result and sets the bug status', async t => {
+	const outcomes = ['fixed', 'still_broken', 'inconclusive'];
+	let call = 0;
+	const fixture = await startFixture({ retestFinding: async ({ finding }) => ({ result: outcomes[call++], evidence: `checked ${finding.title}`, url: finding.url, method: 'model', at: 1000 + call, artifactId: 'new-shot' }) });
+	t.after(() => fixture.close());
+	const session = fixture.services.runs.create('Retest run');
+	session.mode = 'qa';
+	session.status = 'done';
+	const finding = { id: randomUUID(), ts: 900, severity: 'high', title: 'Save overlaps menu', category: 'layout', url: 'https://example.test/', expected: 'no overlap', actual: 'overlap' };
+	session.findings = [finding];
+
+	const fixed = await body(await fixture.request(`/api/sessions/${session.id}/findings/${finding.id}/retest`, { method: 'POST', json: {} }));
+	assert.equal(fixed.retest.result, 'fixed');
+	assert.equal(fixed.finding.status, 'fixed');
+	assert.equal(session.findings[0].lastRetest.artifactId, 'new-shot');
+
+	const broken = await body(await fixture.request(`/api/sessions/${session.id}/findings/${finding.id}/retest`, { method: 'POST', json: {} }));
+	assert.equal(broken.finding.status, 'open');
+	assert.match(broken.finding.statusNote, /still broken/);
+
+	const unsure = await body(await fixture.request(`/api/sessions/${session.id}/findings/${finding.id}/retest`, { method: 'POST', json: {} }));
+	assert.equal(unsure.finding.status, 'open', 'an inconclusive retest keeps the status');
+	assert.equal(session.findings[0].retests.length, 3);
+
+	assert.equal((await fixture.request(`/api/sessions/${session.id}/findings/${randomUUID()}/retest`, { method: 'POST', json: {} })).status, 404);
+	session.status = 'running';
+	assert.equal((await fixture.request(`/api/sessions/${session.id}/findings/${finding.id}/retest`, { method: 'POST', json: {} })).status, 409);
 });

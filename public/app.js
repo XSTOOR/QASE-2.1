@@ -4,6 +4,7 @@ import { renderMatrixPicker } from './matrixPicker.js';
 import { normalizeSingleSelection, singleSelection, preferredConfiguration } from './singleRunSelection.js';
 import { runCardDetails } from './runCard.js';
 import { renderResultsOverview, resultsOverviewModel } from './resultsOverview.js';
+import { renderRetestButton, renderRetestResult } from './retest.js';
 import { isCredentialQuestion } from './questionPresentation.js';
 import { buildFindingFixPrompt, buildAllFixPromptsMarkdown } from './fixPromptBuilder.js';
 import { founderBadge, isFounderReviewRun, renderFounderReview } from './founderReviewView.js';
@@ -3654,7 +3655,18 @@ function renderFinding(finding, selection, syncSelection) {
 		catch { toast('Clipboard is blocked in this browser.', 'bad'); }
 	};
 	actions.append(copy, copyPrompt);
-	body.append(actions);
+	// One-click retest (QA runs): check the bug again now and show Fixed / Still broken.
+	if (state.session?.mode === 'qa' && state.session?.findings?.some(item => item.id === finding.id)) {
+		const session = state.session;
+		let resultBox = renderRetestResult(session, finding, document);
+		const place = () => { if (resultBox) body.insertBefore(resultBox, actions); };
+		actions.append(renderRetestButton(session, finding, {
+			api, notify: toast,
+			onDone: () => { resultBox?.remove(); resultBox = renderRetestResult(session, finding, document); place(); }
+		}));
+		body.append(actions);
+		place();
+	} else body.append(actions);
 
 	node.append(selector, head, body);
 	return node;

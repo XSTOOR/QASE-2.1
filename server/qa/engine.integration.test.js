@@ -274,3 +274,35 @@ test('page by page: no up-front map, security first, each page finished before t
 		assert.ok(wall < sum * 0.8, `page wall time ${wall} ms vs ${sum} ms of checks`);
 	} finally { await lab.close(); }
 });
+
+test('the owner\'s workflow from "What should work?" runs first and is judged after a reload', { timeout: 420_000 }, async () => {
+	const lab = await startQaLab();
+	try {
+		const { session, runStore, artifactStore } = harness(lab.url);
+		session.messages.push({ role: 'user', text: `${lab.url}\nUser focus for this run: Open the contact form, fill it in and submit it` });
+		const models = simulatedModels();
+		let verified = 0;
+		const fetchImpl = async (url, init) => {
+			const body = JSON.parse(init.body);
+			if (String(body.messages?.[0]?.content ?? '').includes('You verify one QA workflow')) {
+				verified++;
+				return json({ choices: [{ message: { content: '{"completed":true,"persisted":"unknown","evidence":"The form shows its confirmation."}' } }], usage: { prompt_tokens: 900, completion_tokens: 20 } });
+			}
+			return models.fetchImpl(url, init);
+		};
+		await runQaEngine({ session, runStore, record: {}, env: { ...ENV, QASE_QA_MAX_PAGES: '2' }, settings: qaModelSettings({ QASE_API_KEY: 'test-key' }, {}), modelFetch: fetchImpl, artifactStore });
+		assert.equal(session.status, 'done');
+		const scenarios = session.hybrid.plan.scenarios;
+		const workflow = scenarios.find(item => item.workflow);
+		assert.ok(workflow, 'the workflow is in the plan');
+		assert.match(workflow.title, /^Your workflow — Open the contact form/);
+		const firstStarted = scenarios.filter(item => item.startedAt).sort((a, b) => a.startedAt - b.startedAt)[0];
+		assert.equal(firstStarted.id, workflow.id, 'the workflow ran before every other check');
+		// The simulated brain reports a real issue on the first screen, so the workflow can fail on it;
+		// it never fails as "did not complete", because the reload check said it completed.
+		assert.ok(['passed', 'blocked', 'failed'].includes(workflow.state), `workflow ended ${workflow.state}: ${workflow.reason ?? ''}`);
+		assert.ok(!session.findings.some(item => /^Your workflow/.test(item.title)), 'no "workflow did not complete" finding when it completed');
+		if (workflow.state !== 'blocked') assert.equal(verified, 1, 'the workflow was checked after a reload');
+		assert.ok(session.hybrid.limitations.some(item => /Allow test data writes/.test(item.message)), 'the owner is told saving cannot be confirmed without test writes');
+	} finally { await lab.close(); }
+});
