@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "releaseId": "qase-2026-12-04-mac-memory-r35",
+  "releaseId": "qase-2026-12-04-signin-check-r36",
   "files": [
     {
       "path": ".dockerignore",
@@ -88,7 +88,7 @@
     },
     {
       "path": "Dockerfile",
-      "sha256": "7a37e68cc0630ca45368ac5b57c5b2b581d38cbbaea77dd945ac6746943837e8"
+      "sha256": "ffc8ee7c235a2093e2eb95cbad77e8c2fabdc17514a46fd044b4c200a1cad7df"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -692,7 +692,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "d3f69ff2b3a34020d7b1ced8d810681f092be361970db5418ce496bb3ae0168c"
+      "sha256": "a0752ba19d3b24928ffcad728a3782cb392236a9790bc268720253968b85f9fc"
     },
     {
       "path": "public/renderHealth.js",
@@ -2316,7 +2316,7 @@
     },
     {
       "path": "server/qa/engine.js",
-      "sha256": "ccca09192f99d7c0ccb23b49b85317254bd7eaa2b42406bee5d683be0253a3e3"
+      "sha256": "b58e1fab5c912ac9a53b4006ab6a8f0cd67bd2c361dc73620e54d683763f6c57"
     },
     {
       "path": "server/qa/executors.js",
@@ -2397,6 +2397,10 @@
     {
       "path": "server/qa/signin.js",
       "sha256": "be059df1b1203a292d6198355b6abac6237390143afeb06d1e1efb5685c16da1"
+    },
+    {
+      "path": "server/qa/signInCheck.integration.test.js",
+      "sha256": "8ed71dfa03ddd76eb2cd06f5914314b207927038e0c802a91773332e635ab5ae"
     },
     {
       "path": "server/qa/throttle.test.js",

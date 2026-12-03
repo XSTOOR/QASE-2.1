@@ -100,6 +100,18 @@ const UNIT_LABEL = scenario => String(scenario.title ?? scenario.unit).replace(/
 
 const plural = (count, word, many = `${word}s`) => `${count} ${count === 1 ? word : many}`;
 const pathOf = url => { try { const parsed = new URL(url); return `${parsed.pathname}${parsed.search}` || '/'; } catch { return url; } };
+const hostOf = url => { try { return new URL(url).hostname; } catch { return ''; } };
+/** The site a URL belongs to: its host without "www.", so drytis.com and www.drytis.com match but studio.drytis.ai does not. */
+export const siteOf = url => hostOf(url).replace(/^www\./, '');
+
+/** What the first look says about sign-in, for the chat. */
+export function signInSentence(check, auth = {}) {
+	if (check?.form) return `There is a sign-in page (${pathOf(check.url)}).`;
+	if (auth.sso?.length) return `There is single sign-on (${auth.sso.join(', ')}).`;
+	if (check?.elsewhere) return `The "Log in" link goes to ${check.elsewhere.host}, a different site, so I'll test this site's public pages without asking for an account.`;
+	if (check?.link) return `The "Log in" link (${pathOf(check.link)}) has no sign-in form, so I won't ask for an account.`;
+	return 'I saw no sign-in.';
+}
 const LOGIN_PATH = /\/(log-?in|sign-?in|auth\/login|session\/new)(\/|$|\?)/i;
 
 /** "5 possible issues (3 accessibility, 2 layout)" for the narration. */
@@ -1121,6 +1133,23 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		await say(`I'm opening **${host}** in ${browserName} on ${primary.label} to see what the app is before I plan anything.`, { id: `qa-hello-${state.startedAt}` });
 		if (recovered.length) await say(`Resumed after an interruption: ${recovered.map(item => `${item.id} → ${item.state === 'pending' ? 're-queued (read-only)' : 'inconclusive (not replayed)'}`).join('; ')}.`, { id: `qa-recovered-${Date.now()}` });
 
+		/** Follows up to two sign-in links; returns where a real sign-in form was found, or why not. */
+		async function confirmSignIn(links, from) {
+			const site = siteOf(from);
+			let elsewhere;
+			for (const link of links.slice(0, 2)) {
+				let opened;
+				try {
+					opened = await openPage(link, { noReauth: true });
+					const landed = opened.page.url();
+					if (siteOf(landed) !== site) { elsewhere ??= { url: landed, host: hostOf(landed) }; continue; }
+					const form = await hasLoginForm(opened.page) || (await detectAuth(opened.page)).identifierStep;
+					if (form) return { url: normalizeUrl(landed, from) ?? landed, form: true, link };
+				} catch { /* an unreachable link is not a sign-in */ } finally { await opened?.page.close().catch(() => {}); }
+			}
+			return { form: false, link: links[0], elsewhere };
+		}
+
 		// Stage A. Observe — before any plan exists.
 		await stage('observe', async () => {
 			let attempt = 0;
@@ -1139,9 +1168,14 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					const artifactId = await save(shot, `First look at ${pathOf(finalUrl)}`);
 					state.loadMs = await page.evaluate(() => Math.round(performance.getEntriesByType('navigation')[0]?.loadEventEnd || 0)).catch(() => 0);
 					state.loginWall = passwordWall || auth.identifierStep;
+					await page.close().catch(() => {});
+					// A "Log in" link is only a sign-in when it leads to a real sign-in form on this site:
+					// follow it before asking for an account (a link to another product's login is not this site's).
+					const signIn = state.loginWall ? { url: finalUrl, form: true } : auth.loginLinks.length ? await confirmSignIn(auth.loginLinks, finalUrl) : undefined;
+					state.signInCheck = signIn;
 					if (state.loginWall) state.loginUrl = finalUrl;
-					else if (auth.loginLinks.length) state.loginUrl = auth.loginLinks[0];
-					model.setAuth({ detected: Boolean(state.loginWall || auth.loginLinks.length || auth.sso.length || session.qaAuth?.authorized), passwordForm: passwordWall, identifierStep: auth.identifierStep, loginLinks: auth.loginLinks, sso: auth.sso, challenge: auth.challenge, loginUrl: state.loginUrl });
+					else if (signIn?.form) state.loginUrl = signIn.url;
+					model.setAuth({ detected: Boolean(state.loginWall || signIn?.form || auth.sso.length || session.qaAuth?.authorized), passwordForm: passwordWall, identifierStep: auth.identifierStep, loginLinks: signIn?.form ? auth.loginLinks : [], sso: auth.sso, challenge: auth.challenge, loginUrl: state.loginUrl });
 					model.addPage(finalUrl, { status: mainResponse?.status, title: features.title, heading: features.heading, features, login: state.loginWall, discoveredBy: 'observe', depth: 0, audited: false, auth: 'public' });
 					state.observation = {
 						at: Date.now(), url: finalUrl, status: mainResponse?.status, title: features.title, heading: features.heading,
@@ -1150,7 +1184,6 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 						ariaLines: aria ? aria.split('\n').length : 0, ariaExcerpt: aria ? redact(session.id, aria.slice(0, 1200)) : undefined,
 						console: log.console.length, pageErrors: log.pageErrors.length, failedRequests: log.failedRequests.length, requests: log.responses.length, screenshot: artifactId
 					};
-					await page.close();
 					loaded = Boolean(mainResponse) && mainResponse.status < 500;
 					break;
 				} catch (error) { lastError = error; await new Promise(resolve => setTimeout(resolve, 2000 * attempt)); }
@@ -1163,7 +1196,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			const obs = state.observation ?? {};
 			const seen = Object.keys(obs.features ?? {}).filter(key => !['external_links', 'third_party', 'navigation'].includes(key));
 			const auth = obs.auth ?? {};
-			return `It's up (HTTP ${obs.status}${state.loadMs ? `, ${(state.loadMs / 1000).toFixed(1)} s` : ''}): "${obs.heading || obs.title || pathOf(obs.url)}" with ${plural(obs.controls ?? 0, 'control')}${seen.length ? ` and ${seen.join(', ')}` : ''}. ${auth.passwordForm ? 'The start page is a sign-in screen.' : auth.identifierStep ? 'The start page asks for a username first (two-step sign-in).' : auth.loginLinks?.length ? `There is a sign-in entry point (${auth.loginLinks[0]}).` : 'I saw no sign-in.'}`;
+			return `It's up (HTTP ${obs.status}${state.loadMs ? `, ${(state.loadMs / 1000).toFixed(1)} s` : ''}): "${obs.heading || obs.title || pathOf(obs.url)}" with ${plural(obs.controls ?? 0, 'control')}${seen.length ? ` and ${seen.join(', ')}` : ''}. ${auth.passwordForm ? 'The start page is a sign-in screen.' : auth.identifierStep ? 'The start page asks for a username first (two-step sign-in).' : signInSentence(state.signInCheck, auth)}`;
 		});
 		mainResponse ??= state.mainResponse;
 		if (!loaded) throw Object.assign(new Error('target_unreachable'), { expected: true });
