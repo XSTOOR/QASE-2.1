@@ -25,10 +25,14 @@ test('side-by-side checks follow the memory: 1 under 3 GiB, 2 under 6 GiB, else 
 	assert.equal(defaultParallel(undefined), 3);
 });
 
-test('pressure starts at 85% of the limit', () => {
-	assert.equal(underPressure({ limit: 4 * GIB, used: 3.3 * GIB }), false);
-	assert.equal(underPressure({ limit: 4 * GIB, used: 3.5 * GIB }), true);
+test('pressure starts at 85% of a container limit', () => {
+	assert.equal(underPressure({ limit: 4 * GIB, used: 3.3 * GIB, source: 'cgroup' }), false);
+	assert.equal(underPressure({ limit: 4 * GIB, used: 3.5 * GIB, source: 'cgroup' }), true);
 	assert.equal(underPressure(undefined), false);
+});
+
+test('a laptop without a container limit is never "nearly full" (macOS reports cache as used)', () => {
+	assert.equal(underPressure({ limit: 16 * GIB, used: 15.5 * GIB, source: 'os' }), false);
 });
 
 test('QASE_QA_PARALLEL still wins over the memory default; the guard can be switched off', () => {

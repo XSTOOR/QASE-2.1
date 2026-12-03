@@ -54,7 +54,12 @@ export function defaultParallel(limitBytes) {
 /** Share of the limit in use above which new checks run one at a time. */
 export const PRESSURE_SHARE = 0.85;
 
-/** True when memory is nearly full, so the run should not open more tabs. */
+/**
+ * True when memory is nearly full, so the run should not open more tabs.
+ * Only a container limit counts: that is where the server is killed when memory
+ * runs out (Drytis). On a laptop the OS figure is not a real limit; macOS in
+ * particular reports most memory as used because it keeps it as cache.
+ */
 export function underPressure(status = memoryStatus()) {
-	return Boolean(status?.limit) && status.used / status.limit >= PRESSURE_SHARE;
+	return status?.source === 'cgroup' && Boolean(status.limit) && status.used / status.limit >= PRESSURE_SHARE;
 }

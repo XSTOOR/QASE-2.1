@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "releaseId": "qase-2026-12-03-retest-fix-r34",
+  "releaseId": "qase-2026-12-04-mac-memory-r35",
   "files": [
     {
       "path": ".dockerignore",
@@ -88,7 +88,7 @@
     },
     {
       "path": "Dockerfile",
-      "sha256": "8f157ef611d11b8148385d32f3b70096f4456230b25b35e04374cd4a3f7a30a8"
+      "sha256": "7a37e68cc0630ca45368ac5b57c5b2b581d38cbbaea77dd945ac6746943837e8"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -692,7 +692,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "0fdccefa899d08e9b5f996118c136566472b48f9827e71ea39d32581ec6e442f"
+      "sha256": "d3f69ff2b3a34020d7b1ced8d810681f092be361970db5418ce496bb3ae0168c"
     },
     {
       "path": "public/renderHealth.js",
@@ -2348,11 +2348,11 @@
     },
     {
       "path": "server/qa/memoryBudget.js",
-      "sha256": "dd121c85a40094073583084ba72680a107b7a2cbac0a0ef5b3bd9b97789752db"
+      "sha256": "f8f1013c16e20241f04568fc740512add596d5dd0dc5f795cb772b102a1538a3"
     },
     {
       "path": "server/qa/memoryBudget.test.js",
-      "sha256": "0e2d54d7d328acfac98b38400a6e3de366a6cb4f0022aeca8d5840006e1b983a"
+      "sha256": "584ced011d92d19514fcf0f6bb77c77e2d9a351bb80fe86d51777bad9cdb6bb0"
     },
     {
       "path": "server/qa/modelOutage.test.js",
