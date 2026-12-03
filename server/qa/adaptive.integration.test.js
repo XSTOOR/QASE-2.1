@@ -144,7 +144,7 @@ test('adaptive run: observes, signs in (two steps), maps, plans, replans, re-aut
 		assert.ok(qa.routing.decisions.some(item => item.modality === 'image+text'), 'image calls are logged with their modality');
 
 		// Coverage, gate and report.
-		assert.equal(qa.capabilityMatrix.length, 149);
+		assert.equal(qa.capabilityMatrix.length, 151);
 		assert.ok(!qa.capabilityMatrix.some(row => row.state === 'passed' && row.support === 'unsupported'));
 		assert.equal(qa.capabilityMatrix.find(row => row.id === 'authorization').state, 'failed');
 		assert.equal(qa.capabilityMatrix.find(row => row.id === 'pagination').state, 'failed');

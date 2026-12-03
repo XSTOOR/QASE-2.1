@@ -11,11 +11,12 @@
  * The orchestrator is wired by app.js (it needs the session-creation
  * machinery — startTurn, probeTargetReachability — that lives there).
  */
+import { compareBrowsers } from './qa/crossBrowser.js';
 
 import { MatrixValidationError } from './matrixService.js';
 import { TestCaseValidationError } from './testCaseService.js';
 
-export function createMatrixRoutes({ matrix, orchestrator, bugs, onError, events }) {
+export function createMatrixRoutes({ matrix, orchestrator, bugs, onError, events, loadSession }) {
 	return (app) => {
 		// The scheduler intentionally reads all owners. HTTP must not inherit
 		// that privilege: status, cancellation and SSE are owner-scoped.
@@ -96,6 +97,27 @@ export function createMatrixRoutes({ matrix, orchestrator, bugs, onError, events
 				}
 				response.json({ run: { ...run, items }, orchestratorActive: orchestrator ? orchestrator.isActive(run.id) : false,
 					execution: orchestrator?.queueStatus?.(run.id) ?? null });
+			} catch (error) {
+				onError?.(error, response);
+			}
+		});
+
+		// Cross-browser comparison: the same checks across this run's browsers.
+		app.get('/api/matrix-runs/:id/comparison', async (request, response) => {
+			try {
+				const run = await matrix.get(request.params.id);
+				if (!run) {
+					response.status(404).json({ error: 'Matrix run not found.' });
+					return;
+				}
+				const sessions = new Map();
+				for (const item of run.items ?? []) {
+					if (!item.sessionId || !loadSession) continue;
+					const session = await loadSession(item.sessionId);
+					if (session && (!run.ownerUserId || !session.ownerUserId || session.ownerUserId === run.ownerUserId)) sessions.set(item.sessionId, session);
+				}
+				response.set('Cache-Control', 'no-store');
+				response.json(compareBrowsers(run.items ?? [], sessions));
 			} catch (error) {
 				onError?.(error, response);
 			}

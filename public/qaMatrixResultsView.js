@@ -12,6 +12,7 @@
  * handled by styles.css.
  */
 
+import { renderCrossBrowser } from './crossBrowserView.js';
 import {
 	toResultRow, computeTotals, groupResults, filterResults, facetValues,
 	STATUS_LABELS, RESULT_STATUSES
@@ -85,7 +86,10 @@ export function createQaMatrixResultsView({ container, api, selectSession, toast
 	retryEl.textContent = 'Retry';
 	retryEl.hidden = true;
 
-	root.append(head, admissionEl, totalsEl, gapsEl, filtersEl, stateEl, retryEl, board, moreBtn);
+	// Cross-browser comparison: the same checks side by side once two browsers have results.
+	const compareEl = el('div', 'qmr-compare');
+	compareEl.hidden = true;
+	root.append(head, admissionEl, totalsEl, gapsEl, compareEl, filtersEl, stateEl, retryEl, board, moreBtn);
 	container.replaceChildren(root);
 
 	function facetSelect(placeholder, className) {
@@ -154,6 +158,7 @@ export function createQaMatrixResultsView({ container, api, selectSession, toast
 			retryEl.hidden = true;
 			stateEl.hidden = true;
 			renderAll();
+			void loadComparison(runId, request);
 			schedulePolling();
 			connectPush();
 			onRunUpdated?.(run);
@@ -164,6 +169,25 @@ export function createQaMatrixResultsView({ container, api, selectSession, toast
 			stateEl.hidden = false;
 			retryEl.hidden = false;
 			if (state.run) schedulePolling();
+		}
+	}
+
+	/** Loads the comparison grid when a browser has finished since the last load. */
+	async function loadComparison(runId, request) {
+		const finished = (state.run?.items ?? []).filter(item => item.sessionId && !['PENDING', 'QUEUED', 'RUNNING'].includes(item.status)).length;
+		if (finished < 2) { compareEl.hidden = true; return; }
+		const key = `${runId}:${finished}`;
+		if (state.comparisonKey === key) return;
+		state.comparisonKey = key;
+		try {
+			const comparison = await api(`/matrix-runs/${encodeURIComponent(runId)}/comparison`);
+			if (!state.active || request !== state.request) return;
+			const previous = compareEl.querySelector('.xb input[type=checkbox]');
+			const view = renderCrossBrowser(comparison, { onOpen: selectSession, ...(previous ? { onlyDiffers: previous.checked } : {}) });
+			compareEl.replaceChildren(...(view ? [view] : []));
+			compareEl.hidden = !view;
+		} catch {
+			state.comparisonKey = undefined;
 		}
 	}
 

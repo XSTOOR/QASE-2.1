@@ -14,7 +14,7 @@
  *   execute   run scenarios by priority; every scenario is checkpointed; the
  *             plan is revised whenever execution adds pages, features or roles
  *   triage    merge, verify with JEV, escalate uncertain verdicts to the reasoner
- *   publish   capability coverage (149 categories), completion gate, report
+ *   publish   capability coverage (151 categories), completion gate, report
  *
  * Models: the reasoner (planning, exploration, visual review, report writing)
  * and JEV (verification) are called through the router, which logs every
@@ -1438,7 +1438,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			published.push(finding);
 			try { await runStore.commit(session, 'finding', { finding }); } catch (error) { console.warn('[qa-engine] finding commit failed:', error?.message); }
 		}
-		// Capability coverage (149 categories) and the completion gate, both deterministic.
+		// Capability coverage (151 categories) and the completion gate, both deterministic.
 		const unitRan = { observe: Boolean(state.observation), page_audit: pages.size > 0, signin: Boolean(state.signedIn) };
 		const coverageRows = capabilityCoverage({ graph: model.graph, units: unitOutcomes(plan, unitRan), findings: published, dismissed: result.dismissed, signedIn: Boolean(state.signedIn), viewportsTested: state.coverage.viewportNames });
 		state.capabilitySummary = { total: CAPABILITY_COUNT, ...summarizeCoverage(coverageRows) };

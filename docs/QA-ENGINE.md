@@ -31,7 +31,7 @@ application specific: what gets tested follows from what it finds.
 | `plan` | Scenarios = graph × capability registry (`planner.js`), plus user journeys the reasoner proposes from the graph summary; a deterministic journey when the reasoner fails | `planner.js`, `capabilities.js` |
 | `execute` | Scenarios run by priority (access control and core flows first, visual review last). Each scenario is checkpointed. After every scenario the plan is re-derived from the graph; new pages, features, roles or sessions add scenarios and record a **revision** | `engine.js`, `executors.js`, detectors |
 | `triage` | Merge duplicates, verify with JEV, **threshold 0.70**: JEV verdicts from 0.50 up to 0.70 get the brain's second opinion, grade severity | `triage.js`, `router.js` |
-| `publish` | Capability coverage for all 149 categories (including DOM integrity and idle animations), the **completion gate**, findings with fix guidance, the 25-section report | `capabilities.js`, `completionGate.js`, `report.js` |
+| `publish` | Capability coverage for all 151 categories (including DOM integrity and idle animations), the **completion gate**, findings with fix guidance, the 25-section report | `capabilities.js`, `completionGate.js`, `report.js` |
 
 Stages share the remaining budget (`STAGE_SHARE`); scenarios share the
 execute budget (journeys and visual review get larger slices). Time spent
@@ -50,7 +50,7 @@ and roles. `session.hybrid.plan` holds scenarios
 and every revision with its trigger. Pages reached only by a journey join the
 graph unaudited and get a `page_audit` scenario in the next revision.
 
-### Capability registry (149 categories)
+### Capability registry (151 categories)
 
 `capabilities.js` lists every category with applicability (a graph feature),
 access (public / signed-in), executor units, safety class, evidence,
@@ -397,3 +397,8 @@ readable; continuing one starts the engine.
 - **Your workflow (signed-in testing).** The "What should work?" text on the launch form becomes the first check of the run (`server/qa/workflow.js`). It starts on the signed-in page when the run signs in, follows the steps with the full journey budget, then reloads the final page in a new tab and asks the reasoning model, on that screenshot, whether the workflow completed and whether saved data is still shown. A workflow that saves data needs "Allow test data writes"; without it the check is **Blocked** with that reason.
 - **Results summary.** The Results tab opens on every check as Passed, Failed or Blocked (`public/resultsSummary.js`), each with what was checked, why it was blocked, its duration, the issues it produced and their screenshots. Coverage, plan, stages and model details sit under "Technical details".
 - **One-click bug retest.** `POST /api/sessions/:id/findings/:findingId/retest` (`server/qa/retest.js`) re-checks one finding, read-only: the same security or page check where one exists, otherwise the reasoning model compares the old and new screenshots. The result (Fixed, Still broken, Could not confirm) is stored on the finding and sets its status. Security findings are retested without screenshots; active probes (open redirect, injection) need a new run.
+
+## Phase 2 QA features (Dec 2026)
+
+- **Cross-browser comparison.** `GET /api/matrix-runs/:id/comparison` (`server/qa/crossBrowser.js`) lines up the same checks across the browsers of a multi-browser run. The run's results board shows a check × browser grid (Pass / Fail / Blocked), differences first, with an "Only differences" filter (`public/crossBrowserView.js`).
+- **Animation checks** (`server/qa/detectors/animation.js`, run with the interaction check on every page): `motion.stuck_loader` (a spinner, skeleton, progress bar or aria-busy region still showing 7 s after the page went quiet; pages without loaders do not wait) and `motion.invisible_click_blocker` (an invisible layer on top of real controls, on load or left behind after a menu or dialog closes). Broken transitions were already covered by `motion.animation_unfinished`, `opens_behind`, `slow_animation` and `janky_animation`. The registry now has 151 categories.

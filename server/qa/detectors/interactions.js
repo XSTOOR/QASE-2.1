@@ -13,6 +13,7 @@
  * before the pointer reaches them. A reduced-motion pass checks that motion
  * is reduced when the user asks for it.
  */
+import { checkStuckLoaders, findClickBlockers, clickBlockerCandidates } from './animation.js';
 import { candidate } from '../findings.js';
 import { domHealth, DOM_FIX } from './dom.js';
 
@@ -228,6 +229,10 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 	const skip = new Set(seen ?? []);
 	const testedKeys = [];
 	const refind = async () => (await findTriggers(page, limit + Math.min(skip.size, 12))).filter(trigger => !skip.has(keyOf(trigger))).slice(0, limit);
+	// Before touching anything: loaders that never finish, and invisible layers already blocking clicks.
+	out.push(...await checkStuckLoaders(page, { url, viewport }).catch(() => []));
+	const blockersAtLoad = await findClickBlockers(page);
+	out.push(...clickBlockerCandidates(blockersAtLoad, { url, viewport }));
 	let triggers = await refind();
 	for (let index = 0; index < triggers.length && Date.now() < deadline; index++) {
 		const trigger = triggers[index];
@@ -361,7 +366,10 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 		if (result.region && (result.modal || result.role === 'menu' || result.role === 'listbox' || overlay && trigger.expanded !== null)) {
 			await page.keyboard.press('Escape').catch(() => {});
 			await page.waitForTimeout(600);
-			if (await regionVisible(page, result.regionSelector)) {
+			const closed = !await regionVisible(page, result.regionSelector);
+			// Closed, but did it leave an invisible layer that swallows clicks?
+			if (closed) out.push(...clickBlockerCandidates(await findClickBlockers(page), { url, viewport, after: trigger.label, baseline: blockersAtLoad }));
+			if (!closed) {
 				add('escape_does_not_close', { category: 'accessibility', severity: result.modal ? 'medium' : 'low', confidence: 0.7, title: `Escape does not close "${trigger.label}"`,
 					actual: `After pressing Escape the ${result.modal ? 'dialog' : 'menu'} ${result.regionSelector} is still open.`, expected: 'Escape closes menus and dialogs.' });
 			}

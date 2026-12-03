@@ -1282,7 +1282,8 @@ export function createApplication(options = {}) {
 			onError: safeErrorResponse,
 			// Pipeline Phase 5 (#15500): matrix SSE transport — the results
 			// board subscribes for push updates on /api/matrix-runs/:id/events.
-			events: services.events
+			events: services.events,
+			loadSession: async id => (await services.runs.get(id)) ?? null
 		})(app);
 	}
 
