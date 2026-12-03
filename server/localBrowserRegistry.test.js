@@ -168,3 +168,16 @@ test('playwrightLaunchProbe reports a missing binary honestly', async () => {
 	assert.equal(result.ok, false);
 	assert.ok(result.error);
 });
+
+test('branded browsers are also found where Mac and Windows install them, with a per-brand override first', async () => {
+	const { brandCandidatePaths, LOCAL_BRANDS } = await import('./localBrowserRegistry.js');
+	const edge = LOCAL_BRANDS.find(brand => brand.code === 'edge');
+	const paths = brandCandidatePaths(edge, { QASE_BROWSER_PATH_EDGE: '/custom/msedge' });
+	assert.equal(paths[0], '/custom/msedge');
+	assert.ok(paths.includes('/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'));
+	assert.ok(paths.some(path => path.endsWith('msedge.exe')));
+	for (const code of ['chrome', 'brave', 'opera']) {
+		const brand = LOCAL_BRANDS.find(item => item.code === code);
+		assert.ok(brandCandidatePaths(brand, {}).some(path => path.startsWith('/Applications/')), `${code} has a Mac path`);
+	}
+});

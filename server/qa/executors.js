@@ -194,18 +194,33 @@ async function slowNetwork(ctx, scenario) {
 			}
 		});
 	}
-	if (ctx.browser.engine === 'chromium' && timeLeft(ctx)) {
+	if (timeLeft(ctx)) {
 		await withPage(ctx, 'about:blank', { isolated: true }, async page => {
-			const cdp = await page.context().newCDPSession(page);
-			await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 400, downloadThroughput: 64 * 1024, uploadThroughput: 32 * 1024 });
+			// Chromium throttles at the network layer; Firefox and Safari (WebKit) get the same
+			// 400 ms round trip by holding every request, so the check runs in every browser.
+			const mode = await throttle(page, ctx.browser.engine);
 			const started = Date.now();
 			await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
 			const ms = Date.now() - started;
-			evidence.push(`Slow 3G-like profile (400 ms RTT, 64 KB/s): ${pathOf(url)} became interactive (DOMContentLoaded) in ${(ms / 1000).toFixed(1)} s.`);
+			evidence.push(`${mode === 'network' ? 'Slow 3G-like profile (400 ms RTT, 64 KB/s)' : 'Slow connection (400 ms added to every request)'}: ${pathOf(url)} became interactive (DOMContentLoaded) in ${(ms / 1000).toFixed(1)} s.`);
 			if (ms >= 30000) candidates.push(candidate({ detector: 'network.slow_unusable', category: 'performance', severity: 'medium', confidence: 0.6, url, viewport: ctx.profile.name, title: 'Page is unusable on a slow connection', actual: `On a 400 ms / 64 KB/s connection the page needed ${(ms / 1000).toFixed(0)} s to become interactive.`, expected: 'Usable within about 15 s on a slow mobile connection.', steps: ['Throttle the network to slow 3G', `Open ${url}`], data: { key: url } }));
 		});
-	} else evidence.push('Network throttling needs Chromium; only stuck loading states were checked.');
+	}
 	return { candidates, tested: urls.length, evidence };
+}
+
+/** Slow-3G-like conditions: CDP throttling in Chromium, a held round trip per request elsewhere. */
+export async function throttle(page, engine, { latency = 400 } = {}) {
+	if (engine === 'chromium') {
+		const cdp = await page.context().newCDPSession(page);
+		await cdp.send('Network.emulateNetworkConditions', { offline: false, latency, downloadThroughput: 64 * 1024, uploadThroughput: 32 * 1024 });
+		return 'network';
+	}
+	await page.route('**/*', async route => {
+		await new Promise(resolve => setTimeout(resolve, latency));
+		await route.fallback().catch(() => {});
+	});
+	return 'route';
 }
 
 /** TTFB, compression, caching, oversized images, render-blocking scripts. */

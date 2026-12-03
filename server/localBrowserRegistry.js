@@ -32,6 +32,22 @@ const execFileAsync = promisify(execFile);
  */
 const LOCAL_BROWSERS_ROOT = '/workspace/.local-browsers';
 
+// The same brands installed on a Mac or a Windows machine (local development
+// and self-hosted runners), plus an explicit override per brand:
+// QASE_BROWSER_PATH_CHROME / _EDGE / _OPERA / _BRAVE.
+const DESKTOP_PATHS = {
+	chrome: ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'],
+	brave: ['/Applications/Brave Browser.app/Contents/MacOS/Brave Browser', 'C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe'],
+	opera: ['/Applications/Opera.app/Contents/MacOS/Opera', `${process.env.LOCALAPPDATA ?? 'C:\\Users\\Default\\AppData\\Local'}\\Programs\\Opera\\opera.exe`],
+	edge: ['/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge', 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe']
+};
+
+/** Candidate paths for a brand: an explicit override first, then Linux, then Mac and Windows. */
+export function brandCandidatePaths(brand, env = process.env) {
+	const override = env[`QASE_BROWSER_PATH_${brand.code.toUpperCase()}`];
+	return [...(override ? [override] : []), ...brand.candidatePaths, ...(DESKTOP_PATHS[brand.code] ?? [])];
+}
+
 const BRANDS = [
 	{
 		code: 'chrome',
@@ -91,6 +107,8 @@ const BRANDS = [
  * and can never execute locally. (browserSupportResolution.js owns the
  * NOT_SUPPORTED reason; this constant keeps the registry self-describing.)
  */
+export { BRANDS as LOCAL_BRANDS };
+
 export const DUCKDUCKGO_LOCAL_RESOLUTION = Object.freeze({
 	status: 'not_supported',
 	reason: 'DuckDuckGo is a mobile-only browser with no Linux desktop build and no automation channel — QASE\'s local runtime cannot execute it.'
@@ -168,7 +186,7 @@ export async function probeLocalBrowsers(options = {}) {
 async function readLocalBrowserProbe(options) {
 	const brands = [];
 	for (const brand of BRANDS) {
-		const executablePath = (options.findBinary ?? findBinary)(brand.candidatePaths);
+		const executablePath = (options.findBinary ?? findBinary)(brandCandidatePaths(brand, options.env));
 		if (!executablePath) {
 			brands.push({
 				code: brand.code,

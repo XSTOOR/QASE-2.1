@@ -408,3 +408,10 @@ readable; continuing one starts the engine.
 `npm run qa:benchmark` runs the QA engine on the QA Lab (`server/qa/fixtureSite.js`, 34 seeded defects plus the defect-free `/clean` page) and scores it (`server/qa/benchmark.js`): seeded defects found and missed, false findings on `/clean`, other findings to review, run time and tokens. Each result is saved to `reports/benchmarks/` and compared with the last run that used the same models; `--fail-on-regression` exits 1 when a defect found last time is now missed. It uses the models in `.env`; without them it measures the automated checks only and says so.
 
 Baseline (3 Dec 2026, automated checks only, no models): 32/34 found (94.1%), 0 false findings, 2.4 min. The two misses (`motion.dead_control`, `forms.no_validation`) are low-confidence candidates that need model verification, so they are expected to be found with models on.
+
+## Browser coverage
+
+- Engines: Chromium, Firefox and WebKit (Safari engine) through Playwright. Every check runs in all three except the heap-memory check, which needs Chromium's DevTools protocol and says so. The slow-connection check now runs everywhere: Chromium throttles at the network layer, Firefox and WebKit hold every request 400 ms.
+- Branded browsers (Chrome, Edge, Opera, Brave) run their real installed binary on Chromium. QASE looks in the Linux locations, the Mac `/Applications` bundles and the Windows `Program Files` folders, or in `QASE_BROWSER_PATH_<BRAND>` (for example `QASE_BROWSER_PATH_EDGE`). When a brand is not installed the run is labelled as emulated, never as the real browser.
+- DuckDuckGo cannot be automated and is not offered; its engines are covered by Safari (WebKit) and Edge.
+- `npm run qa:browsers` runs the QA benchmark in every browser this machine can run and prints them side by side (found, false findings, minutes), listing any seeded defect found in some browsers but missed in others. `npm run qa:benchmark -- --browser firefox` runs one browser and compares it with its previous run.

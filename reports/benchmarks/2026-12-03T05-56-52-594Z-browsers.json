@@ -1,0 +1,60 @@
+[
+  {
+    "browser": "chromium",
+    "how": "chromium engine",
+    "at": "2026-12-03T05:54:15.070Z",
+    "release": "qase-2026-12-03-benchmark-ux-r31",
+    "status": "done",
+    "statusDetail": "Testing the site",
+    "models": {
+      "reasoner": false,
+      "jev": false
+    },
+    "seeded": 34,
+    "found": 32,
+    "missed": [
+      "dead_button",
+      "form_validation"
+    ],
+    "falsePositives": 0,
+    "unlisted": 12,
+    "recall": 94.1,
+    "falseRate": 0,
+    "findings": 48,
+    "minutes": 2.5
+  },
+  {
+    "browser": "chrome",
+    "how": "real chrome binary",
+    "at": "2026-12-03T05:56:52.592Z",
+    "release": "qase-2026-12-03-benchmark-ux-r31",
+    "status": "done",
+    "statusDetail": "Testing the site",
+    "models": {
+      "reasoner": false,
+      "jev": false
+    },
+    "seeded": 34,
+    "found": 32,
+    "missed": [
+      "dead_button",
+      "form_validation"
+    ],
+    "falsePositives": 0,
+    "unlisted": 12,
+    "recall": 94.1,
+    "falseRate": 0,
+    "findings": 48,
+    "minutes": 2.6
+  },
+  {
+    "browser": "firefox",
+    "how": "not available: The firefox engine is not available: The Firefox browser bundle is not installed on this server.",
+    "skipped": true
+  },
+  {
+    "browser": "edge",
+    "how": "emulated on chromium (edge is not installed)",
+    "skipped": true
+  }
+]
