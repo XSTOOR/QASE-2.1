@@ -76,7 +76,7 @@ export function buildReport({ session, findings, dismissed, coverage, limitation
 		...formOutcomes.filter(item => item.receipt).map(item => `Verified submission receipt on ${item.path} (form ${item.form}): ${item.receipt.heading}`),
 		'Accessibility: names, labels, contrast, language, zoom, touch targets, focus and Escape handling',
 		'Console errors, failed requests, broken links, performance (LCP, CLS, long tasks, page weight)',
-		`Security (non-destructive): headers, cookies, CORS, exposed files, XSS/redirect/SQL-error probes on ${coverage.injectionUrls} URL${coverage.injectionUrls === 1 ? '' : 's'}, client-side secrets, vulnerable libraries`,
+		coverage.securityChecks ? `Security checks recorded: ${coverage.securityChecks}` : '',
 		coverage.exploration ? `AI exploratory testing: ${coverage.exploration} steps${coverage.explorationSummary ? ` — ${coverage.explorationSummary.slice(0, 300)}` : ''}` : '',
 		coverage.visualReviews ? `AI visual review of ${coverage.visualReviews} screenshot/animation sets` : ''
 	].filter(Boolean);
@@ -84,7 +84,12 @@ export function buildReport({ session, findings, dismissed, coverage, limitation
 		ts: Date.now(),
 		verdict,
 		summary: refined.summary || deterministicSummary({ target: session.targetUrl, findings: sorted, coverage, verdict }),
-		covered,
+		covered: Array.isArray(session.scopeSelection) && adaptive?.plan
+			? [...new Set([
+				...adaptive.plan.scenarios.filter(item => ['passed', 'failed'].includes(item.state)).map(item => item.title),
+				...formOutcomes.filter(item => item.receipt).map(item => `Verified submission receipt on ${item.path} (form ${item.form}): ${item.receipt.heading}`)
+			])]
+			: covered,
 		notCovered: [...new Set([...limitations.map(item => item.message), ...formSaveGaps])],
 		recommendations: refined.recommendations?.length ? refined.recommendations : sorted.slice(0, 6).map(item => `[${item.severity}] ${item.title}`),
 		targetUrl: session.targetUrl,

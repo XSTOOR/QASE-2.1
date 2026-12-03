@@ -99,7 +99,7 @@ test('adaptive run: observes, signs in (two steps), maps, plans, replans, re-aut
 		assert.ok(seen.planning >= 1 && seen.planningPrompt.includes('/workspace/app/projects'), 'the reasoner planned from the observed graph');
 		assert.ok(state.plan.scenarios.some(item => item.unit === 'explore' && item.origin === 'reasoner'));
 		assert.ok(state.plan.scenarios.some(item => item.unit === 'search'), 'search was planned because it was found');
-		assert.ok(state.plan.scenarios.some(item => item.unit === 'authz'), 'access control was planned for signed-in pages');
+		assert.ok(!state.plan.scenarios.some(item => item.unit === 'authz'), 'sign-in alone must not authorize access-control probes');
 
 		// Authentication: two-step sign-in, verified session, re-authentication after expiry.
 		assert.equal(state.signedIn, true);
@@ -110,9 +110,9 @@ test('adaptive run: observes, signs in (two steps), maps, plans, replans, re-aut
 
 		// Seeded defects across the workspace.
 		const detectors = new Set(session.findings.map(item => item.detector));
-		for (const expected of ['authz.protected_page_public', 'search.pagination_error', 'security.reflected_xss', 'forms.no_validation']) assert.ok(detectors.has(expected), `found ${expected}`);
+		for (const expected of ['search.pagination_error', 'forms.no_validation']) assert.ok(detectors.has(expected), `found ${expected}`);
 		assert.ok(qa.runtimeDiagnostics.events.some(event => event.status === 500 && event.resourceType === 'fetch'), 'records failed API observations');
-		assert.ok(session.findings.some(item => item.detector === 'authz.protected_page_public' && item.url.endsWith('/workspace/app/reports')));
+		assert.equal(state.coverage.securityChecks, 0);
 		assert.ok(!session.findings.some(item => item.detector === 'state.session_lost'), 'ordinary expiry is not reported as a persistence bug');
 		for (const finding of session.findings) assert.ok(finding.actual && (finding.steps?.length || finding.evidence), `${finding.title} has evidence`);
 
@@ -134,7 +134,7 @@ test('adaptive run: observes, signs in (two steps), maps, plans, replans, re-aut
 		// Coverage, gate and report.
 		assert.equal(qa.capabilityMatrix.length, 152);
 		assert.ok(!qa.capabilityMatrix.some(row => row.state === 'passed' && row.support === 'unsupported'));
-		assert.equal(qa.capabilityMatrix.find(row => row.id === 'authorization').state, 'failed');
+		assert.equal(qa.capabilityMatrix.find(row => row.id === 'authorization').state, 'not_executed');
 		assert.equal(qa.capabilityMatrix.find(row => row.id === 'pagination').state, 'failed');
 		assert.equal(qa.capabilityMatrix.find(row => row.id === 'payments').state, 'not_applicable', 'no checkout was observed');
 		assert.equal(qa.capabilityMatrix.find(row => row.id === 'create_records').state, 'unsupported', 'forms exist but writes are not authorized');

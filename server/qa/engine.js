@@ -53,7 +53,7 @@ import { accountQuestion, waitForAccount } from './accountQuestion.js';
 import { buildReport, refineWithReasoner, recordedJourneyActions } from './report.js';
 import { buildDomSummary } from './dom/summary.js';
 import { createAppGraph, observeFeatures } from './appGraph.js';
-import { createPlan, scenariosFromGraph, proposeJourneys, authorizedSaveJourney, fallbackJourney, revisePlan, nextScenario, recoverInterrupted, closeOutPlan, unitOutcomes, planSummary, journeyCallBudget } from './planner.js';
+import { scenarioInScope, createPlan, scenariosFromGraph, proposeJourneys, authorizedSaveJourney, fallbackJourney, revisePlan, nextScenario, recoverInterrupted, closeOutPlan, unitOutcomes, planSummary, journeyCallBudget } from './planner.js';
 import { plannedSaveGap } from './formOutcome.js';
 import { replayDomCase } from './domCaseReplay.js';
 import { capabilityCoverage, summarizeCoverage, CAPABILITY_COUNT } from './capabilities.js';
@@ -209,6 +209,11 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		return;
 	}
 	const options = engineOptions(env);
+	options.scopeSelection = session.scopeSelection;
+	options.selectedTests = session.selectedTests;
+	options.securityAuthorization = session.securityAuthorization;
+	const navigationOnly = options.scopeSelection?.includes('navigation') &&
+		options.scopeSelection.every(scope => scope === 'navigation' || scope === 'browser-compatibility');
 	options.priorFindings = priorFindings ?? undefined;
 	options.priorBugs = priorBugs ?? undefined;
 	options.fileDomFindings = fileDomFindings ?? undefined;
@@ -464,7 +469,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 
 	/** Signs in with the vault credentials and verifies the session. */
 	async function signInOnce() {
-		const authRoutes = await discoverAuthRoutes(origin, { fetchImpl }).catch(() => []);
+		const authRoutes = scenarioInScope('security_origin', options) ? await discoverAuthRoutes(origin, { fetchImpl }).catch(() => []) : [];
 		const auth = model.graph.auth;
 		const outcome = await signIn({ browser, profile: primary, session, candidates: [state.loginUrl, ...(auth.loginLinks ?? []), session.targetUrl, ...pageList().filter(url => pages.get(url)?.login), ...authRoutes.filter(url => !/logout|redirect|out$/.test(url))].filter(Boolean) });
 		if (outcome.ok) {
@@ -653,10 +658,22 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				model.addPage(finalUrl, { status, title: features.title, heading: features.heading, discoveredBy, depth, audited: true, features: { restricted: [401, 403].includes(status) ? 1 : features.restricted } });
 				return 'skip';
 			}
-			const result = await auditPage(page, { url: finalUrl, viewport: primary.name, touch: primary.hasTouch, log, save });
+			// Navigation discovery needs the link graph, without a full visual/content audit.
+			const result = navigationOnly ? {
+				candidates: [],
+				metrics: await page.evaluate(() => ({
+					title: document.title,
+					forms: document.forms.length,
+					controls: document.querySelectorAll('button,input,select,textarea').length,
+					links: Array.from(document.querySelectorAll('a[href]')).slice(0, 400)
+						.map(link => ({ href: link.href, text: link.textContent.trim().slice(0, 160) }))
+				}))
+			} : await auditPage(page, { url: finalUrl, viewport: primary.name, touch: primary.hasTouch, log, save });
 			addCandidates(result.candidates);
-			addCandidates(await auditPageSecurity(page, { url: finalUrl, viewport: primary.name, fetchImpl }).catch(() => []));
-			state.coverage.securityChecks += 7;
+			if (scenarioInScope('security_origin', options)) {
+				addCandidates(await auditPageSecurity(page, { url: finalUrl, viewport: primary.name, fetchImpl }).catch(() => []));
+				state.coverage.securityChecks += 7;
+			}
 			const login = await hasLoginForm(page) || (await detectAuth(page)).identifierStep;
 			if (login) { state.coverage.loginForm = true; state.loginUrl ??= finalUrl; model.setAuth({ detected: true }); }
 			const features = await inspectFeatures(page);
@@ -1106,29 +1123,29 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		}
 		fetchImpl = browser.guardedFetch(fetchImpl);
 		snapshotBridge = attachSnapshotMonitor({
-			enabled: options.domSnapshots === true,
+			enabled: options.domSnapshots === true && scenarioInScope('dom_engine', options),
 			session, runStore, browser, env,
 			policy: { captureTriggers: ['initial', 'after-navigation', 'after-action', 'checkpoint'] },
 		});
 		functionalBridge = attachFunctionalMonitor({
-			enabled: options.functionalTests === true,
+			enabled: options.functionalTests === true && scenarioInScope('forms', options),
 			session, runStore, browser, env,
 			options: { maxScenarios: positive(env.QASE_QA_FUNCTIONAL_MAX_SCENARIOS, 40, 300) },
 		});
 		dynamicBridge = attachDynamicMonitor({
-			enabled: dynamicEnabled(env, 'qa'),
+			enabled: dynamicEnabled(env, 'qa') && scenarioInScope('dom_idle', options),
 			session, runStore, browser, env,
 		});
 		layoutBridge = attachLayoutMonitor({
-			enabled: layoutEnabled(env, 'qa'),
+			enabled: layoutEnabled(env, 'qa') && scenarioInScope('viewports', options),
 			session, runStore, browser, env, artifactStore,
 		});
 		runtimeBridge = attachRuntimeMonitor({
-			enabled: runtimeEnabled(env, 'qa'),
+			enabled: runtimeEnabled(env, 'qa') && scenarioInScope('websocket', options),
 			session, runStore, browser, env,
 		});
 		a11yBridge = attachAccessibilityMonitor({
-			enabled: accessibilityEnabled(env, 'qa'),
+			enabled: accessibilityEnabled(env, 'qa') && scenarioInScope('accessibility', options),
 			session, runStore, browser, env,
 		});
 		if (!await browser.policyAllows(session.targetUrl, true)) throw Object.assign(new Error('The target is blocked by the browser safety policy (private or reserved network address). Allow it with QASE_BROWSER_ALLOWED_PRIVATE_HOSTS for an authorized internal target.'), { policyBlocked: true });
@@ -1391,14 +1408,15 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			const derived = scenariosFromGraph({ graph: model, start: session.targetUrl, signedInUrl: state.signedInUrl, signedIn: Boolean(state.signedIn), options });
 			const choice = router.decide('planning');
 			let journeys = [];
-			const saveJourney = authorizedSaveJourney(model, state.allowWrites);
+			const allowJourney = scenarioInScope('explore', options);
+			const saveJourney = allowJourney && authorizedSaveJourney(model, state.allowWrites);
 			if (saveJourney) journeys.push(saveJourney);
-			if (choice.model === 'reasoner' && journeys.length < options.journeys) {
+			if (allowJourney && choice.model === 'reasoner' && journeys.length < options.journeys) {
 				const proposal = await proposeJourneys({ models, model, focus: session.testCaseSnapshot?.title ?? session.messages?.find(message => message.role === 'user')?.text?.slice(0, 500), signal, max: options.journeys - journeys.length, reservedSave: saveJourney?.saveTarget });
 				journeys.push(...proposal.journeys.map(item => ({ ...item, origin: 'reasoner' })));
 			}
-			if (!journeys.length && baseModels.reasonerAvailable()) journeys = [{ ...fallbackJourney(model), origin: 'deterministic' }];
-			if (!journeys.length) {
+			if (allowJourney && !journeys.length && baseModels.reasonerAvailable()) journeys = [{ ...fallbackJourney(model), origin: 'deterministic' }];
+			if (allowJourney && !journeys.length) {
 				router.record({ task: 'planning', model: 'deterministic', reason: 'No reasoning model: journeys were not planned; every other scenario comes from the graph.', fallback: true });
 				limitation('plan', baseModels.state.reasoner.enabled ? `AI exploratory testing was unavailable (reasoning model error: ${baseModels.state.reasoner.lastError ?? 'no response'}); user journeys were not planned.` : 'AI exploratory testing was skipped: no reasoning model is configured, so user journeys were not planned.');
 			}
@@ -1415,7 +1433,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		await stage('execute', async deadline => {
 			let scenario;
 			let ran = 0;
-			while ((scenario = nextScenario(plan)) && !stopped()) {
+			while ((scenario = nextScenario(plan, options)) && !stopped()) {
 				const remaining = deadline - Date.now();
 				if (remaining <= 0) break;
 				const pending = plan.scenarios.filter(item => item.state === 'pending').length;

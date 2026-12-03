@@ -42,6 +42,27 @@ function sampleGraph({ signedIn = false } = {}) {
 	return model;
 }
 
+test('navigation scope stays narrow through signed-in discovery and replanning', () => {
+	const graph = sampleGraph({ signedIn: true });
+	const options = { ...OPTIONS, scopeSelection: ['navigation', 'browser-compatibility'] };
+	const derive = () => scenariosFromGraph({ graph, start: 'https://app.test/', signedIn: true, options });
+	const plan = createPlan();
+	revisePlan(plan, derive());
+	graph.addPage('https://app.test/new', { status: 200, features: { forms: 1, menus: 3 } });
+	revisePlan(plan, derive());
+	assert.deepEqual(new Set(plan.scenarios.map(item => item.unit)), new Set(['links', 'history', 'persistence']));
+});
+
+test('resume rechecks previously queued scenarios before dispatch', () => {
+	const stale = { unit: 'injection', state: 'running', priority: 1 };
+	const history = { unit: 'history', state: 'pending', priority: 4 };
+	const plan = createPlan({ scenarios: [stale, history] });
+	recoverInterrupted(plan);
+	assert.equal(nextScenario(plan, { scopeSelection: ['navigation'] }), history);
+	assert.equal(stale.state, 'not_executed');
+	assert.match(stale.reason, /scope/);
+});
+
 test('the registry has exactly 152 unique categories, each fully specified', () => {
 	assert.equal(CAPABILITY_COUNT, 152);
 	assert.equal(new Set(CAPABILITIES.map(item => item.id)).size, 152);
@@ -99,7 +120,7 @@ test('the plan follows the graph and replanning only adds what is new', () => {
 	assert.equal(second.revision, 2);
 	const added = plan.scenarios.filter(item => item.revision === 2);
 	assert.ok(added.some(item => item.unit === 'media'));
-	assert.ok(added.some(item => item.unit === 'authz'));
+	assert.ok(!added.some(item => item.unit === 'authz'), 'signing in does not grant security-test permission');
 	assert.ok(added.some(item => item.unit === 'page_audit'), 'an unaudited page gets a page audit');
 	assert.ok(!added.some(item => item.unit === 'security_origin'), 'site-level scenarios are not repeated');
 	const viewports = plan.scenarios.filter(item => item.unit === 'viewports');

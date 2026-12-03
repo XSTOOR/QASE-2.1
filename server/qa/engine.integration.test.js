@@ -134,7 +134,8 @@ test('engine completes a full run with reasoner and JEV, finding seeded defects 
 		assert.ok(session.report, 'a report is always published');
 		assert.equal(session.report.summary, 'Simulated executive summary.');
 		const detectors = new Set(session.findings.map(item => item.detector));
-		for (const expected of ['page.text_overlap', 'page.control_obscured', 'motion.opens_behind', 'motion.dead_control', 'forms.no_validation', 'security.reflected_xss', 'security.exposed_file', 'security.sql_error', 'security.open_redirect', 'agent.exploration']) {
+		assert.equal(session.hybrid.coverage.securityChecks, 0);
+		for (const expected of ['page.text_overlap', 'page.control_obscured', 'motion.opens_behind', 'motion.dead_control', 'forms.no_validation', 'agent.exploration']) {
 			assert.ok(detectors.has(expected), `expected a finding from ${expected}`);
 		}
 		assert.ok(models.seen.jev > 0, 'JEV verified candidates');

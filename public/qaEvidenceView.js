@@ -189,6 +189,10 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 	metric(coverage.securityChecks, 'security checks');
 	if (coverage.exploration) metric(coverage.exploration, 'AI exploration steps');
 	workspace.append(metrics);
+	const auth = session.report?.qaEngine?.applicationGraph?.auth;
+	if (auth?.detected && auth.verifiedBy && auth.signedIn) {
+		workspace.append(create('p', 'qe-details', 'Signed in and verified · ' + auth.verifiedBy));
+	}
 	appendPageResults(workspace, create, session, { includeValidation: false });
 
 

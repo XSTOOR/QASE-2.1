@@ -10,6 +10,31 @@
  */
 import { UNTRUSTED_CONTENT_RULE } from '../untrustedContent.js';
 import { CAPABILITIES, applicability } from './capabilities.js';
+import { selectionRequiresSecurityAuthorization } from '../appQaSelection.js';
+
+const securityUnits = new Set(['security_origin', 'injection', 'redirects', 'authz', 'roles']);
+const scopeUnits = {
+	'navigation': ['links', 'history', 'persistence'],
+	'forms': ['forms', 'search', 'explore'],
+	'desktop-layout': ['viewports', 'dom_engine'],
+	'mobile-layout': ['viewports', 'dom_engine'],
+	'ui-consistency': ['interactions', 'hover', 'dom_idle', 'visual', 'dark_mode', 'dom_engine'],
+	'content-validation': ['visual', 'seo', 'i18n', 'media'],
+	// Browser compatibility selects a runtime. It does not add scenario types.
+	'console-errors': ['performance', 'websocket'],
+	'accessibility': ['keyboard', 'accessibility', 'reduced_motion', 'dom_engine']
+};
+
+export function scenarioInScope(unit, options) {
+	const selection = options.scopeSelection;
+	if (securityUnits.has(unit)) {
+		return options.securityAuthorization?.confirmed === true &&
+			selectionRequiresSecurityAuthorization(options.selectedTests) &&
+			(selection === undefined || selection.includes('security'));
+	}
+	if (selection === undefined) return true;
+	return selection.some(scope => scopeUnits[scope]?.includes(unit));
+}
 
 export const SCENARIO_STATES = ['pending', 'running', 'passed', 'failed', 'blocked', 'inconclusive', 'not_applicable', 'unsupported', 'not_executed'];
 const MULTI_PAGE = new Set(['dom_idle', 'viewports', 'keyboard', 'history', 'persistence', 'hover', 'reduced_motion', 'dark_mode', 'injection', 'performance', 'offline', 'slow_network', 'memory', 'storage', 'seo', 'i18n', 'permissions', 'authz', 'roles', 'accessibility', 'dom_engine']);
@@ -59,6 +84,7 @@ export function scenariosFromGraph({ graph: model, start, signedInUrl, signedIn,
 	const key = ranked.slice(0, options.secondaryPages);
 	const out = [];
 	const add = (unit, targets, extra = {}) => {
+		if (!scenarioInScope(unit, options)) return;
 		const id = `${unit}:${(targets ?? []).map(pathOf).join('|') || 'site'}`;
 		out.push({ id, unit, title: extra.title ?? `${UNIT_TITLES[unit] ?? unit}${targets?.length === 1 ? ` — ${pathOf(targets[0])}` : ''}`, targets: targets ?? [], capabilities: capabilitiesFor(unit), priority: PRIORITY[unit] ?? 5, sideEffects: false, ...describe(unit, targets, extra.feature), ...extra });
 	};
@@ -201,7 +227,13 @@ export function revisePlan(plan, derived, { trigger, journeys = [] } = {}) {
 }
 
 /** Next scenario to run: highest priority, then plan order. Visual review always runs last. */
-export function nextScenario(plan) {
+export function nextScenario(plan, options = {}) {
+	for (const item of plan.scenarios) {
+		if (item.state === 'pending' && !scenarioInScope(item.unit, options)) {
+			item.state = 'not_executed';
+			item.reason = 'Outside the selected or authorized test scope.';
+		}
+	}
 	const pending = plan.scenarios.filter(item => item.state === 'pending');
 	if (!pending.length) return undefined;
 	const nonVisual = pending.filter(item => item.unit !== 'visual');
