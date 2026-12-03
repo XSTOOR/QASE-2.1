@@ -27,6 +27,7 @@ export const SEEDED_DEFECTS = [
 	{ id: 'slow_accordion', detector: 'motion.slow_animation', where: '/' },
 	{ id: 'dialog_escape', detector: 'motion.escape_does_not_close', where: '/' },
 	{ id: 'reduced_motion', detector: 'motion.reduced_motion_ignored', where: '/' },
+	{ id: 'stuck_spinner', detector: 'motion.stuck_loader', where: '/' },
 	{ id: 'broken_link', detector: 'links.broken', where: '/' },
 	{ id: 'form_validation', detector: 'forms.no_validation', where: '/contact' },
 	{ id: 'email', detector: 'forms.invalid_email_accepted', where: '/contact' },
@@ -39,7 +40,7 @@ export const SEEDED_DEFECTS = [
 	{ id: 'clickjacking', detector: 'security.clickjacking', where: 'headers' },
 	{ id: 'cookie', detector: 'security.cookie_flags', where: 'headers' },
 	{ id: 'cors', detector: 'security.cors_reflection', where: 'headers' },
-	{ id: 'secret', detector: 'security.client_secret', where: '/static/app.js' },
+	{ id: 'secret', detector: 'security.client_secret', where: '/ (in /static/app.js)' },
 	{ id: 'version', detector: 'security.version_disclosure', where: 'headers' },
 	{ id: 'jquery', detector: 'security.vulnerable_library', where: '/' }
 ];

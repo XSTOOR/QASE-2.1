@@ -27,7 +27,7 @@ const UNIT_LABEL = {
 	page_audit: 'Page audit', viewports: 'Mobile and tablet layout', interactions: 'Buttons, menus and animations', hover_menus: 'Hover menus',
 	reduced_motion: 'Reduced motion', forms: 'Form validation', security_origin: 'Security headers and cookies', injection: 'Injection probes',
 	redirects: 'Open redirects', links: 'Broken links', explore: 'User journey', visual: 'Visual review', ui_map: 'Panels, tabs and dialogs',
-	performance: 'Performance', memory: 'Memory', slow_network: 'Slow network', offline: 'Offline behaviour', storage: 'Storage', permissions: 'Permissions'
+	seo: 'Search engines', performance: 'Performance', memory: 'Memory', slow_network: 'Slow network', offline: 'Offline behaviour', storage: 'Storage', permissions: 'Permissions'
 };
 
 /** The summary: counts, then one row per check with its evidence and findings. */

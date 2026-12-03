@@ -371,3 +371,13 @@ html[data-theme] body.studio-workspace .xb-cell[data-outcome="blocked"] .xb-pill
 html[data-theme] body.studio-workspace .xb-issues { margin-left: 6px; font-size: 11px; color: var(--fm-bad); }
 html[data-theme] body.studio-workspace .xb-empty { color: var(--text-faint); padding: 14px 10px; }
 html[data-theme] body.studio-workspace .xb-more { margin-top: 8px; }
+
+/* ── Findings in the conversation: one compact line each ── */
+html[data-theme] body.studio-workspace .qa-finding-card.is-compact { padding: 0; }
+html[data-theme] body.studio-workspace .qa-finding-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; width: 100%; padding: 9px 12px; background: none; border: 0; text-align: left; font: inherit; color: var(--text); cursor: pointer; border-radius: inherit; }
+html[data-theme] body.studio-workspace .qa-finding-row:hover { background: var(--surface-2); }
+html[data-theme] body.studio-workspace .qa-finding-row:focus-visible { outline: 2px solid var(--border-accent); outline-offset: 2px; }
+html[data-theme] body.studio-workspace .qa-finding-text { display: grid; gap: 1px; min-width: 0; }
+html[data-theme] body.studio-workspace .qa-finding-row .qa-card-title { margin: 0; font-size: 13.5px; font-weight: 500; overflow-wrap: anywhere; }
+html[data-theme] body.studio-workspace .qa-finding-row .qa-where { margin: 0; font-size: 12px; color: var(--text-faint); }
+html[data-theme] body.studio-workspace .qa-has-shot { font-size: 11.5px; color: var(--text-faint); white-space: nowrap; }

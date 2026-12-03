@@ -1,0 +1,268 @@
+{
+  "at": "2026-12-03T05:25:36.912Z",
+  "release": "qase-2026-12-03-qa-phase2-r30",
+  "models": {
+    "reasoner": false,
+    "jev": false
+  },
+  "seeded": 34,
+  "found": 32,
+  "missed": 2,
+  "falsePositives": 0,
+  "unlisted": 12,
+  "recall": 94.1,
+  "falseRate": 0,
+  "findings": 48,
+  "minutes": 2.4,
+  "details": {
+    "found": [
+      {
+        "id": "overlap",
+        "detector": "page.text_overlap",
+        "findingId": "44accd13-1ba4-44c7-ac10-971a0600534c"
+      },
+      {
+        "id": "clipped",
+        "detector": "page.text_clipped",
+        "findingId": "86467d6b-26b8-486d-a77a-8c86de54b8d5"
+      },
+      {
+        "id": "obscured",
+        "detector": "page.control_obscured",
+        "findingId": "71c0f5a8-f866-4d57-8bca-eaf8d75d55f3"
+      },
+      {
+        "id": "mobile_overflow",
+        "detector": "page.horizontal_overflow",
+        "findingId": "58b70ee3-02b6-427f-a522-cea609376a0f"
+      },
+      {
+        "id": "broken_image",
+        "detector": "page.broken_image",
+        "findingId": "d616a18b-aa4b-473d-8305-407eba5c5187"
+      },
+      {
+        "id": "alt",
+        "detector": "page.image_alt_missing",
+        "findingId": "c35d2a7c-eb28-4597-a2b3-722fc23e8e00"
+      },
+      {
+        "id": "contrast",
+        "detector": "page.low_contrast",
+        "findingId": "c4d8a908-cf70-4719-be5b-cc0ed9af39ec"
+      },
+      {
+        "id": "undefined",
+        "detector": "page.broken_text",
+        "findingId": "cffe5d43-5afe-4aea-906c-a70a9d2de86f"
+      },
+      {
+        "id": "js_error",
+        "detector": "page.page_error",
+        "findingId": "5be2082f-218c-4e40-aa48-4a76c45bc62b"
+      },
+      {
+        "id": "api_500",
+        "detector": "page.failed_request",
+        "findingId": "4f86f6df-7a7c-4258-b3af-88667459bbc9"
+      },
+      {
+        "id": "cls",
+        "detector": "page.layout_shift",
+        "findingId": "6911d66f-33d4-442c-b330-3a78a7b4401e"
+      },
+      {
+        "id": "reveal",
+        "detector": "page.hidden_content",
+        "findingId": "79abc2dc-76e3-4aef-a4b6-de291f412672"
+      },
+      {
+        "id": "menu_behind",
+        "detector": "motion.opens_behind",
+        "findingId": "7d01a2e9-f8da-4d7a-a3ce-642fe0a910ce"
+      },
+      {
+        "id": "menu_offscreen",
+        "detector": "motion.opens_offscreen",
+        "findingId": "ef358c0d-d619-4093-9ebd-2d4b4555e82d"
+      },
+      {
+        "id": "slow_accordion",
+        "detector": "motion.slow_animation",
+        "findingId": "605ba108-8015-499a-bec2-16c289ca0aa8"
+      },
+      {
+        "id": "dialog_escape",
+        "detector": "motion.escape_does_not_close",
+        "findingId": "f0ecda89-ab95-4e03-9d91-e517260cf044"
+      },
+      {
+        "id": "reduced_motion",
+        "detector": "motion.reduced_motion_ignored",
+        "findingId": "2399afb9-9660-4af1-9596-07fdd0024679"
+      },
+      {
+        "id": "stuck_spinner",
+        "detector": "motion.stuck_loader",
+        "findingId": "ddd3b9e9-6dea-4479-8341-a4251edd0819"
+      },
+      {
+        "id": "broken_link",
+        "detector": "links.broken",
+        "findingId": "c423d81a-bc6f-4573-ad2e-49901078803d"
+      },
+      {
+        "id": "email",
+        "detector": "forms.invalid_email_accepted",
+        "findingId": "5b40e3f4-b5d9-4c1f-ae58-8d9484fbdb6e"
+      },
+      {
+        "id": "xss",
+        "detector": "security.reflected_xss",
+        "findingId": "0ba6e4fa-23c4-454b-bc83-939356242dd4"
+      },
+      {
+        "id": "redirect",
+        "detector": "security.open_redirect",
+        "findingId": "422ed61f-397d-493a-ba3c-3ef6acd40b16"
+      },
+      {
+        "id": "sql",
+        "detector": "security.sql_error",
+        "findingId": "d7608771-f9bd-4099-8133-43689379ae60"
+      },
+      {
+        "id": "env",
+        "detector": "security.exposed_file",
+        "findingId": "47ae7873-9b78-4a83-a068-408fd7812c99"
+      },
+      {
+        "id": "git",
+        "detector": "security.exposed_file",
+        "findingId": "f8b7f1ac-28d9-4166-9cbe-b4a03ec70d1f"
+      },
+      {
+        "id": "csp",
+        "detector": "security.csp_missing",
+        "findingId": "180cfe73-df9d-4aa3-a39a-8dfc758a1597"
+      },
+      {
+        "id": "clickjacking",
+        "detector": "security.clickjacking",
+        "findingId": "00fbed05-0bc5-4f64-8f9e-855a51827320"
+      },
+      {
+        "id": "cookie",
+        "detector": "security.cookie_flags",
+        "findingId": "e1cd0fcc-c192-4521-90d8-226698c5915b"
+      },
+      {
+        "id": "cors",
+        "detector": "security.cors_reflection",
+        "findingId": "e86a1370-ec0b-4a31-94c8-77da35e3ac08"
+      },
+      {
+        "id": "secret",
+        "detector": "security.client_secret",
+        "findingId": "d4564405-7627-4380-bef9-b0b236a0a468"
+      },
+      {
+        "id": "version",
+        "detector": "security.version_disclosure",
+        "findingId": "b6ac967c-cdc1-4d83-b952-39165d91a0c0"
+      },
+      {
+        "id": "jquery",
+        "detector": "security.vulnerable_library",
+        "findingId": "b9c5e9be-ee95-4134-9ae4-7dc590827eea"
+      }
+    ],
+    "missed": [
+      {
+        "id": "dead_button",
+        "detector": "motion.dead_control",
+        "where": "/"
+      },
+      {
+        "id": "form_validation",
+        "detector": "forms.no_validation",
+        "where": "/contact"
+      }
+    ],
+    "falsePositives": [],
+    "unlisted": [
+      {
+        "id": "4f523f61-aa0e-4083-bd11-d4cf0adf8c41",
+        "detector": "security.https_redirect_missing",
+        "title": "The site is not served over HTTPS",
+        "url": "http://127.0.0.1:39765/"
+      },
+      {
+        "id": "e81307d4-743f-4670-98b1-b75c59589925",
+        "detector": "page.text_obscured",
+        "title": "Text is hidden behind another element",
+        "url": "http://127.0.0.1:39765/"
+      },
+      {
+        "id": "5892ed56-9abf-48e4-9903-6af5c84d4e20",
+        "detector": "motion.focus_not_moved",
+        "title": "Focus stays behind the \"Open details\" dialog",
+        "url": "http://127.0.0.1:39765/"
+      },
+      {
+        "id": "c75bad4c-e687-454a-ac29-8199fcb81ac6",
+        "detector": "page.missing_lang",
+        "title": "Page language is not declared",
+        "url": "http://127.0.0.1:39765/"
+      },
+      {
+        "id": "f4e41274-cfa1-4567-82f1-1486a3b240a1",
+        "detector": "security.nosniff_missing",
+        "title": "X-Content-Type-Options: nosniff is missing",
+        "url": "http://127.0.0.1:39765/"
+      },
+      {
+        "id": "d5291edb-9b37-47b5-9ab6-8e3fb7f3d896",
+        "detector": "page.small_touch_targets",
+        "title": "2 touch targets are smaller than 24×24px",
+        "url": "http://127.0.0.1:39765/contact"
+      },
+      {
+        "id": "01ea632b-3857-4746-bc25-ab6dfb8fa7bb",
+        "detector": "page.offscreen_animation",
+        "title": "1 infinite animation keeps running where nobody can see it",
+        "url": "http://127.0.0.1:39765/"
+      },
+      {
+        "id": "5b33e4fb-64ea-4445-93eb-c905aba77400",
+        "detector": "motion.layout_animation",
+        "title": "\"How does billing work?\" animates layout properties",
+        "url": "http://127.0.0.1:39765/"
+      },
+      {
+        "id": "1dcde50b-2416-4473-a7d9-320948c906b3",
+        "detector": "security.security_txt_missing",
+        "title": "No security.txt contact file",
+        "url": "http://127.0.0.1:39765/"
+      },
+      {
+        "id": "d71ca2d1-b16d-49eb-b146-29207b278d72",
+        "detector": "security.referrer_policy_missing",
+        "title": "No Referrer-Policy header",
+        "url": "http://127.0.0.1:39765/"
+      },
+      {
+        "id": "1f2dfbcf-3d5b-4723-9c8a-96553fe95112",
+        "detector": "seo.missing_description",
+        "title": "Page has no meta description",
+        "url": "http://127.0.0.1:39765/"
+      },
+      {
+        "id": "0047a2e3-f3a0-4a73-b410-fcf9dc487e65",
+        "detector": "seo.sitemap_missing",
+        "title": "No sitemap.xml",
+        "url": "http://127.0.0.1:39765/sitemap.xml"
+      }
+    ]
+  }
+}

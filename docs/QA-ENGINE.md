@@ -402,3 +402,9 @@ readable; continuing one starts the engine.
 
 - **Cross-browser comparison.** `GET /api/matrix-runs/:id/comparison` (`server/qa/crossBrowser.js`) lines up the same checks across the browsers of a multi-browser run. The run's results board shows a check × browser grid (Pass / Fail / Blocked), differences first, with an "Only differences" filter (`public/crossBrowserView.js`).
 - **Animation checks** (`server/qa/detectors/animation.js`, run with the interaction check on every page): `motion.stuck_loader` (a spinner, skeleton, progress bar or aria-busy region still showing 7 s after the page went quiet; pages without loaders do not wait) and `motion.invisible_click_blocker` (an invisible layer on top of real controls, on load or left behind after a menu or dialog closes). Broken transitions were already covered by `motion.animation_unfinished`, `opens_behind`, `slow_animation` and `janky_animation`. The registry now has 151 categories.
+
+## QA benchmark
+
+`npm run qa:benchmark` runs the QA engine on the QA Lab (`server/qa/fixtureSite.js`, 34 seeded defects plus the defect-free `/clean` page) and scores it (`server/qa/benchmark.js`): seeded defects found and missed, false findings on `/clean`, other findings to review, run time and tokens. Each result is saved to `reports/benchmarks/` and compared with the last run that used the same models; `--fail-on-regression` exits 1 when a defect found last time is now missed. It uses the models in `.env`; without them it measures the automated checks only and says so.
+
+Baseline (3 Dec 2026, automated checks only, no models): 32/34 found (94.1%), 0 false findings, 2.4 min. The two misses (`motion.dead_control`, `forms.no_validation`) are low-confidence candidates that need model verification, so they are expected to be found with models on.

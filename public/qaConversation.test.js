@@ -32,7 +32,7 @@ test('only QA engine messages are rendered as conversation cards', () => {
 	assert.equal(isQaConversationMessage({ role: 'user', kind: 'qa-step' }, session), false);
 });
 
-test('a finding message becomes a card with severity, place, screenshot and a fix-prompt button', () => {
+test('a finding message becomes one compact line that opens the finding with its evidence', () => {
 	const doc = fakeDocument();
 	const opened = [];
 	const card = renderQaMessageBody({ id: 'qaf-f1', role: 'agent', kind: 'qa-finding', text: '**HIGH** · Text overlaps other text' }, session, { onOpen: id => opened.push(id) }, { doc });
@@ -40,9 +40,10 @@ test('a finding message becomes a card with severity, place, screenshot and a fi
 	const content = text(card);
 	assert.match(content, /Text overlaps other text/);
 	assert.match(content, /\/pricing · desktop, mobile/);
-	assert.ok(find(card, node => node.tagName === 'IMG' && node.src === '/api/sessions/run-1/artifacts/ART-1'), 'screenshot thumbnail');
-	assert.ok(find(card, node => node.textContent === 'Copy fix prompt'));
-	find(card, node => node.textContent === 'Details').listeners.click();
+	assert.match(content, /Screenshot/, 'says evidence is attached');
+	assert.ok(!find(card, node => node.tagName === 'IMG'), 'no screenshot inline: the conversation stays short');
+	assert.ok(!find(card, node => node.textContent === 'Copy fix prompt'), 'the fix prompt lives in the Findings tab');
+	find(card, node => node.className === 'qa-finding-row').listeners.click();
 	assert.deepEqual(opened, ['f1']);
 });
 

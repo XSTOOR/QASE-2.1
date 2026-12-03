@@ -40,3 +40,4 @@
 **/*.pfx
 **/*.log
 **/*.zip
+reports/benchmarks

@@ -1457,8 +1457,8 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		const ordered = [...published].sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
 		for (const finding of ordered.slice(0, 15)) await say(`**${finding.severity.toUpperCase()}** · ${finding.title}`, { kind: 'qa-finding', id: `qaf-${finding.id}` });
 		if (ordered.length > 15) await say(`…and ${plural(ordered.length - 15, 'more finding')} in the Findings tab and the report.`, { id: `qa-more-${report.ts}` });
-		const cov = state.capabilitySummary;
-		await say(`Completion gate: **${gate.status}**${gate.failed.length ? ` (open: ${gate.failed.join(', ')})` : ''}. Coverage of ${cov.total} test categories: ${cov.passed} passed, ${cov.failed} failed, ${cov.blocked} blocked, ${cov.inconclusive} inconclusive, ${cov.not_applicable} not applicable, ${cov.unsupported} unsupported, ${cov.not_executed} not executed.`, { id: `qa-gate-${report.ts}` });
+		// The completion gate and category coverage are in the report and the Results tab's technical details,
+		// not posted in the conversation: people read the verdict card instead.
 		await say(`${report.summary}`, { kind: 'qa-report', id: `qa-report-${report.ts}` });
 		await runStore.setStatus(session, 'done');
 	} catch (error) {

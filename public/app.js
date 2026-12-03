@@ -1371,7 +1371,8 @@ function applySessionSnapshot(session) {
 	document.body.dataset.qaWorkspace = 'false';
 	document.body.dataset.qaConversation = String(session.mode === 'qa' || isSqaComplianceRun(session) || isFounderReviewRun(session));
 	if (changedSession && isQaEvidenceRun(session) && document.body.dataset.page === 'run') {
-		activateDetailTab($('tab-plan'));
+		// A finished run opens on its results summary; a live one on the plan.
+		activateDetailTab(session.report && !['running', 'awaiting_input'].includes(session.status) ? $('tab-report') : $('tab-plan'));
 		setWorkspaceView('agent');
 	}
 	updateQaEvidence(session, true);
@@ -2771,6 +2772,14 @@ function renderQaMessage(message) {
 }
 
 function renderMessage(message) {
+	// Older runs posted the technical completion-gate line in the conversation; it now lives in Results.
+	if (String(message.id ?? '').startsWith('qa-gate-')) {
+		const hidden = document.createElement('div');
+		hidden.hidden = true;
+		hidden.dataset.id = message.id;
+		state.bubbles.set(message.id, { node: hidden, body: hidden, text: message.text });
+		return hidden;
+	}
 	if (isQaConversationMessage(message, state.session)) return renderQaMessage(message);
 	const node = document.createElement('div');
 	const agent = message.role === 'agent' || message.role === 'assistant';
@@ -6619,7 +6628,9 @@ async function applyPageRoute(route) {
 				document.title = `Results — ${state.session?.title ?? 'Qase'}`;
 			} else {
 				if (isQaEvidenceRun(state.session)) {
-					activateDetailTab($('tab-plan'));
+					// A finished run opens on its results summary; a live one on the plan.
+					const finished = state.session?.report && !['running', 'awaiting_input'].includes(state.session?.status);
+					activateDetailTab(finished ? $('tab-report') : $('tab-plan'));
 					setWorkspaceView(matchMedia('(max-width: 720px)').matches && state.session?.status === 'running' && !state.session.pendingQuestion ? 'browser' : 'agent');
 				} else if (matchMedia('(max-width: 720px)').matches && state.session?.status === 'running') setWorkspaceView('browser');
 				else if (matchMedia('(max-width: 720px)').matches) setWorkspaceView('agent');

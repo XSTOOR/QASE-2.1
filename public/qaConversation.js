@@ -6,7 +6,6 @@
  * "qaf-<findingId>") and a final report card ("qa-report"). This module turns
  * those messages into DOM; app.js owns the transcript and the actions.
  */
-import { buildFindingFixPrompt } from './fixPromptBuilder.js';
 import { isSqaComplianceRun, renderSqaReportCard } from './sqaComplianceView.js';
 import { isFounderReviewRun, renderFounderRecCard, renderFounderReportCard } from './founderReviewView.js';
 
@@ -45,49 +44,27 @@ function pathOf(url) {
 	try { const parsed = new URL(url); return `${parsed.pathname}${parsed.search}` || '/'; } catch { return url ?? ''; }
 }
 
-const artifactUrl = (session, id) => `/api/sessions/${encodeURIComponent(session.id)}/artifacts/${encodeURIComponent(id)}`;
-
-async function copy(text, target, label) {
-	try {
-		await navigator.clipboard.writeText(text);
-		target.textContent = 'Copied ✓';
-	} catch { target.textContent = 'Copy failed'; }
-	setTimeout(() => { target.textContent = label; }, 1800);
-}
 
 /** A confirmed finding as a compact, scannable card. */
 export function renderFindingCard(finding, session, { onOpen } = {}, doc = document) {
-	const card = el(doc, 'article', 'qa-card qa-finding-card');
+	// One compact line per finding: the conversation stays readable; the full
+	// evidence, screenshot and fix prompt live in the Findings tab.
+	const card = el(doc, 'article', 'qa-card qa-finding-card is-compact');
 	card.dataset.severity = finding.severity;
-	const head = el(doc, 'div', 'qa-card-head');
-	head.append(el(doc, 'span', `qa-sev qa-sev-${finding.severity}`, SEVERITY_LABEL[finding.severity] ?? finding.severity), el(doc, 'span', 'qa-cat', finding.category ?? ''));
-	card.append(head, el(doc, 'h4', 'qa-card-title', finding.title));
-	const where = [pathOf(finding.url), finding.viewports?.length ? finding.viewports.join(', ') : ''].filter(Boolean).join(' · ');
-	if (where) card.append(el(doc, 'p', 'qa-where', where));
-	const body = el(doc, 'div', 'qa-card-body');
-	const text = el(doc, 'p', 'qa-actual', finding.actual);
-	body.append(text);
-	if (finding.artifactId) {
-		const link = el(doc, 'a', 'qa-shot');
-		link.href = artifactUrl(session, finding.artifactId);
-		link.target = '_blank';
-		link.rel = 'noopener';
-		link.setAttribute('aria-label', `Open the screenshot for ${finding.title}`);
-		const image = el(doc, 'img');
-		image.loading = 'lazy';
-		image.alt = '';
-		image.src = artifactUrl(session, finding.artifactId);
-		link.append(image);
-		body.append(link);
-		card.classList.add('has-shot');
+	const row = el(doc, onOpen ? 'button' : 'div', 'qa-finding-row');
+	if (onOpen) {
+		row.type = 'button';
+		row.title = 'Open this finding with its evidence and fix prompt';
+		row.addEventListener('click', () => onOpen(finding.id));
 	}
-	card.append(body);
-	const actions = el(doc, 'div', 'qa-card-actions');
-	const fixLabel = 'Copy fix prompt';
-	const fix = button(doc, fixLabel, () => copy(buildFindingFixPrompt(finding, { targetUrl: session.targetUrl, mode: 'qa' }), fix, fixLabel), 'btn btn-primary btn-sm');
-	actions.append(fix);
-	if (onOpen) actions.append(button(doc, 'Details', () => onOpen(finding.id)));
-	card.append(actions);
+	row.append(el(doc, 'span', `qa-sev qa-sev-${finding.severity}`, SEVERITY_LABEL[finding.severity] ?? finding.severity));
+	const text = el(doc, 'span', 'qa-finding-text');
+	text.append(el(doc, 'span', 'qa-card-title', finding.title));
+	const where = [pathOf(finding.url), finding.viewports?.length ? finding.viewports.join(', ') : ''].filter(Boolean).join(' · ');
+	if (where) text.append(el(doc, 'span', 'qa-where', where));
+	row.append(text);
+	if (finding.artifactId) row.append(el(doc, 'span', 'qa-has-shot', 'Screenshot'));
+	card.append(row);
 	return card;
 }
 
