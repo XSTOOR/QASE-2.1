@@ -54,7 +54,8 @@ export function renderRetestButton(session, finding, { api, onDone, notify, clas
 	button.className = `${className} rt-button`;
 	button.textContent = finding.lastRetest ? 'Retest again' : 'Retest';
 	button.title = 'Check this bug again now, read-only, and compare with when it was reported.';
-	const running = ['running', 'awaiting_input'].includes(session?.status);
+	// A run with its final report has finished, even if its status was left as running or queued.
+	const running = ['running', 'awaiting_input', 'queued'].includes(session?.status) && !session?.report;
 	if (running) { button.disabled = true; button.title = 'Retest is available when the run has finished.'; }
 	button.onclick = async () => {
 		button.disabled = true;

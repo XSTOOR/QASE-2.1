@@ -1469,5 +1469,7 @@ test('finding retest POST records the result and sets the bug status', async t =
 
 	assert.equal((await fixture.request(`/api/sessions/${session.id}/findings/${randomUUID()}/retest`, { method: 'POST', json: {} })).status, 404);
 	session.status = 'running';
-	assert.equal((await fixture.request(`/api/sessions/${session.id}/findings/${finding.id}/retest`, { method: 'POST', json: {} })).status, 409);
+	assert.equal((await fixture.request(`/api/sessions/${session.id}/findings/${finding.id}/retest`, { method: 'POST', json: {} })).status, 409, 'a run still in progress cannot be retested');
+	session.report = { verdict: 'fail' };
+	assert.equal((await fixture.request(`/api/sessions/${session.id}/findings/${finding.id}/retest`, { method: 'POST', json: {} })).status, 200, 'a finished run whose status was left as running can be retested');
 });

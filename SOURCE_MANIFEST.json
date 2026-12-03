@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "releaseId": "qase-2026-12-03-dom-changes-r33",
+  "releaseId": "qase-2026-12-03-retest-fix-r34",
   "files": [
     {
       "path": ".dockerignore",
@@ -88,7 +88,7 @@
     },
     {
       "path": "Dockerfile",
-      "sha256": "250df49fd15de3d848d43f00c74fbdfb3a178bb62947a613c5e22a597a7280a2"
+      "sha256": "8f157ef611d11b8148385d32f3b70096f4456230b25b35e04374cd4a3f7a30a8"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -472,7 +472,7 @@
     },
     {
       "path": "public/index.html",
-      "sha256": "b1df00a71b14088a262aa99e4ee8baab2d79f036b578ffc21e06b4877f37df21"
+      "sha256": "341f3d2d55f6b9c7882ef2e9b3d939042deecfa11be673855e9635f66f7d0bcb"
     },
     {
       "path": "public/jevExecutionView.js",
@@ -692,7 +692,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "de806e1b4e27a01546ffb57bcf9e369bf6d986110adaa2441d0762b49996ae05"
+      "sha256": "0fdccefa899d08e9b5f996118c136566472b48f9827e71ea39d32581ec6e442f"
     },
     {
       "path": "public/renderHealth.js",
@@ -728,7 +728,11 @@
     },
     {
       "path": "public/retest.js",
-      "sha256": "2ca32f971dd43aba67e1cb0431322bfb1a174d5e1c6ee994c011918224978bc6"
+      "sha256": "7644f28e6dfa4781fef6a800eaf5023d6c52e510d4d93cf99b6882960bbdbd19"
+    },
+    {
+      "path": "public/retest.test.js",
+      "sha256": "5c75678a73ab97f8c84746d464c3a41f51652e8e125973127aaef37c6b55b9d5"
     },
     {
       "path": "public/reviewDefaults.js",
@@ -1136,11 +1140,11 @@
     },
     {
       "path": "server/app.js",
-      "sha256": "792b2b90081a2cb1dd9ade8a54ef09561281c8bcaa38163d9ad33b7c3d9a7241"
+      "sha256": "90c81f43ce4d9fa54a3f6920f6408ca29b2163d2ee13fc68c6203460a5ae6035"
     },
     {
       "path": "server/app.test.js",
-      "sha256": "1c27b26d03faed070010d940f32d05b726e09bb4de83a99c8d40c484b4a35698"
+      "sha256": "e6e750436d6b50dd4bccc01c256029bbe863531a766f2544654bfb22d70e70d5"
     },
     {
       "path": "server/appQaSelection.js",

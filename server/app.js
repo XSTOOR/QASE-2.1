@@ -2122,7 +2122,8 @@ export function createApplication(options = {}) {
 		const finding = (session.findings ?? []).find(item => item.id === request.params.findingId);
 		if (!finding) return response.status(404).json({ error: 'That bug does not exist on this run.' });
 		if (session.mode !== 'qa') return response.status(400).json({ error: 'Retest is available for QA findings.' });
-		if (['running', 'awaiting_input'].includes(session.status)) return response.status(409).json({ error: 'Wait for the run to finish, then retest.' });
+		// Finished = has its final report; a status left as running or queued must not block a retest.
+		if (['running', 'awaiting_input', 'queued'].includes(session.status) && !session.report) return response.status(409).json({ error: 'Wait for the run to finish, then retest.' });
 		const key = `${session.id}:${finding.id}`;
 		if (retesting.has(key)) return response.status(409).json({ error: 'This bug is already being retested.' });
 		retesting.add(key);
