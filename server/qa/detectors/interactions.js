@@ -218,7 +218,7 @@ async function regionVisible(page, selector) {
  * Tests the toggles on one page. `reload()` restores the base state.
  * Returns { candidates, tested, frames: [{label, bytes}] }.
  */
-export async function testInteractions(page, { url, viewport, browser, reload, save, limit = 8, deadline = Infinity, seen, loaders = true }) {
+export async function testInteractions(page, { url, viewport, browser, reload, save, limit = 8, deadline = Infinity, seen, loaders = true, touch = /mobile|tablet|phone|ipad|iphone|android/i.test(String(viewport)) }) {
 	const out = [];
 	const filmstrips = [];
 	let tested = 0;
@@ -293,6 +293,7 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 				expected: 'Clicking a control performs its action or visibly responds.', artifactId: await evidenceShot('no response') });
 			continue;
 		}
+		let scrollbarShift = false;
 		if (trigger.expanded !== null && result.expandedAfter === trigger.expanded && result.region) {
 			add('aria_expanded_stale', { category: 'accessibility', severity: 'low', confidence: 0.8, title: `"${trigger.label}" does not update aria-expanded`,
 				actual: `A panel ("${result.regionText}") opened, but aria-expanded stayed "${trigger.expanded}", so screen readers report the wrong state.`,
@@ -330,7 +331,10 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 					actual: `1.5 s after the click the panel ${result.regionSelector} is still at ${Math.round(result.effectiveOpacity * 100)}% opacity.`,
 					expected: 'Open animations end with the panel fully visible.', artifactId: await evidenceShot('unfinished animation') });
 			}
-			if (result.position === 'fixed' && (result.horizontalShift >= 8 || result.clientWidthChange >= 8)) {
+			// Phones and tablets draw overlay scrollbars that take no width, so a removed scrollbar
+			// cannot shift anything there: an emulated mobile viewport would only report the desktop scrollbar.
+			scrollbarShift = !touch && result.position === 'fixed' && (result.horizontalShift >= 8 || result.clientWidthChange >= 8);
+			if (scrollbarShift) {
 				add('scrollbar_shift', { category: 'layout', severity: 'low', confidence: 0.65, title: `Page content jumps sideways when "${trigger.label}" opens`,
 					actual: `Opening the overlay shifted page content ${Math.max(result.horizontalShift, result.clientWidthChange)}px horizontally (usually the scrollbar disappearing).`,
 					expected: 'The page behind an overlay does not move.' });
@@ -371,7 +375,8 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 		if (result.region && domBefore) {
 			const domOpen = await snapshotPage(page, { exclude: [triggerSelector, result.regionSelector] });
 			const opened = diffSnapshots(domBefore, domOpen);
-			out.push(...openChangeCandidates(opened, { overlay, modal: Boolean(result.modal), trigger: trigger.label, base }));
+			// The scrollbar check above already reports a sideways jump; touch screens have no scrollbar to remove.
+			out.push(...openChangeCandidates(opened, { overlay: overlay && !touch && !scrollbarShift, modal: Boolean(result.modal), trigger: trigger.label, base }));
 		}
 		if (result.region && (result.modal || result.role === 'menu' || result.role === 'listbox' || overlay && trigger.expanded !== null)) {
 			await page.keyboard.press('Escape').catch(() => {});

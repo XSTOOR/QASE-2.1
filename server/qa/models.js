@@ -163,7 +163,8 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 	 * validated individually, so one malformed answer drops only itself.
 	 */
 	async function jevRequest(context, questions, signal) {
-		const body = prepareJevRequest(context, questions, { model: settings.jev.model });
+		// The models' knowledge ends before today: without the date they call current dates "in the future".
+		const body = prepareJevRequest(context && typeof context === 'object' && !Array.isArray(context) ? { today: todayIso(now()), ...context } : context, questions, { model: settings.jev.model });
 		const response = await fetchImpl(settings.jev.baseUrl, {
 			method: 'POST', redirect: 'error',
 			signal: AbortSignal.any([AbortSignal.timeout(settings.jev.timeoutMs), ...(signal ? [signal] : [])]),
@@ -216,6 +217,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 
 		/** One chat completion: { message, text, toolCalls } or undefined. */
 		async chat(messages, { tools, maxTokens = 4096, temperature = 0.2, signal, purpose = 'chat' } = {}) {
+			messages = withToday(messages, now());
 			for (let attempt = 0; attempt < 3 && reasonerAvailable(); attempt++) {
 				signal?.throwIfAborted();
 				state.reasoner.calls++;
@@ -270,4 +272,27 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 			return undefined;
 		}
 	};
+}
+
+
+/** Today as YYYY-MM-DD (UTC). */
+export function todayIso(at = Date.now()) {
+	return new Date(at).toISOString().slice(0, 10);
+}
+
+/**
+ * Tells the model today's date, first thing in the system message. Its training
+ * ends before today, so without this it reads current dates (a policy "Last
+ * updated" this year) as "in the future" and reports them as defects.
+ */
+export function withToday(messages, at = Date.now()) {
+	if (!Array.isArray(messages)) return messages;
+	const line = `Today's date is ${todayIso(at)} (${new Date(at).toUTCString().slice(0, 16)}). Judge every date on the page against today, not against your training data: a date on or before today is not in the future.`;
+	if (messages.some(message => typeof message?.content === 'string' && message.content.startsWith("Today's date is "))) return messages;
+	// Calls without instructions (the vision self-check) judge no page content: leave them as they are.
+	const index = messages.findIndex(message => message?.role === 'system');
+	if (index < 0) return messages;
+	const system = messages[index];
+	const content = typeof system.content === 'string' ? `${line}\n\n${system.content}` : Array.isArray(system.content) ? [{ type: 'text', text: line }, ...system.content] : line;
+	return messages.map((message, i) => i === index ? { ...message, content } : message);
 }

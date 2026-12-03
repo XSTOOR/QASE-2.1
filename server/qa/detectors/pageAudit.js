@@ -285,14 +285,19 @@ export function pageAudit(options = {}) {
 
 	// ---------- Touch targets ----------
 	if (options.touch) {
-		// WCAG 2.5.8: an undersized target passes when a 24px circle around its
-		// centre does not reach another target. Inline links in sentences are exempt.
-		const centres = controls.map(element => { const r = element.getBoundingClientRect(); return { element, x: r.left + r.width / 2, y: r.top + r.height / 2, r }; });
-		const small = centres.filter(({ element, x, y, r }) => {
+		// WCAG 2.5.8 spacing exception: an undersized target passes when a 24px-diameter
+		// circle on its centre (radius 12) does not intersect another target, nor the
+		// circle of another undersized target (centres closer than 24px).
+		// Inline links in sentences are exempt.
+		const centres = controls.map(element => { const r = element.getBoundingClientRect(); return { element, x: r.left + r.width / 2, y: r.top + r.height / 2, r, under: (r.width < 24 || r.height < 24) && r.width > 0 && r.height > 0 }; });
+		const small = centres.filter(({ element, x, y, under }) => {
 			if (element.tagName === 'A' && element.closest('p')) return false;
-			if (!((r.width < 24 || r.height < 24) && r.width > 0 && r.height > 0)) return false;
-			return centres.some(other => other.element !== element && !other.element.contains(element) && !element.contains(other.element) &&
-				Math.max(other.r.left - x, 0, x - other.r.right) ** 2 + Math.max(other.r.top - y, 0, y - other.r.bottom) ** 2 < 24 * 24);
+			if (!under) return false;
+			return centres.some(other => {
+				if (other.element === element || other.element.contains(element) || element.contains(other.element) || !other.r.width || !other.r.height) return false;
+				const toRect = Math.max(other.r.left - x, 0, x - other.r.right) ** 2 + Math.max(other.r.top - y, 0, y - other.r.bottom) ** 2;
+				return toRect < 12 * 12 || (other.under && (other.x - x) ** 2 + (other.y - y) ** 2 < 24 * 24);
+			});
 		}).map(item => item.element);
 		if (small.length) add({ kind: 'small_touch_targets', severity: 'low', confidence: 0.8,
 			title: `${small.length} touch target${small.length === 1 ? ' is' : 's are'} smaller than 24×24px`,
@@ -441,7 +446,9 @@ export function pageAudit(options = {}) {
 			if (depth > maxDepth) maxDepth = depth;
 		}
 	}
-	if (nodeCount > 3000 || maxDepth > 40 || widest.count > 200) add({ kind: 'excessive_dom', severity: nodeCount > 8000 || maxDepth > 60 ? 'medium' : 'low', confidence: 0.85,
+	// A long flat document (a legal text of 300 paragraphs) is not a problem on its own:
+	// a wide parent counts only when the page is also large overall.
+	if (nodeCount > 3000 || maxDepth > 40 || (widest.count > 200 && nodeCount > 1500)) add({ kind: 'excessive_dom', severity: nodeCount > 8000 || maxDepth > 60 ? 'medium' : 'low', confidence: 0.85,
 		title: nodeCount > 3000 ? `Very large DOM: ${nodeCount} elements` : maxDepth > 40 ? `Very deep DOM: ${maxDepth} levels of nesting` : `One element has ${widest.count} children`,
 		actual: `The page builds ${nodeCount} elements (nesting depth ${maxDepth}; the widest parent ${cssPath(widest.element)} has ${widest.count} children). Large DOMs slow every style recalculation, layout and interaction, most on phones.`,
 		expected: 'Fewer than about 1,500–3,000 elements, depth under 32, and no parent with more than 60 children (virtualize long lists).',
@@ -476,6 +483,10 @@ export function pageAudit(options = {}) {
 		const fg = parseColor(s.color);
 		const bg = background(element);
 		if (!fg || !bg || fg.a < 0.5) continue;
+		// Faded or fading in (a scroll reveal, a hover card): colours measured mid-transition are not what users read.
+		let faded = 1;
+		for (let node = element; node && node.nodeType === 1; node = node.parentElement) faded *= Number(style(node).opacity);
+		if (faded < 0.9) continue;
 		if (s.webkitTextFillColor && s.webkitTextFillColor !== s.color || /text/.test(s.backgroundClip ?? s.webkitBackgroundClip ?? '')) continue; // gradient or filled text
 		const ratio = (Math.max(luminance(fg), luminance(bg)) + 0.05) / (Math.min(luminance(fg), luminance(bg)) + 0.05);
 		const size = parseFloat(s.fontSize), bold = Number(s.fontWeight) >= 700;
@@ -514,6 +525,8 @@ export function pageAudit(options = {}) {
 		actual: 'No visible <h1> element.', expected: 'Each page has one <h1> describing its content.', selector: 'body', key: 'missing_h1' });
 	for (const anchor of [...document.querySelectorAll('a[href^="#"]')].slice(0, 200)) {
 		const id = decodeURIComponent(anchor.getAttribute('href').slice(1));
+		// "#essay/slug", "#/settings", "#!/page", "#tab=2": hash routes handled by the app's script, not section ids.
+		if (/[/!?=&]/.test(id)) continue;
 		if (id && id !== 'top' && !document.getElementById(id) && !document.getElementsByName(id).length && visible(anchor) && !anchor.getAttribute('role') && !anchor.hasAttribute('data-toggle') && !anchor.hasAttribute('data-bs-toggle')) {
 			add({ kind: 'broken_anchor', severity: 'low', confidence: 0.7, title: `In-page link "${label(anchor).slice(0, 40)}" points to a missing section`,
 				actual: `The link targets #${id}, but no element has that id.`, expected: 'In-page links scroll to an existing section.', selector: cssPath(anchor), key: `anchor:${id}` });

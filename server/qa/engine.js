@@ -794,7 +794,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 						// A loader that never finishes does so in every viewport: check it once per page.
 						const loaders = !(state.loadersChecked ??= new Set()).has(url);
 						state.loadersChecked.add(url);
-						const result = await testInteractions(page, { url, viewport: profile.name, browser, reload, save, limit: options.triggersPerPage, deadline, seen, loaders });
+						const result = await testInteractions(page, { url, viewport: profile.name, browser, reload, save, limit: options.triggersPerPage, deadline, seen, loaders, touch: Boolean(profile.hasTouch || profile.isMobile) });
 						addCandidates(result.candidates);
 						state.coverage.interactions += result.tested;
 						tested += result.tested;

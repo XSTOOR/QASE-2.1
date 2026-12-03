@@ -170,7 +170,7 @@ reports.onclick = () => { panel.hidden = false; };
 		case '/workspace/dom':
 			// Seeded DOM and idle-animation defects (each one is a real-world pattern).
 			html(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>DOM lab</title><style>
-@keyframes pulse{50%{opacity:.4}}.pulse{animation:pulse 1s linear infinite}#ghost{position:absolute;left:-9999px;width:40px;height:40px}
+@keyframes pulse{50%{box-shadow:0 0 24px #f0f}}.pulse{animation:pulse 1s linear infinite}#ghost{position:absolute;left:-9999px;width:40px;height:40px}
 #menu-panel{border:1px solid #999;padding:8px;margin:6px 0}</style></head><body><main><h1>DOM lab</h1>
 <a href="#card">Card link <button type="button">Inner action</button></a>
 <p id="described" aria-labelledby="missing-heading">Profile summary</p>
