@@ -1,0 +1,278 @@
+{
+  "at": "2026-12-03T06:05:39.765Z",
+  "release": "qase-2026-12-03-browsers-r32",
+  "browser": "chromium",
+  "status": "done",
+  "statusDetail": "Testing the site",
+  "models": {
+    "reasoner": false,
+    "jev": false
+  },
+  "seeded": 34,
+  "found": 32,
+  "missed": 2,
+  "falsePositives": 0,
+  "unlisted": 12,
+  "recall": 94.1,
+  "falseRate": 0,
+  "findings": 48,
+  "minutes": 2.5,
+  "details": {
+    "found": [
+      {
+        "id": "overlap",
+        "detector": "page.text_overlap",
+        "findingId": "9566b3e5-6f51-49c9-9453-1db55344562d"
+      },
+      {
+        "id": "clipped",
+        "detector": "page.text_clipped",
+        "findingId": "218973fe-0732-4955-bddf-14f39db6dc0f"
+      },
+      {
+        "id": "obscured",
+        "detector": "page.control_obscured",
+        "findingId": "dcdae3a7-3a17-4246-9667-244ea35e27d7"
+      },
+      {
+        "id": "mobile_overflow",
+        "detector": "page.horizontal_overflow",
+        "findingId": "827d801b-52e6-4c4a-8d7f-4c20765b6705"
+      },
+      {
+        "id": "broken_image",
+        "detector": "page.broken_image",
+        "findingId": "3b6c1db4-4c2f-4766-8378-05331b527cec"
+      },
+      {
+        "id": "alt",
+        "detector": "page.image_alt_missing",
+        "findingId": "d7555bf0-6163-47b3-a767-e36651389a9a"
+      },
+      {
+        "id": "contrast",
+        "detector": "page.low_contrast",
+        "findingId": "6c6da64c-9131-42f1-bf3f-b3a451fdfc41"
+      },
+      {
+        "id": "undefined",
+        "detector": "page.broken_text",
+        "findingId": "eb2dcca9-cea4-4e6f-bfaa-10eec8d75279"
+      },
+      {
+        "id": "js_error",
+        "detector": "page.page_error",
+        "findingId": "04674bf7-5d77-4a36-bf41-77455dc8cbc3"
+      },
+      {
+        "id": "api_500",
+        "detector": "page.failed_request",
+        "findingId": "71cc625e-d0d5-49de-8e4e-66ac2dee09f3"
+      },
+      {
+        "id": "cls",
+        "detector": "page.layout_shift",
+        "findingId": "c1a5f3d1-eeba-4c12-bcda-654703d93d99"
+      },
+      {
+        "id": "reveal",
+        "detector": "page.hidden_content",
+        "findingId": "d77b6efe-762b-4b12-bcaa-8d0e4cd43453"
+      },
+      {
+        "id": "menu_behind",
+        "detector": "motion.opens_behind",
+        "findingId": "bf5ad237-372e-46bf-bd76-8ada4e531b38"
+      },
+      {
+        "id": "menu_offscreen",
+        "detector": "motion.opens_offscreen",
+        "findingId": "d99b0177-a9d7-41f9-b278-beba32b41c71"
+      },
+      {
+        "id": "slow_accordion",
+        "detector": "motion.slow_animation",
+        "findingId": "dab4b215-e4d2-464d-ada5-998b9769cc86"
+      },
+      {
+        "id": "dialog_escape",
+        "detector": "motion.escape_does_not_close",
+        "findingId": "6f707cc5-849d-408f-b77c-278d6834d8f8"
+      },
+      {
+        "id": "reduced_motion",
+        "detector": "motion.reduced_motion_ignored",
+        "findingId": "fc0552fd-6889-4582-99ec-559bf7fa0888"
+      },
+      {
+        "id": "stuck_spinner",
+        "detector": "motion.stuck_loader",
+        "findingId": "cba11b85-0d2f-43a2-9bee-b5a4fdc83dd9"
+      },
+      {
+        "id": "broken_link",
+        "detector": "links.broken",
+        "findingId": "291b2b06-b169-4437-b933-45e848513ac2"
+      },
+      {
+        "id": "email",
+        "detector": "forms.invalid_email_accepted",
+        "findingId": "89ee830c-0279-4bfb-9a73-65ede24ced2e"
+      },
+      {
+        "id": "xss",
+        "detector": "security.reflected_xss",
+        "findingId": "ce139567-9473-4efa-9b76-b63350fbd255"
+      },
+      {
+        "id": "redirect",
+        "detector": "security.open_redirect",
+        "findingId": "2615adbe-f5fd-4143-a638-4bc9545b6374"
+      },
+      {
+        "id": "sql",
+        "detector": "security.sql_error",
+        "findingId": "140fb150-d0c4-4cfc-a8c8-4b4a806794c8"
+      },
+      {
+        "id": "env",
+        "detector": "security.exposed_file",
+        "findingId": "4fb64150-e481-4268-b774-beade8fc75a5"
+      },
+      {
+        "id": "git",
+        "detector": "security.exposed_file",
+        "findingId": "919ab647-0982-4b89-ad21-4d8976243621"
+      },
+      {
+        "id": "csp",
+        "detector": "security.csp_missing",
+        "findingId": "e73f52bc-2548-4a6d-84ec-4415e3d47723"
+      },
+      {
+        "id": "clickjacking",
+        "detector": "security.clickjacking",
+        "findingId": "3c74659c-732e-4b60-ba0a-50bd286d80c8"
+      },
+      {
+        "id": "cookie",
+        "detector": "security.cookie_flags",
+        "findingId": "7517391e-500e-4a79-b525-c12b37471872"
+      },
+      {
+        "id": "cors",
+        "detector": "security.cors_reflection",
+        "findingId": "feb5b067-0788-4226-9551-c7c196b575f2"
+      },
+      {
+        "id": "secret",
+        "detector": "security.client_secret",
+        "findingId": "33e7f66f-b5e5-4759-9763-10e60e1735b9"
+      },
+      {
+        "id": "version",
+        "detector": "security.version_disclosure",
+        "findingId": "75b57728-ed3a-44fd-82f1-ea3e6e1cc507"
+      },
+      {
+        "id": "jquery",
+        "detector": "security.vulnerable_library",
+        "findingId": "57b6307a-bdf7-49d9-b8a9-9f253da293f9"
+      }
+    ],
+    "missed": [
+      {
+        "id": "dead_button",
+        "detector": "motion.dead_control",
+        "where": "/"
+      },
+      {
+        "id": "form_validation",
+        "detector": "forms.no_validation",
+        "where": "/contact"
+      }
+    ],
+    "falsePositives": [],
+    "unlisted": [
+      {
+        "id": "d904d379-5d3f-42ef-bdaf-c6ba1cc5a61e",
+        "detector": "security.https_redirect_missing",
+        "title": "The site is not served over HTTPS",
+        "url": "http://127.0.0.1:42445/"
+      },
+      {
+        "id": "b7fcb4cc-c360-461e-aee0-6072fd88be11",
+        "detector": "page.text_obscured",
+        "title": "Text is hidden behind another element",
+        "url": "http://127.0.0.1:42445/"
+      },
+      {
+        "id": "1a708b4e-bbe4-4cef-9b41-75bd60612677",
+        "detector": "motion.focus_not_moved",
+        "title": "Focus stays behind the \"Open details\" dialog",
+        "url": "http://127.0.0.1:42445/"
+      },
+      {
+        "id": "48efd38e-30da-40bd-9a10-4da41cf3492f",
+        "detector": "page.missing_lang",
+        "title": "Page language is not declared",
+        "url": "http://127.0.0.1:42445/"
+      },
+      {
+        "id": "96030a21-47c0-45be-a525-7bc6d9f9346d",
+        "detector": "security.nosniff_missing",
+        "title": "X-Content-Type-Options: nosniff is missing",
+        "url": "http://127.0.0.1:42445/"
+      },
+      {
+        "id": "3efaf609-63ce-4b51-8f6b-45548e013c22",
+        "detector": "page.small_touch_targets",
+        "title": "2 touch targets are smaller than 24×24px",
+        "url": "http://127.0.0.1:42445/contact"
+      },
+      {
+        "id": "299a8c7f-2748-4b32-b1f0-81761753257c",
+        "detector": "page.offscreen_animation",
+        "title": "1 infinite animation keeps running where nobody can see it",
+        "url": "http://127.0.0.1:42445/"
+      },
+      {
+        "id": "ac96abe7-2a44-4257-bd38-7479f0864d8c",
+        "detector": "motion.layout_animation",
+        "title": "\"How does billing work?\" animates layout properties",
+        "url": "http://127.0.0.1:42445/"
+      },
+      {
+        "id": "3eeede02-285a-4ca6-8b5a-a98fbc831618",
+        "detector": "security.security_txt_missing",
+        "title": "No security.txt contact file",
+        "url": "http://127.0.0.1:42445/"
+      },
+      {
+        "id": "e9f92ed1-253c-4bbf-8370-4cf712fc8b35",
+        "detector": "security.referrer_policy_missing",
+        "title": "No Referrer-Policy header",
+        "url": "http://127.0.0.1:42445/"
+      },
+      {
+        "id": "549d343a-eddc-4e5c-9e56-a5912a3dd839",
+        "detector": "seo.missing_description",
+        "title": "Page has no meta description",
+        "url": "http://127.0.0.1:42445/"
+      },
+      {
+        "id": "2aa16571-005e-4dbd-894a-449acfa92e1f",
+        "detector": "seo.sitemap_missing",
+        "title": "No sitemap.xml",
+        "url": "http://127.0.0.1:42445/sitemap.xml"
+      }
+    ]
+  },
+  "change": {
+    "recall": 0,
+    "falsePositives": 0,
+    "minutes": 0.1,
+    "newlyFound": [],
+    "newlyMissed": []
+  }
+}

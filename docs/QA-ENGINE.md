@@ -31,7 +31,7 @@ application specific: what gets tested follows from what it finds.
 | `plan` | Scenarios = graph × capability registry (`planner.js`), plus user journeys the reasoner proposes from the graph summary; a deterministic journey when the reasoner fails | `planner.js`, `capabilities.js` |
 | `execute` | Scenarios run by priority (access control and core flows first, visual review last). Each scenario is checkpointed. After every scenario the plan is re-derived from the graph; new pages, features, roles or sessions add scenarios and record a **revision** | `engine.js`, `executors.js`, detectors |
 | `triage` | Merge duplicates, verify with JEV, **threshold 0.70**: JEV verdicts from 0.50 up to 0.70 get the brain's second opinion, grade severity | `triage.js`, `router.js` |
-| `publish` | Capability coverage for all 151 categories (including DOM integrity and idle animations), the **completion gate**, findings with fix guidance, the 25-section report | `capabilities.js`, `completionGate.js`, `report.js` |
+| `publish` | Capability coverage for all 154 categories (including DOM integrity and idle animations), the **completion gate**, findings with fix guidance, the 25-section report | `capabilities.js`, `completionGate.js`, `report.js` |
 
 Stages share the remaining budget (`STAGE_SHARE`); scenarios share the
 execute budget (journeys and visual review get larger slices). Time spent
@@ -50,7 +50,7 @@ and roles. `session.hybrid.plan` holds scenarios
 and every revision with its trigger. Pages reached only by a journey join the
 graph unaudited and get a `page_audit` scenario in the next revision.
 
-### Capability registry (151 categories)
+### Capability registry (154 categories)
 
 `capabilities.js` lists every category with applicability (a graph feature),
 access (public / signed-in), executor units, safety class, evidence,
@@ -401,7 +401,7 @@ readable; continuing one starts the engine.
 ## Phase 2 QA features (Dec 2026)
 
 - **Cross-browser comparison.** `GET /api/matrix-runs/:id/comparison` (`server/qa/crossBrowser.js`) lines up the same checks across the browsers of a multi-browser run. The run's results board shows a check × browser grid (Pass / Fail / Blocked), differences first, with an "Only differences" filter (`public/crossBrowserView.js`).
-- **Animation checks** (`server/qa/detectors/animation.js`, run with the interaction check on every page): `motion.stuck_loader` (a spinner, skeleton, progress bar or aria-busy region still showing 7 s after the page went quiet; pages without loaders do not wait) and `motion.invisible_click_blocker` (an invisible layer on top of real controls, on load or left behind after a menu or dialog closes). Broken transitions were already covered by `motion.animation_unfinished`, `opens_behind`, `slow_animation` and `janky_animation`. The registry now has 151 categories.
+- **Animation checks** (`server/qa/detectors/animation.js`, run with the interaction check on every page): `motion.stuck_loader` (a spinner, skeleton, progress bar or aria-busy region still showing 7 s after the page went quiet; pages without loaders do not wait) and `motion.invisible_click_blocker` (an invisible layer on top of real controls, on load or left behind after a menu or dialog closes). Broken transitions were already covered by `motion.animation_unfinished`, `opens_behind`, `slow_animation` and `janky_animation`. The registry now has 154 categories.
 
 ## QA benchmark
 
@@ -415,3 +415,7 @@ Baseline (3 Dec 2026, automated checks only, no models): 32/34 found (94.1%), 0 
 - Branded browsers (Chrome, Edge, Opera, Brave) run their real installed binary on Chromium. QASE looks in the Linux locations, the Mac `/Applications` bundles and the Windows `Program Files` folders, or in `QASE_BROWSER_PATH_<BRAND>` (for example `QASE_BROWSER_PATH_EDGE`). When a brand is not installed the run is labelled as emulated, never as the real browser.
 - DuckDuckGo cannot be automated and is not offered; its engines are covered by Safari (WebKit) and Edge.
 - `npm run qa:browsers` runs the QA benchmark in every browser this machine can run and prints them side by side (found, false findings, minutes), listing any seeded defect found in some browsers but missed in others. `npm run qa:benchmark -- --browser firefox` runs one browser and compares it with its previous run.
+
+## DOM change detection
+
+Every control the interaction check opens is bracketed by page snapshots (`server/qa/detectors/domChange.js`): visible headings, text, links, buttons, images and form fields outside the control and its panel, with their positions and field values, before the click, while it is open and after Escape closes it. Findings: `dom.page_shift_on_open` (an overlay moves most of the page underneath, usually a removed scrollbar; only judged for overlays, since accordions push content down by design), `dom.content_lost_on_open` (unrelated content disappears; not judged for modal dialogs, which may hide the page) and `dom.state_lost_after_close` (closing scrolls the page away by 200 px or more, clears typed field values or leaves content missing). Registry: 154 categories.

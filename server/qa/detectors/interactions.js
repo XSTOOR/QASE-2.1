@@ -14,6 +14,7 @@
  * is reduced when the user asks for it.
  */
 import { checkStuckLoaders, findClickBlockers, clickBlockerCandidates } from './animation.js';
+import { snapshotPage, diffSnapshots, openChangeCandidates, closeChangeCandidates } from './domChange.js';
 import { candidate } from '../findings.js';
 import { domHealth, DOM_FIX } from './dom.js';
 
@@ -239,6 +240,9 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 		const healthBefore = await domHealth(page);
 		const armed = await arm(page, trigger.id);
 		if (!armed) continue;
+		// DOM before the action, for comparing after it opens and after it closes.
+		const triggerSelector = `[data-qase-trigger="${trigger.id}"]`;
+		const domBefore = await snapshotPage(page, { exclude: [triggerSelector] });
 		const frames = [];
 		let clicked = true;
 		const blockedBefore = browser.blocked?.() ?? {};
@@ -363,12 +367,21 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 		// Close behaviour.
 		// Escape is expected to close overlays (dialogs, menus, popovers), not in-flow accordions.
 		const overlay = ['absolute', 'fixed'].includes(result.position);
+		// Unexpected DOM changes while it is open: the page under an overlay moving, unrelated content vanishing.
+		if (result.region && domBefore) {
+			const domOpen = await snapshotPage(page, { exclude: [triggerSelector, result.regionSelector] });
+			const opened = diffSnapshots(domBefore, domOpen);
+			out.push(...openChangeCandidates(opened, { overlay, modal: Boolean(result.modal), trigger: trigger.label, base }));
+		}
 		if (result.region && (result.modal || result.role === 'menu' || result.role === 'listbox' || overlay && trigger.expanded !== null)) {
 			await page.keyboard.press('Escape').catch(() => {});
 			await page.waitForTimeout(600);
 			const closed = !await regionVisible(page, result.regionSelector);
-			// Closed, but did it leave an invisible layer that swallows clicks?
-			if (closed) out.push(...clickBlockerCandidates(await findClickBlockers(page), { url, viewport, after: trigger.label, baseline: blockersAtLoad }));
+			// Closed, but did it leave an invisible layer that swallows clicks, or a changed page?
+			if (closed) {
+				out.push(...clickBlockerCandidates(await findClickBlockers(page), { url, viewport, after: trigger.label, baseline: blockersAtLoad }));
+				if (domBefore) out.push(...closeChangeCandidates(diffSnapshots(domBefore, await snapshotPage(page, { exclude: [triggerSelector] })), { trigger: trigger.label, base: { ...base, steps: [...base.steps, 'Press Escape to close it'] } }));
+			}
 			if (!closed) {
 				add('escape_does_not_close', { category: 'accessibility', severity: result.modal ? 'medium' : 'low', confidence: 0.7, title: `Escape does not close "${trigger.label}"`,
 					actual: `After pressing Escape the ${result.modal ? 'dialog' : 'menu'} ${result.regionSelector} is still open.`, expected: 'Escape closes menus and dialogs.' });

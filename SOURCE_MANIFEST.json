@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "releaseId": "qase-2026-12-03-browsers-r32",
+  "releaseId": "qase-2026-12-03-dom-changes-r33",
   "files": [
     {
       "path": ".dockerignore",
@@ -88,7 +88,7 @@
     },
     {
       "path": "Dockerfile",
-      "sha256": "651ad1616bbf3824d104577f2b6af0b3cb2d5fbaaf4e354d2da7dba28c798997"
+      "sha256": "250df49fd15de3d848d43f00c74fbdfb3a178bb62947a613c5e22a597a7280a2"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -176,7 +176,7 @@
     },
     {
       "path": "docs/QA-ENGINE.md",
-      "sha256": "b7af3c1cddc8d88baff6abc14afb05d36811359b3279813f61dbeb2b082dfe08"
+      "sha256": "53d83bf8faf50fe2bb7578e26e804e911f4c98cd4ea399ab0bb535b9defb1816"
     },
     {
       "path": "docs/smtp-password-reset-setup.md",
@@ -692,7 +692,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "1085328eee7eb8e5be6201163956e2d529bd260a4ce107acc930800f3d561f9b"
+      "sha256": "de806e1b4e27a01546ffb57bcf9e369bf6d986110adaa2441d0762b49996ae05"
     },
     {
       "path": "public/renderHealth.js",
@@ -2220,11 +2220,11 @@
     },
     {
       "path": "server/qa/adaptive.integration.test.js",
-      "sha256": "5fe071a1cf188f12a74b34b12e2be447e55d775a98263720b6dcf2ff15cceb97"
+      "sha256": "727b57ae345eb5258ba6cb7c5a265a7e7c52be8aecf36eab58114409c45f8cb7"
     },
     {
       "path": "server/qa/adaptive.test.js",
-      "sha256": "3926e2129f2c0116ec7297c5db50008f8b481146dcec80e61a018d9a08cc225a"
+      "sha256": "6954a729dd048a2aa82f497947ef6e1fe7a00dee593196a8acc868c735a0822f"
     },
     {
       "path": "server/qa/appGraph.js",
@@ -2248,7 +2248,7 @@
     },
     {
       "path": "server/qa/capabilities.js",
-      "sha256": "ec014e3510b17cf901dac2f0d741f6338ff04095386b119e75295dd678866400"
+      "sha256": "4d4ffa559fed9bf9bc58373b1050f6a168c4a4a41d98b0d2f79f64c985e7bc43"
     },
     {
       "path": "server/qa/completionGate.js",
@@ -2279,12 +2279,20 @@
       "sha256": "26f47ce2a413901faa17dabd60efcd4000f4e2dea21a054c43abca33fb532338"
     },
     {
+      "path": "server/qa/detectors/domChange.js",
+      "sha256": "f81d20b08501573256c2b2e69f980023a5e1999faac798615917363ae33a37fa"
+    },
+    {
+      "path": "server/qa/detectors/domChange.test.js",
+      "sha256": "020035b1d0d2c9a120b24ccae4dd9dd40191c4915606d47bf52b05bea7d080bf"
+    },
+    {
       "path": "server/qa/detectors/forms.js",
       "sha256": "a43b50cf6a5c46ba1ee316328a035a2136d28e5e19bb1b0905eb828732fffab9"
     },
     {
       "path": "server/qa/detectors/interactions.js",
-      "sha256": "35f28e14f279ebcebe55691c0d125ab8f51c11a99c9dafec0bc6b98884159ade"
+      "sha256": "bd65174cd47a156fb0ce3c912132eac215c8798e3d25a0340955450889b943f1"
     },
     {
       "path": "server/qa/detectors/page.js",
@@ -2304,7 +2312,7 @@
     },
     {
       "path": "server/qa/engine.js",
-      "sha256": "c757ea071c7d1f43740fedeec5f29e5fdc0ebc937f584befd1fcb7d17ffb5d4c"
+      "sha256": "ccca09192f99d7c0ccb23b49b85317254bd7eaa2b42406bee5d683be0253a3e3"
     },
     {
       "path": "server/qa/executors.js",
