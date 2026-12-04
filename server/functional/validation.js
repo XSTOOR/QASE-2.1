@@ -67,15 +67,56 @@ export function validateStep(scenario, execution) {
 	}
 
 	record.status = judge(expectation, observation, execution);
-	record.actual = actualOf(observation, execution, record.status);
+	record.actual = actualOf(observation, execution, record.status, expectation);
 	return record;
 }
 
 function judge(expectation, observation, execution) {
 	switch (expectation.kind) {
+		case 'fragment': {
+			const { before, after } = execution;
+			if (!before?.url || !after?.url) return 'inconclusive';
+			const destination = new URL(expectation.hash, before.url).href;
+			if (before.url === destination) return 'inconclusive';
+			return after.url === destination ? 'passed' : 'failed';
+		}
+		case 'dismiss-dialog': {
+			if (execution.dialog?.before !== true || typeof execution.dialog.after !== 'boolean') return 'inconclusive';
+			return execution.dialog.after ? 'failed' : 'passed';
+		}
+		case 'label-focus': {
+			const focus = execution.labelFocus;
+			if (focus?.before !== false || typeof focus.after !== 'boolean') return 'inconclusive';
+			return focus.after ? 'passed' : 'failed';
+		}
+		case 'empty-required-fields': {
+			const fields = execution.requiredFields;
+			if (!fields?.empty) return 'inconclusive';
+			return fields.withMessage === fields.empty ? 'passed' : 'failed';
+		}
+		case 'native-type-mismatch': {
+			const mismatch = execution.elementState?.typeMismatch;
+			if (typeof mismatch !== 'boolean') return 'inconclusive';
+			return mismatch ? 'passed' : 'failed';
+		}
+		case 'editability': {
+			const state = execution.elementState;
+			if (typeof state?.enabled !== 'boolean' || typeof state?.readonly !== 'boolean') return 'inconclusive';
+			return state.enabled === expectation.enabled && state.readonly === expectation.readonly ? 'passed' : 'failed';
+		}
+		case 'disclosure': {
+			const { before, after } = execution.disclosure ?? {};
+			if (!before || !after) return 'inconclusive';
+			if (execution.disclosure.restored === false) return 'inconclusive';
+			const consistent = after.expanded === null || after.expanded === String(after.visible);
+			return before.visible !== after.visible && consistent ? 'passed' : 'failed';
+		}
 		case 'state': {
 			if (expectation.state === 'enabled' || expectation.state === 'disabled') return execution?.elementState?.enabled === (expectation.state === 'enabled') ? 'passed' : 'failed';
-			if (expectation.state === 'focusable') return observation.channels.focus?.changed || execution?.elementState?.focusable !== false ? 'passed' : 'failed';
+			if (expectation.state === 'focusable') {
+				const focused = execution?.elementState?.focusable;
+				return typeof focused === 'boolean' ? (focused ? 'passed' : 'failed') : 'inconclusive';
+			}
 			if (expectation.state === 'toggles') return observation.channels.ariaState?.changed ? 'passed' : 'failed';
 			return observation.channels.ariaState?.changed ? 'passed' : 'failed';
 		}
@@ -88,6 +129,7 @@ function judge(expectation, observation, execution) {
 			return 'passed';
 		}
 		case 'value': {
+			if (typeof execution?.elementState?.accepted === 'boolean') return execution.elementState.accepted === (expectation.accepted !== false) ? 'passed' : 'failed';
 			const value = execution?.elementState?.value;
 			if (value === undefined) return 'inconclusive';
 			const accepted = expectation.accepted !== false;
@@ -114,9 +156,45 @@ function judge(expectation, observation, execution) {
 	}
 }
 
-function actualOf(observation, execution, status) {
+function actualOf(observation, execution, status, expectation) {
 	if (execution?.refused) return 'refused before dispatch (destructive/authorization gate)';
 	if (!observation.dispatched) return 'interaction did not dispatch';
+	if (expectation?.kind === 'fragment') {
+		if (status === 'inconclusive') return 'A new navigation to the link destination could not be verified.';
+		return status === 'passed' ? `The link reached ${expectation.hash} on the same page.` : `The link did not reach ${expectation.hash} on the same page.`;
+	}
+	if (expectation?.kind === 'dismiss-dialog') {
+		if (status === 'inconclusive') return 'The dialog state could not be verified after dismissal.';
+		return status === 'passed' ? 'Clicking the dismiss button closed the open dialog.' : 'The dialog remained visible after clicking the dismiss button.';
+	}
+	if (expectation?.kind === 'label-focus') {
+		if (status === 'inconclusive') return 'A change of focus to the associated field could not be verified.';
+		return execution.labelFocus.after ? 'Clicking the label moved focus to its associated field.' : 'The associated field did not receive focus after the label click.';
+	}
+	if (expectation?.kind === 'empty-required-fields') {
+		const fields = execution.requiredFields;
+		if (!fields?.empty) return 'No empty required field was available to verify native validation.';
+		return `${fields.withMessage} of ${fields.empty} empty required fields reported a missing value and a native validation message.`;
+	}
+	if (expectation?.kind === 'native-type-mismatch') {
+		const mismatch = execution.elementState?.typeMismatch;
+		if (typeof mismatch !== 'boolean') return 'Native format validation could not be verified for the supplied value.';
+		return mismatch ? 'The browser flagged the synthetic value as a type mismatch.' : 'The browser accepted the synthetic format without a type mismatch.';
+	}
+	if (expectation?.kind === 'editability' && status !== 'inconclusive') {
+		const state = execution.elementState;
+		return `The control was ${state.enabled ? 'enabled' : 'disabled'} with readOnly=${state.readonly}.`;
+	}
+	if (execution?.disclosure) {
+		const { before, after } = execution.disclosure;
+		if (!before || !after) return 'The controlled region could not be observed before and after the click.';
+		const restored = execution.disclosure.restored;
+		const closing = restored === true ? ' It closed again.' : restored === false ? ' Closure could not be verified.' : '';
+		return `The controlled region went from ${before.visible ? 'visible' : 'hidden'} to ${after.visible ? 'visible' : 'hidden'}${after.expanded === null ? '.' : ' with aria-expanded=' + after.expanded + '.'}${closing}`;
+	}
+	if (typeof execution?.elementState?.focusable === 'boolean') return execution.elementState.focusable ? 'The target held keyboard focus.' : 'The target did not hold keyboard focus.';
+	if (typeof execution?.elementState?.enabled === 'boolean') return execution.elementState.enabled ? 'The control was enabled.' : 'The control was disabled.';
+	if (typeof execution?.elementState?.accepted === 'boolean') return execution.elementState.accepted ? 'The field retained the synthetic input and passed its validity check.' : 'The field changed the synthetic input or rejected it as invalid.';
 	const channels = observation.changedChannels;
 	if (channels.length) return `dispatched; observable change in: ${channels.join(', ')}`;
 	return `dispatched; no observable change${status === 'failed' ? ' (non-responsive)' : ''}`;

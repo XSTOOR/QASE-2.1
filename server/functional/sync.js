@@ -19,7 +19,7 @@ export async function withSync(runVerb, { revalidate, noRetry = false, maxRetrie
 	let evidence = await runVerb();
 	if (evidence.dispatched || evidence.refused) return evidence;
 	if (!evidence.syncFailure) return evidence;
-	if (noRetry) {
+	if (noRetry || evidence.detail?.noRetry) {
 		evidence.detail = { ...evidence.detail, noRetry: true, retries: 0, reason: 'not retried: possibly duplicating or irreversible action' };
 		return evidence;
 	}

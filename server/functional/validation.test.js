@@ -22,6 +22,24 @@ test('working click with a navigation expectation → passed with evidence', () 
 	assert.ok(record.timestamp);
 });
 
+test('native form and label checks require direct observations', () => {
+	const form = scenario({ expected: { kind: 'empty-required-fields' } });
+	for (const [empty, withMessage, status] of [[0, 0, 'inconclusive'], [2, 1, 'failed'], [2, 2, 'passed']]) {
+		assert.equal(validateStep(form, execution({ requiredFields: { empty, withMessage } })).status, status);
+	}
+	const label = scenario({ expected: { kind: 'label-focus' } });
+	for (const [before, after, status] of [[true, true, 'inconclusive'], [false, false, 'failed'], [false, true, 'passed']]) {
+		assert.equal(validateStep(label, execution({ labelFocus: { before, after } })).status, status);
+	}
+});
+
+test('native format validation requires a browser type-mismatch observation', () => {
+	const invalid = scenario({ expected: { kind: 'native-type-mismatch' } });
+	for (const [typeMismatch, status] of [[true, 'passed'], [false, 'failed'], [undefined, 'inconclusive']]) {
+		assert.equal(validateStep(invalid, execution({ elementState: { accepted: false, typeMismatch } })).status, status);
+	}
+});
+
 test('no-op click WITH expectation → failed (non-responsive)', () => {
 	const record = validateStep(scenario({ expected: { kind: 'state', state: 'toggles' } }), execution());
 	assert.equal(record.status, 'failed');
@@ -41,10 +59,28 @@ test('value acceptance: filled value verified → passed; missing value state �
 	assert.equal(unknown.status, 'inconclusive');
 });
 
+test('focus moving elsewhere does not prove the target took focus', () => {
+	const check = scenario({ expected: { kind: 'state', state: 'focusable' } });
+	const moved = { focus: { changed: true } };
+	assert.equal(validateStep(check, execution({ channels: moved })).status, 'inconclusive');
+	assert.equal(validateStep(check, execution({ channels: moved, elementState: { focusable: false } })).status, 'failed');
+	assert.equal(validateStep(check, execution({ elementState: { focusable: true } })).status, 'passed');
+});
+
 test('refused action → blocked with the refusal recorded', () => {
 	const record = validateStep(scenario(), execution({ refused: 'Refused before dispatch: "Delete account" looks destructive', dispatched: false }));
 	assert.equal(record.status, 'blocked');
 	assert.match(record.errorDetails, /Refused/);
+});
+
+test('disclosure requires the controlled region to change visibility', () => {
+	const check = scenario({ expected: { kind: 'disclosure', target: 'menu' } });
+	const before = { visible: false, expanded: 'false' };
+	const opened = { visible: true, expanded: 'true' };
+	const observe = after => validateStep(check, execution({ disclosure: { before, after } }));
+	assert.equal(observe(opened).status, 'passed');
+	assert.equal(observe({ visible: false, expanded: 'true' }).status, 'failed');
+	assert.equal(observe(null).status, 'inconclusive');
 });
 
 test('sync failure → blocked, separate from functional defects', () => {

@@ -78,8 +78,8 @@ export function createActor({ browser, page, session, timeouts = {}, isDestructi
 			const inner = element.cssSelector?.split(' >>> ').pop() ?? element.elementId;
 			return target.locator(`${element.shadowHostSelector} >>> ${inner}`);
 		}
-		if (element.cssSelector) return target.locator(element.cssSelector).first();
-		if (element.xpathSelector) return target.locator(`xpath=${element.xpathSelector}`).first();
+		if (element.cssSelector) return target.locator(element.cssSelector);
+		if (element.xpathSelector) return target.locator(`xpath=${element.xpathSelector}`);
 		throw Object.assign(new Error(`Element ${element.elementId} has no usable selector.`), { code: 'FUNCTIONAL_NO_SELECTOR' });
 	}
 
@@ -93,6 +93,7 @@ export function createActor({ browser, page, session, timeouts = {}, isDestructi
 			evidence.refused = `Refused before dispatch: "${evidence.label}" matches the destructive-label set; explicit authorization is required.`;
 			return evidence;
 		}
+		evidence.detail = { noRetry };
 		evidence.before = await pageSnapshot(page);
 		try {
 			// Offscreen elements scroll into view first (the QA explorer's
@@ -111,13 +112,13 @@ export function createActor({ browser, page, session, timeouts = {}, isDestructi
 		}
 		await browser.settle(page, { quietMs: timeout.settle }).catch(() => {});
 		evidence.after = await pageSnapshot(page);
-		evidence.detail = { noRetry };
 		return evidence;
 	}
 
 	return {
 		locatorFor,
 		labelOf,
+		settle: () => browser.settle(page, { quietMs: timeout.settle }),
 
 		/** Click (single). Submit-type controls are marked noRetry by the caller. */
 		async click(element, options = {}) {
@@ -135,6 +136,12 @@ export function createActor({ browser, page, session, timeouts = {}, isDestructi
 			const locator = locatorFor(element);
 			const safe = String(value ?? '').slice(0, FILL_CAP);
 			const evidence = await run(verb, element, () => locator.fill(safe, { timeout: timeout.fill }));
+			if (evidence.dispatched) {
+				evidence.elementState = await locator.evaluate((el, expected) => ({
+					accepted: el.value === expected && (!el.validity || el.validity.valid),
+					typeMismatch: el.value === expected && el.willValidate ? el.validity.typeMismatch : undefined,
+				}), safe, { timeout: timeout.fill }).catch(() => undefined);
+			}
 			if (element.inputType === 'password') evidence.detail = { valueLength: safe.length, valueRecorded: false };
 			return evidence;
 		},
@@ -174,7 +181,12 @@ export function createActor({ browser, page, session, timeouts = {}, isDestructi
 
 		async focus(element) {
 			const locator = locatorFor(element);
-			return run('focus', element, () => locator.focus({ timeout: timeout.hover }));
+			const evidence = await run('focus', element, () => locator.focus({ timeout: timeout.hover }));
+			if (evidence.dispatched) {
+				const focusable = await locator.evaluate(el => el.getRootNode().activeElement === el, undefined, { timeout: timeout.hover }).catch(() => undefined);
+				evidence.elementState = { focusable };
+			}
+			return evidence;
 		},
 
 		/** Keyboard verb: Tab/Shift+Tab/Enter/Space/arrows/Escape on the page. */

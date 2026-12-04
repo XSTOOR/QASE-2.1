@@ -4258,6 +4258,20 @@ function renderReport() {
 		reportContent.append(nextSection);
 	}
 	reportContent.append(stats, renderCoverageSelection(state.session));
+	const interactionChecks = report.qaEngine?.interactionChecks;
+	if (interactionChecks?.length) {
+		const details = document.createElement('details');
+		const heading = document.createElement('summary');
+		heading.textContent = `DOM interaction checks (${interactionChecks.length})`;
+		details.append(heading, list(interactionChecks.map(check =>
+			`${check.action} · ${check.control || 'control'} · ${check.status}. Expected: ${check.expectation || 'unspecified'}. Observed: ${check.observed || 'no recorded observation'}.`)));
+		reportContent.append(details);
+	}
+	const motion = report.qaEngine?.motionChecks;
+	if (motion?.length) reportContent.append(section('Dynamic DOM observation', list(motion.flatMap(check => [
+		`${check.status} · ${check.animations} animation events · ${check.samples} elements sampled · ${check.findings} defect candidates during the observation window.`,
+		...(check.observations ?? [])
+	]))));
 	if (report.covered?.length) reportContent.append(section('Covered', list(report.covered)));
 	if (report.notCovered?.length) reportContent.append(section('Not covered', list(report.notCovered)));
 	el.reportView.append(exportBar);

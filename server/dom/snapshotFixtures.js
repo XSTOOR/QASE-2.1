@@ -197,7 +197,7 @@ export function timestampNoise() {
 	});</script></body></html>`;
 }
 
-/** 16 — animation page (transform churn, structure stable). */
+/** 16 — a repeating margin animation sampled at repeatable offsets. */
 export function animationPage() {
 	return `<!DOCTYPE html><html><head><style>
 	@keyframes slide { from { margin-left: 0; } to { margin-left: 40px; } }
@@ -205,7 +205,12 @@ export function animationPage() {
 	</style></head><body>${COUNTER}
 	<main><div id="animated">Animated box</div><div id="stable">Stable box</div>
 	<button id="real-change">Real change</button></main>
-	<script>document.getElementById('real-change').addEventListener('click', () => {
+	<script>
+	const slide = document.getElementById('animated').getAnimations()[0];
+	slide.playbackRate = 0.001;
+	slide.currentTime = 0;
+	document.getElementById('real-change').addEventListener('click', () => {
+		slide.currentTime = 750;
 		document.getElementById('stable').classList.add('changed');
 	});</script></body></html>`;
 }

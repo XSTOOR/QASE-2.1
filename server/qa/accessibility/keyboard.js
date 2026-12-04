@@ -111,32 +111,27 @@ export async function runKeyboardWalk(page, { pageUrl, stepId } = {}) {
 	await pressAndProbe('Tab', MAX_TAB);
 	await pressAndProbe('Shift+Tab', MAX_SHIFT_TAB);
 
-	// --- Trap detection: same element focused across N consecutive presses ---
-	const runLength = (arr) => {
-		let best = 1, cur = 1;
-		for (let i = 1; i < arr.length; i++) {
-			cur = JSON.stringify(arr[i]) === JSON.stringify(arr[i - 1]) ? cur + 1 : 1;
-			best = Math.max(best, cur);
-		}
-		return best;
-	};
 	const forward = stops.filter(s => s.key === 'Tab').map(s => s.digest);
-	// Body-parking at the end of the walk is normal (nothing left to focus),
-	// never a trap. Only repeated focus on a REAL element is a trap.
-	const realForward = forward.filter(d => !d.body);
-	if (realForward.length >= TRAP_REPETITIONS && runLength(realForward) >= TRAP_REPETITIONS) {
-		const offending = realForward[realForward.length - 1];
+	const reverse = stops.filter(s => s.key === 'Shift+Tab').map(s => s.digest);
+	const offending = forward.at(-1);
+	// At the end of Firefox's tab order, activeElement can remain on the
+	// last control. Verify that reversing direction also keeps focus there.
+	const same = d => JSON.stringify(d) === JSON.stringify(offending);
+	const tail = forward.slice(-TRAP_REPETITIONS);
+	const back = reverse.slice(0, TRAP_REPETITIONS);
+	if (offending && !offending.body && tail.length === TRAP_REPETITIONS && back.length === TRAP_REPETITIONS && tail.every(same) && back.every(same)) {
+		const sequence = [...tail.map(d => 'Tab: ' + describe(d)), ...back.map(d => 'Shift+Tab: ' + describe(d))];
 		status.findings.push(a11yFinding({
 			rule: 'keyboard.trap',
 			title: 'Keyboard trap: focus does not move past an element',
-			description: `Pressing Tab ${runLength(forward)} times in a row kept focus on the same ${describe(offending)}. A keyboard-only user cannot escape this element.`,
-			actual: `Focus stuck on ${describe(offending)} for ${runLength(forward)} consecutive Tab presses.`,
-			expected: 'Tab moves focus forward through all interactive elements.',
-			fix: 'Remove the focus trap (focus-return loop in a keydown handler) or provide an escape (Escape key / documented shortcut).',
-			evidence: sanitizeEvidenceText(`Focus sequence: ${forward.map(d => describe(d)).join(' → ')}`, 600),
+			description: `Focus stayed on ${describe(offending)} when the walk reversed direction.`,
+			actual: `Focus remained on ${describe(offending)} through ${tail.length} Tab and ${back.length} Shift+Tab presses.`,
+			expected: 'Keyboard users can move focus away from the control.',
+			fix: 'Remove the focus-return loop or provide an accessible escape.',
+			evidence: sanitizeEvidenceText(sequence.join(' → '), 600),
 			url: pageUrl, pageUrl, stepId,
 			classification: 'verified_violation', severity: 'critical',
-			data: { ruleId: 'keyboard.trap', sources: ['playwright'], occurrences: 1, sequence: forward.map(d => describe(d)).slice(0, 40).map(s => sanitizeEvidenceText(s, 80)) }
+			data: { ruleId: 'keyboard.trap', sources: ['playwright'], occurrences: 1, sequence: sequence.map(s => sanitizeEvidenceText(s, 80)) }
 		}));
 	}
 

@@ -44,6 +44,7 @@ test('fill caps at 2000 characters', () => {
 
 function stubPage({ evaluate } = {}) {
 	const stubLocator = { click: async () => {}, fill: async () => {}, pressSequentially: async () => {}, press: async () => {}, dblclick: async () => {}, selectOption: async () => {}, hover: async () => {}, focus: async () => {}, isChecked: async () => false, scrollIntoViewIfNeeded: async () => {}, first: () => stubLocator };
+	stubLocator.evaluate = async () => undefined;
 	return {
 		isClosed: () => false,
 		evaluate: evaluate ?? (async () => null),

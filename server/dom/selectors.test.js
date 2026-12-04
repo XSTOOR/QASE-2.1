@@ -3,7 +3,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCssSelector, buildXPath, selectorReliability, validateSelectors } from './selectors.js';
+import { selectorContext, buildCssSelector, buildXPath, selectorReliability, validateSelectors } from './selectors.js';
 
 const record = (over = {}) => ({
 	elementId: 'e1', tagName: 'button', elementType: 'button',
@@ -59,6 +59,16 @@ test('positional fallback: nth-of-type path with classes, generated classes excl
 	assert.ok(css.selector.includes('.btn'), 'stable class kept');
 	assert.ok(!css.selector.includes('css-1q2w3e'), 'generated class excluded');
 	assert.ok(css.selector.includes(':nth-of-type(2)'), 'positional disambiguation');
+});
+
+test('scopes buttons by their captured parent and sibling order across the full tree', () => {
+	const form = record({ elementId: 'p', tagName: 'form', attributes: { id: 'settings' } });
+	const a = record({ elementId: 'a', parentElementId: 'p' });
+	const b = record({ elementId: 'b', parentElementId: 'p' });
+	const other = record({ elementId: 'c', parentElementId: 'dialog' });
+	const context = selectorContext([form, a, b, other]);
+	assert.equal(buildCssSelector(a, context).selector, '#settings > button:nth-of-type(1)');
+	assert.equal(buildCssSelector(b, context).selector, '#settings > button:nth-of-type(2)');
 });
 
 test('XPath adds value only over positional CSS: role+name and text strategies, null otherwise', () => {

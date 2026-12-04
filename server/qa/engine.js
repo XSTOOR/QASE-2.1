@@ -1137,6 +1137,9 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			session, runStore, browser, env,
 			policy: { captureTriggers: ['initial', 'after-navigation', 'after-action', 'checkpoint'] },
 		});
+		// Standalone QA sessions have no Studio project field. DOM inspection
+		// and its persisted evidence use the same tenant as QA diagnostics.
+		if (options.functionalTests || dynamicEnabled(env, 'qa')) session.projectId ??= createTenantContext(env).projectId;
 		functionalBridge = attachFunctionalMonitor({
 			enabled: options.functionalTests === true && scenarioInScope('forms', options),
 			session, runStore, browser, env,
@@ -1379,12 +1382,19 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			let functionalPage;
 			try {
 				functionalPage = await openPage(functionalTarget, { noReauth: true });
-				await functionalBridge.captureFunctional({ page: functionalPage.page, url: functionalTarget }).catch(() => {});
+				const report = await functionalBridge.captureFunctional({ page: functionalPage.page, url: functionalTarget });
+				if (!report?.summary?.total || report.error) {
+					limitation('execute', `DOM interaction checks: ${report?.error || 'no interaction steps were recorded'}.`, true);
+				} else {
+					const gaps = report.steps.filter(step => ['blocked', 'skipped', 'inconclusive'].includes(step.status)).length;
+					if (gaps) limitation('execute', `DOM interaction checks: ${gaps} of ${report.steps.length} steps could not be verified.`, true);
+				}
 				const functionalStats = functionalBridge.stats();
 				if (functionalStats.steps > 0) {
 					await activityLog.note('Functional interaction cycle completed', `${functionalStats.steps} interaction steps executed; ${functionalStats.findings} verified-defect candidates.`, { type: 'functional', toolName: 'qa_functional' });
 				}
 			} catch (error) {
+				limitation('execute', 'DOM interaction checks could not finish: ' + String(error?.message).slice(0, 200), true);
 				console.warn('[qa-engine] functional cycle failed:', error?.message);
 			} finally {
 				await functionalPage?.page?.close().catch(() => {});
@@ -1400,13 +1410,17 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			let dynamicPage;
 			try {
 				dynamicPage = await openPage(dynamicTarget, { noReauth: true });
-				await dynamicBridge.captureDynamic({ page: dynamicPage.page, url: dynamicTarget }).catch(() => {});
+				const report = await dynamicBridge.captureDynamic({ ...dynamicPage, url: dynamicPage.page.url() });
+				if (report?.status !== 'completed') {
+					limitation('execute', `Dynamic DOM observation ${report?.status ?? 'unavailable'}: ${report?.reasons?.join(' ') || 'the full observation could not be verified'}.`, true);
+				}
 				const dynamicStats = dynamicBridge.stats();
 				if (dynamicStats.cycles > 0) {
 					await activityLog.note('Dynamic interaction cycle completed', `${dynamicStats.cycles} dynamic cycle(s); ${dynamicStats.findings} verified-defect candidates.`, { type: 'dynamic', toolName: 'qa_dynamic' });
 				}
 			} catch (error) {
 				console.warn('[qa-engine] dynamic cycle failed:', error?.message);
+				limitation('execute', 'Dynamic DOM observation could not finish: ' + String(error?.message).slice(0, 200), true);
 			} finally {
 				await dynamicPage?.page?.close().catch(() => {});
 			}

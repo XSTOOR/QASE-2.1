@@ -9,6 +9,7 @@
  *        save, model (app graph), signedIn, isSignInPage(page), origin }
  */
 import { candidate } from './findings.js';
+import { reviewUrl } from './pageReview.js';
 import { DOM_MODULE_STATUSES } from './dom/orchestrator.js';
 
 const pathOf = url => { try { const parsed = new URL(url); return `${parsed.pathname}${parsed.search}` || '/'; } catch { return url; } };
@@ -57,7 +58,16 @@ async function keyboard(ctx, scenario) {
 			const base = { url, viewport: ctx.profile.name, category: 'accessibility' };
 			if (structure.focusables > 2 && !reached.size) candidates.push(candidate({ ...base, detector: 'keyboard.no_focus', severity: 'high', confidence: 0.8, title: 'Keyboard users cannot reach any control', actual: `Pressing Tab ${stops.length} times never focused an element, although ${structure.focusables} focusable elements are visible.`, expected: 'Tab moves focus through the page\'s controls.', steps: [`Open ${url}`, 'Press Tab repeatedly'], data: { key: url } }));
 			const tail = stops.slice(-8).map(stop => stop.key);
-			if (structure.focusables > 4 && tail.length === 8 && new Set(tail).size === 1 && tail[0]) candidates.push(candidate({ ...base, detector: 'keyboard.trap', severity: 'high', confidence: 0.75, title: 'Keyboard focus gets trapped', actual: `Focus stayed on ${tail[0]} for the last 8 Tab presses.`, expected: 'Tab keeps moving through the page.', steps: [`Open ${url}`, 'Press Tab 20+ times'], data: { key: url } }));
+			if (structure.focusables > 4 && tail.length === 8 && new Set(tail).size === 1 && tail[0]) {
+				const stuck = await page.evaluateHandle(() => document.activeElement);
+				try {
+					await page.keyboard.press('Shift+Tab');
+					await page.waitForTimeout(50);
+					if (await stuck.evaluate(el => document.hasFocus() && document.activeElement === el)) {
+						candidates.push(candidate({ ...base, detector: 'keyboard.trap', severity: 'high', confidence: 0.75, title: 'Keyboard focus gets trapped', actual: `Focus stayed on ${tail[0]} for the last 8 Tab presses and when reversing with Shift+Tab.`, expected: 'Keyboard users can move focus away from the control.', steps: [`Open ${url}`, 'Press Tab repeatedly, then Shift+Tab'], data: { key: url } }));
+					}
+				} finally { await stuck.dispose(); }
+			}
 			const focused = stops.filter(stop => stop.tag !== 'body');
 			const invisible = focused.filter(stop => !stop.ring);
 			if (focused.length >= 4 && invisible.length / focused.length > 0.6) candidates.push(candidate({ ...base, detector: 'keyboard.focus_invisible', severity: 'medium', confidence: 0.55, title: 'Keyboard focus is not visible on most controls', actual: `${invisible.length} of ${focused.length} focused controls showed no outline or focus ring (e.g. ${invisible.slice(0, 3).map(stop => stop.key).join(', ')}).`, expected: 'Every focused control shows a visible focus indicator (WCAG 2.4.7).', steps: [`Open ${url}`, 'Press Tab and watch the focused control'], data: { key: url } }));
@@ -76,25 +86,41 @@ async function history(ctx, scenario) {
 	const evidence = [];
 	const candidates = [];
 	if (urls.length < 2) return { candidates, tested: 0, evidence: ['Only one page was available; back/forward needs two.'], notApplicable: 'Only one page is reachable.' };
-	await withPage(ctx, urls[0], {}, async (page, log) => {
-		for (const url of urls.slice(1)) await ctx.browser.goto(page, url, log, { quietMs: 600 }).catch(() => {});
-		const expectBack = [...urls].reverse().slice(1);
-		const seen = [];
-		for (const expected of expectBack) {
-			await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
-			await ctx.browser.settle(page, { quietMs: 400 });
-			seen.push({ expected, actual: page.url() });
+	return withPage(ctx, urls[0], {}, async (page, log) => {
+		const visited = [];
+		const origin = new URL(urls[0]).origin;
+		const gap = reason => ({ candidates, tested: 0, evidence, inconclusive: reason });
+		const destination = () => {
+			const url = reviewUrl(page.url());
+			if (url && new URL(url).origin === origin && !ctx.isLoginUrl?.(url)) return url;
+		};
+		const route = url => url.slice(origin.length);
+		for (const [i, target] of urls.entries()) {
+			if (!timeLeft(ctx)) return gap('Time expired while recording the history path.');
+			if (i) await ctx.browser.goto(page, target, log, { quietMs: 600 });
+			const actual = destination();
+			if (!actual) return gap('Navigation reached sign-in or left the test origin.');
+			evidence.push(`Opened ${pathOf(target)} and landed on ${route(actual)}.`);
+			if (actual === visited.at(-1)) return gap('Two consecutive targets resolved to the same route.');
+			visited.push(actual);
 		}
-		await page.goForward({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
-		await ctx.browser.settle(page, { quietMs: 400 });
-		seen.push({ expected: urls[1], actual: page.url() });
-		const wrong = seen.filter(item => item.actual.split('#')[0] !== item.expected.split('#')[0] && !ctx.isLoginUrl?.(item.actual));
-		evidence.push(`Visited ${urls.map(pathOf).join(' → ')}, then back ×${expectBack.length} and forward ×1: ${seen.map(item => pathOf(item.actual)).join(', ')}.`);
-		if (wrong.length) candidates.push(candidate({ detector: 'state.history_mismatch', category: 'navigation', severity: 'medium', confidence: 0.7, url: urls[0], viewport: ctx.profile.name, title: 'Back/forward lands on the wrong page', actual: wrong.map(item => `expected ${pathOf(item.expected)}, got ${pathOf(item.actual)}`).join('; '), expected: 'The browser history restores each previous page.', steps: [...urls.map(url => `Open ${url}`), 'Press Back, then Forward'], data: { key: urls.join('|') } }));
-		const errors = log.pageErrors.length;
-		if (errors) evidence.push(`${errors} JavaScript error(s) during history navigation (reported by the page audit).`);
+		const moves = visited.slice(0, -1).reverse().map(expected => ({ direction: 'Back', expected }));
+		for (const expected of visited.slice(1)) moves.push({ direction: 'Forward', expected });
+		const wrong = [];
+		for (const { direction, expected } of moves) {
+			if (!timeLeft(ctx)) return gap('Time expired before the history walk finished.');
+			await page[`go${direction}`]({ waitUntil: 'domcontentloaded', timeout: 15000 });
+			await ctx.browser.settle(page, { quietMs: 400 });
+			const actual = destination();
+			if (!actual) return gap('History navigation reached sign-in or left the test origin.');
+			const observation = `${direction}: expected ${route(expected)}, reached ${route(actual)}.`;
+			evidence.push(observation);
+			if (actual !== expected) wrong.push(observation);
+		}
+		if (wrong.length) candidates.push(candidate({ detector: 'state.history_mismatch', category: 'navigation', severity: 'medium', confidence: 0.7, url: urls[0], viewport: ctx.profile.name, title: 'Back/forward lands on the wrong page', actual: wrong.join(' '), expected: 'The browser history restores each visited page.', steps: [...urls.map(url => `Open ${url}`), ...moves.map(move => `Press ${move.direction}`)], data: { key: urls.join('|') } }));
+		if (log.pageErrors.length) evidence.push(`${log.pageErrors.length} JavaScript error(s) during history navigation (reported by the page audit).`);
+		return { candidates, tested: 1, evidence };
 	});
-	return { candidates, tested: 1, evidence };
 }
 
 /** Reload and second-tab persistence, including the signed-in session. */

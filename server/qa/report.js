@@ -102,6 +102,22 @@ export function buildReport({ session, findings, dismissed, coverage, limitation
 			fieldInspections: (session.hybrid?.plan?.scenarios ?? []).flatMap(scenario =>
 				(scenario.fieldInspections ?? []).map(field => ({ ...field, initialViewVerified: scenario.initialViewVerified }))),
 			formSaveGaps,
+			...(session.domIntelPhaseReports?.functional?.length ? {
+				interactionChecks: session.domIntelPhaseReports.functional.flatMap(run =>
+					(run.steps ?? []).slice(0, 300).map(step => ({
+						control: step.selector || step.evidenceRecord?.dom?.selector || step.elementId,
+						action: step.interactionType, status: step.status,
+						expectation: step.expected?.kind === 'disclosure' ? `toggle visibility of #${step.expected.target}` : step.expected?.state || step.expected?.kind,
+						observed: step.errorDetails || step.actual
+					})))
+			} : {}),
+			...(session.domIntelPhaseReports?.dynamic?.length ? {
+				motionChecks: session.domIntelPhaseReports.dynamic.map(run => ({
+					status: run.status, animations: run.summary?.animationEvents ?? 0,
+					samples: run.summary?.renderingObservations ?? 0, findings: run.summary?.findings ?? 0,
+					observations: (run.findings ?? []).slice(0, 30).map(finding => [finding.selector, finding.actual].filter(Boolean).join(' · '))
+				}))
+			} : {}),
 			runtimeDiagnostics: session.hybrid?.runtimeDiagnostics,
 			domCaseEvidence: session.hybrid?.domCaseEvidence,
 			formValidation: session.hybrid?.pageReview?.formValidation ?? [],

@@ -73,6 +73,7 @@ export function compareSnapshots(previous, current, { noiseRules, thresholds = D
 
 	const changes = [];
 	const ambiguous = [];
+	const animationMotion = [];
 
 	for (const previousDocument of previousFingerprinted.documents) {
 		const currentDocument = currentFingerprinted.documents.find(doc => doc.frameId === previousDocument.frameId)
@@ -181,13 +182,29 @@ export function compareSnapshots(previous, current, { noiseRules, thresholds = D
 		}
 
 		// Diff phase for matched pairs.
+		// The snapshot is in tree order. Carry only measured translation through
+		// matched parents, so nested icons/text moving with a control stay linked.
+		const motionByIndex = new Map();
+		for (const previousElement of previousDocument.elements) {
+			const currentElement = matched.get(previousElement);
+			if (!currentElement) continue;
+			let motion = expectedMotion(previousElement, currentElement);
+			if (!motion && !previousElement.activeMotion && !currentElement.activeMotion) {
+				const parent = motionByIndex.get(previousElement.parentIndex);
+				if (parent && parent.currentIndex === currentElement.parentIndex) motion = { ...parent, widthDelta: 0 };
+			}
+			if (explainsBounds(motion, previousElement.bounds, currentElement.bounds)) {
+				motionByIndex.set(previousElement.nodeIndex, { ...motion, currentIndex: currentElement.nodeIndex });
+			}
+		}
 		for (const [previousElement, currentElement] of matched) {
+			const motion = motionByIndex.get(previousElement.nodeIndex);
 			changes.push(...diffPair(previousElement, currentElement, {
 				previousSnapshotId: previous.snapshotId,
 				currentSnapshotId: current.snapshotId,
 				frameId: previousDocument.frameId,
 				thresholds: effective,
-				noise,
+				noise, motion, animationMotion,
 			}));
 		}
 
@@ -235,6 +252,7 @@ export function compareSnapshots(previous, current, { noiseRules, thresholds = D
 		currentSnapshotId: current.snapshotId ?? null,
 		changes,
 		counts: countChanges(changes),
+		animationMotion,
 		contentHash: currentHash,
 		ambiguous: ambiguous.map(entry => ({
 			kind: entry.kind,
@@ -317,7 +335,12 @@ function diffPair(previousElement, currentElement, context) {
 			changes.push({ ...base, changeType: 'parent-child-change', changedProperties: ['parentIndex'], previousValue: previousElement.parentIndex ?? null, newValue: currentElement.parentIndex ?? null });
 		}
 		// 7. Dimension/position change (bounds, rectPx threshold)
-		if (positionChanged) {
+		if (positionChanged && context.motion) {
+			context.animationMotion.push({
+				frameId: base.frameId, fingerprint: { primary: base.fingerprint?.primary, hash: base.fingerprint?.hash },
+				animationName: context.motion.name, previousBounds: previousElement.bounds, currentBounds: currentElement.bounds,
+			});
+		} else if (positionChanged) {
 			changes.push({ ...base, changeType: 'dimension-position-change', changedProperties: ['bounds'], previousValue: previousElement.bounds, newValue: currentElement.bounds });
 		}
 	}
@@ -485,6 +508,55 @@ function styleChangedBeyondThreshold(name, previousValue, newValue, thresholds) 
 	return String(previousValue) !== String(newValue);
 }
 
+// Only attribute motion when the declared keyframes and the observed displacement agree.
+// A simultaneous independent change in position or size stays in the layout report.
+function expectedMotion(before, after) {
+	const a = before.activeMotion;
+	const b = after.activeMotion;
+	if (!a || !b || a.name !== b.name || a.props.join() !== b.props.join() ||
+		before.parentIndex !== after.parentIndex || !before.bounds || !after.bounds) return null;
+	let dx = 0;
+	let dy = 0;
+	let widthDelta = 0;
+	for (const prop of b.props) {
+		if (prop === 'transform') {
+			const prev = translation(before.styles.transform);
+			const next = translation(after.styles.transform);
+			if (!prev || !next) return null;
+			dx += next[0] - prev[0];
+			dy += next[1] - prev[1];
+		} else {
+			const key = prop === 'marginLeft' ? 'margin-left' : 'margin-top';
+			const from = before.styles[key];
+			const to = after.styles[key];
+			if (![from, to].every(value => /^-?[\d.]+px$/.test(value))) return null;
+			const delta = parseFloat(to) - parseFloat(from);
+			if (prop === 'marginLeft') {
+				dx += delta;
+				widthDelta = -delta;
+			} else dy += delta;
+		}
+	}
+	return dx || dy ? { name: b.name, dx, dy, widthDelta } : null;
+}
+
+function translation(value) {
+	if (value === undefined || value === 'none') return [0, 0];
+	const match = /^matrix\(([^)]+)\)$/.exec(value);
+	if (!match) return null;
+	const parts = match[1].split(',').map(Number);
+	if (parts.length !== 6 || !parts.every(Number.isFinite) || parts.slice(0, 4).join() !== '1,0,0,1') return null;
+	return parts.slice(4);
+}
+
+function explainsBounds(motion, before, after) {
+	if (!motion || !before || !after) return false;
+	const near = (a, b) => Math.abs(a - b) < 1;
+	const width = after.width - before.width;
+	return near(after.x - before.x, motion.dx) && near(after.y - before.y, motion.dy) &&
+		near(after.height, before.height) && (near(width, 0) || near(width, motion.widthDelta));
+}
+
 function boundsMoved(previousBounds, currentBounds, rectPx) {
 	if (!previousBounds || !currentBounds) return Boolean(previousBounds) !== Boolean(currentBounds);
 	const dx = Math.abs((previousBounds.x ?? 0) - (currentBounds.x ?? 0));
@@ -511,7 +583,7 @@ function contentHash(snapshot) {
 			elements: (doc.elements ?? []).map(element => [
 				element.nodeName, element.nodeIndex, JSON.stringify(element.attributes ?? {}),
 				textSlice(element), element.inputValue ?? null, element.parentIndex ?? null,
-				JSON.stringify(element.styles ?? {}), JSON.stringify(element.bounds ?? null),
+				JSON.stringify(element.styles ?? {}), JSON.stringify(element.bounds ?? null), JSON.stringify(element.activeMotion ?? null),
 			]),
 		}));
 		return createHash('sha256').update(JSON.stringify(relevant)).digest('hex').slice(0, 32);

@@ -309,6 +309,20 @@ test('S22: layout shift detected (content pushed down)', withPage('/layout-shift
 
 // ===================== 23–25: noise + no false positives =====================
 
+test('the full dynamic cycle reports an animation cut short on the target', withPage('/disappear', async ({ page, log }) => {
+	// Start the transition only after the sampler is listening so the test
+	// exercises the production watch window independently of browser startup.
+	await page.setContent('<style>#item{transition:opacity 4s}</style><button id="item">Summary</button>');
+	const cycle = reportCycle(page, log, { observeMs: 1600 });
+	await page.waitForFunction(() => window.__qaseRenderSampler?.state().samples > 0);
+	await page.locator('#item').evaluate(el => {
+		el.style.opacity = '0.4';
+		setTimeout(() => el.remove(), 700);
+	});
+	const { report } = await cycle;
+	assert.ok(report.findings.some(f => f.selector === '#item' && f.data?.defectKind === 'unexpected-disappearance'));
+}));
+
 test('S23: expected-noise page produces ZERO defect classifications', withPage('/expected-noise', async ({ page, log }) => {
 	const { report } = await reportCycle(page, log, { observeMs: 1500 });
 	const findings = (report.classifications ?? []).filter(c => c.finding === true);

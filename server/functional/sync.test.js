@@ -43,6 +43,15 @@ test('noRetry actions are never retried (irreversible/duplicating)', async () =>
 	assert.match(result.detail.reason, /not retried/);
 });
 
+test('a submit identified at dispatch is never retried after a timeout', async () => {
+	let calls = 0;
+	const result = await withSync(async () => { calls++; return verb({ detail: { noRetry: true } }); }, {
+		revalidate: async () => ({ found: true }),
+	});
+	assert.equal(calls, 1);
+	assert.equal(result.detail.retries, 0);
+});
+
 test('hard sync failures (stale, disconnected) are not retried', async () => {
 	let calls = 0;
 	const result = await withSync(async () => { calls++; return verb({ syncFailure: 'disconnected', error: 'Target closed' }); }, { revalidate: async () => ({ found: true }) });

@@ -214,6 +214,8 @@ export const fixtures = {
 		<button id="dup" class="shared">First duplicate</button>
 		<button id="dup" class="shared">Second duplicate</button>
 		<button class="shared">Third ambiguous</button>
+		<button data-testid="shared-action">First action</button>
+		<button data-testid="shared-action">Second action</button>
 	`, `
 		document.querySelectorAll('.shared').forEach((b, i) => b.addEventListener('click', () => { window.__qaseState.dupClicks = (window.__qaseState.dupClicks || 0) + 1; }));
 	`),

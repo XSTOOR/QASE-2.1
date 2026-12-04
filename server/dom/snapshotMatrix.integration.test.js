@@ -268,11 +268,24 @@ test('Phase 4.6 — 21-scenario validation matrix', { skip: !RUN, timeout: 300_0
 	await scenario({
 		id: '16', title: 'animation noise filtered',
 		pages: { '/': fixtures.animationPage() },
-		act: async (page, bridge) => { await page.waitForTimeout(600); await page.click('#real-change'); return bridge.captureAfterStep({ name: 'click', args: { ref: '#real-change' } }); },
-		assertResult: async ({ acted }) => {
+		act: async (page, bridge) => { await page.click('#real-change'); return bridge.captureAfterStep({ name: 'click', args: { ref: '#real-change' } }); },
+		assertResult: async ({ acted, page, bridge }) => {
 			const counts = acted?.comparison?.counts;
 			assert.ok((counts?.total ?? 0) >= 1, `real change detected past animation, got ${JSON.stringify(counts)}`);
-			assert.ok((counts?.['dimension-position-change'] ?? 0) === 0, `animation churn filtered, got ${JSON.stringify(counts)}`);
+			assert.equal(counts['dimension-position-change'], 0, JSON.stringify(counts));
+			const report = acted.comparison.diffReport;
+			assert.ok(report.animationMotion.some(m => m.fingerprint.primary === '#animated' && m.animationName === 'slide'));
+			assert.ok(report.changes.some(c => c.changeType === 'class-change'));
+			await page.locator('#animated').evaluate(el => {
+				el.getAnimations()[0].currentTime = 300;
+				el.style.position = 'relative';
+				el.style.top = '30px';
+			});
+			const shifted = await bridge.captureAfterStep({ name: 'click', args: { ref: '#real-change' } });
+			const layout = shifted.comparison.diffReport.changes.find(c =>
+				c.changeType === 'dimension-position-change' && c.fingerprint.primary === '#animated');
+			assert.ok(layout, 'the animated element still reports its independent layout shift');
+			assert.equal(layout.currentState.y - layout.previousState.y, 30);
 		},
 	});
 

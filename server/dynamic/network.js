@@ -16,6 +16,16 @@
 
 export const CORRELATION_WINDOW_MS = 5000;
 
+// Browser mutations carry epoch timestamps. Use the browser's receipt time
+// when available: the Node response callback can run after the page renders.
+export function responseTiming(request, fallbackTs, fallbackStart) {
+	const timing = request.timing?.();
+	if (timing?.startTime > 0 && Number.isFinite(timing.responseStart) && timing.responseStart >= 0) {
+		return { ts: Math.floor(timing.startTime + timing.responseStart), requestStartedAt: Math.floor(timing.startTime) };
+	}
+	return { ts: fallbackTs, requestStartedAt: fallbackStart };
+}
+
 /** Content-ish resource types worth correlating (never images/fonts/media). */
 const CONTENT_RESOURCE_TYPES = new Set(['document', 'xhr', 'fetch', 'script']);
 
@@ -37,7 +47,7 @@ export function isContentResponse(entry) {
 export function plausibleRenderFor(responseTs, groups, { windowMs = CORRELATION_WINDOW_MS, containers = null } = {}) {
 	if (responseTs === null || responseTs === undefined || !Array.isArray(groups)) return { group: null, ambiguous: false, reason: 'no-input' };
 	const after = groups
-		.filter(group => group?.startedAt !== null && group?.startedAt !== undefined && group.startedAt > responseTs)
+		.filter(group => group?.startedAt !== null && group?.startedAt !== undefined && group.startedAt >= responseTs)
 		.sort((a, b) => a.startedAt - b.startedAt);
 	const candidate = after[0] ?? null;
 	if (!candidate) return { group: null, ambiguous: false, reason: 'no-render-after-response' };

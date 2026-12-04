@@ -29,6 +29,33 @@ function snapshot(elements, { snapshotId = 'S1', documentURL = 'https://x.test/p
 
 function types(result) { return result.changes.map(c => c.changeType); }
 
+test('translation needs matching keyframes and geometry in both snapshots', () => {
+	const motion = { name: 'slide', props: ['transform'] };
+	const at = (x, y, activeMotion) => element({
+		bounds: { x, y, width: 100, height: 50 }, activeMotion,
+		styles: { transform: `matrix(1, 0, 0, 1, ${x}, 0)` },
+	});
+	const baseline = snapshot([at(0, 0, motion)]);
+	for (const [y, info, expectedLayout] of [[0, motion, 0], [12, motion, 1], [0, null, 1]]) {
+		const result = compareSnapshots(baseline, snapshot([at(30, y, info)], { snapshotId: 'S2' }));
+		assert.equal(result.counts['dimension-position-change'], expectedLayout);
+		assert.equal(result.animationMotion.length, 1 - expectedLayout);
+	}
+});
+
+test('descendants inherit proven translation but retain their own layout shifts', () => {
+	const tree = (x, y) => [
+		element({ nodeIndex: 0, parentIndex: null, activeMotion: { name: 'slide', props: ['marginLeft'] },
+			styles: { 'margin-left': x + 'px' }, bounds: { x, y: 0, width: 100, height: 50 } }),
+		element({ nodeIndex: 1, parentIndex: 0, attributes: { id: 'child' }, bounds: { x, y: 0, width: 8, height: 8 } }),
+		element({ nodeIndex: 2, parentIndex: 1, attributes: { id: 'icon' }, bounds: { x, y, width: 4, height: 4 } }),
+	];
+	const comparison = compareSnapshots(snapshot(tree(0, 0)), snapshot(tree(22, 12)));
+	assert.equal(comparison.animationMotion.length, 2);
+	const shifts = comparison.changes.filter(c => c.changeType === 'dimension-position-change');
+	assert.deepEqual(shifts.map(c => c.fingerprint.primary), ['#icon']);
+});
+
 test('identical snapshots short-circuit to a zero-diff result', () => {
 	const snap = snapshot([element()]);
 	const result = compareSnapshots(snap, snapshot([element()], { snapshotId: 'S2' }));

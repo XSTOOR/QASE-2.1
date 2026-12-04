@@ -18,13 +18,13 @@ export function attachDynamicMonitor({ enabled = false, session, runStore, brows
 	};
 
 	/** Runs one dynamic cycle against the run's current page. Fire-and-guarded. */
-	async function captureDynamic({ page, url } = {}) {
+	async function captureDynamic({ page, url, log } = {}) {
 		if (!page) return null;
 		try {
 			const report = await runDynamicTests({
 				session, runStore, page,
 				url: url ?? page.url?.(),
-				bridge: browser,
+				bridge: log ? { ...browser, log } : browser,
 				env,
 				repository,
 				artifactStore,

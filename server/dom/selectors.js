@@ -16,6 +16,28 @@ const CLASS_PATTERN = /^[A-Za-z_-][\w-]{0,40}$/;
 const GENERATED_CLASS = /^(is|has|css|jsx|sc|chakra|svelte)-|[\w-]*\d[\d\w]{5,}|^_?[a-z]*-_?[a-z0-9]{6,}/i;
 const UNSTABLE_ATTR = /^(data-(?:reactid|v-|svelte-|vueid)|ng-|aria-owns|formcontrolname)/i;
 
+/** Build positional context from every visited node, including non-interactive parents. */
+export function selectorContext(records) {
+	const byId = new Map();
+	const seenIds = new Set();
+	const duplicateIds = new Set();
+	const groups = new Map();
+	const siblingCounts = new Map();
+	for (const record of records) {
+		byId.set(record.elementId, record);
+		const id = record.attributes?.id;
+		if (id && seenIds.has(id)) duplicateIds.add(id);
+		if (id) seenIds.add(id);
+		const key = JSON.stringify([record.parentElementId, record.tagName]);
+		if (!groups.has(key)) groups.set(key, []);
+		groups.get(key).push(record.elementId);
+	}
+	for (const siblings of groups.values()) {
+		siblings.forEach((id, index) => siblingCounts.set(id, { sameTag: siblings.length, index }));
+	}
+	return { byId, duplicateIds, siblingCounts };
+}
+
 /** CSS selector for one element record (from extract.js) within page context. */
 export function buildCssSelector(element, context = {}) {
 	const tag = String(element.tagName || '').toLowerCase();
@@ -78,10 +100,13 @@ function buildPath(element, context) {
 		const sibling = raw;
 		if (sibling && sibling.sameTag > 1) part += `:nth-of-type(${sibling.index + 1})`;
 		parts.unshift(part);
-		node = node.parent;
+		node = node.parent ?? context.byId?.get(node.parentElementId);
 		depth++;
 	}
 	if (!parts.length) return String(element.tagName || '*').toLowerCase();
+	// A sibling index is relative to its parent. Without this anchor a
+	// first button inside a dialog also matches a first button under body.
+	if (node?.tagName === 'body' && parts[0].includes(':nth-of-type(')) parts.unshift('body');
 	return parts.join(' > ');
 }
 

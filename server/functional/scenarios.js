@@ -48,7 +48,7 @@ const TEMPLATES = Object.freeze({
 		{ interaction: 'radio-group', title: 'Group exclusive selection', expected: { kind: 'selection', exclusive: true } },
 	],
 	form: [
-		{ interaction: 'validation', title: 'Required and format validation', expected: null },
+		{ interaction: 'validation', title: 'Native validation of empty required fields', expected: { kind: 'empty-required-fields' } },
 	],
 	tab: [
 		{ interaction: 'content-switch', title: 'Tab panel switch', expected: null },
@@ -141,11 +141,25 @@ function applicableTo(element, interaction) {
 function newScenario(element, template, { reason, applicability, cases = [] } = {}) {
 	scenarioSeq += 1;
 	const approved = matchTestCase(element, cases);
-	const expected = approved?.expected ?? template.expected ?? null;
+	const controls = element.attributes?.['aria-controls'];
+	const disclosure = template.interaction === 'click' && controls && !/\s/.test(controls) &&
+		(element.attributes?.['aria-expanded'] !== undefined || element.attributes?.['aria-haspopup'] === 'dialog');
+	let derived = template.expected;
+	if (template.interaction === 'click' && element.raw?.interactionState?.labelsTextField) derived = { kind: 'label-focus' };
+	if (disclosure) derived = { kind: 'disclosure', target: controls };
+	if (template.interaction === 'type-invalid' && ['email', 'url'].includes(element.inputType)) {
+		derived = { kind: 'native-type-mismatch' };
+	}
+	if (template.interaction === 'readonly-disabled' && element.tagName === 'input') {
+		derived = { kind: 'editability', enabled: element.enabled, readonly: element.readonly };
+	}
+	const expected = approved?.expected ?? derived ?? null;
 	return {
 		scenarioId: `fs-${scenarioSeq}`,
 		elementId: element.elementId,
 		elementType: element.elementType,
+		tagName: element.tagName,
+		inputType: element.inputType,
 		accessibleName: element.accessibleName,
 		cssSelector: element.cssSelector,
 		xpathSelector: element.xpathSelector,
@@ -154,7 +168,7 @@ function newScenario(element, template, { reason, applicability, cases = [] } = 
 		interactionType: template.interaction,
 		title: template.title,
 		expected,
-		expectedSource: approved ? 'test-case' : (template.expected ? 'dom-derived' : 'observation'),
+		expectedSource: approved ? 'test-case' : (expected ? 'dom-derived' : 'observation'),
 		requiresValidation: expected === null || expected === undefined,
 		applicability: reason ?? applicability ?? null,
 		testCaseId: approved?.id ?? null,

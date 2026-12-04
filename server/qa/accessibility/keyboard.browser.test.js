@@ -1,13 +1,25 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import path from 'node:path';
-import { chromium } from 'playwright';
+
+import { chromium, firefox } from 'playwright';
 import { runKeyboardWalk, runActivationChecks } from './keyboard.js';
 import { checkFocusIndicators, checkModalFocusContainment } from './focus.js';
 
-const DIR = path.dirname(fileURLToPath(import.meta.url));
-const FIXTURE = 'file://' + path.join(DIR, 'fixtures/keyboard-fixture.html');
+
+const FIXTURE = new URL('./fixtures/keyboard-fixture.html', import.meta.url).href;
+
+test('Firefox can reverse out of the last tab stop', async () => {
+	const browser = await firefox.launch();
+	try {
+		const page = await browser.newPage();
+		await page.setContent('<button id="one">One</button><button id="two">Two</button>');
+		const walk = await runKeyboardWalk(page);
+		assert.equal(walk.status, 'completed');
+		assert.ok(walk.evidence.stops.some(s => s.key === 'Tab' && s.digest.id === 'two'));
+		assert.ok(walk.evidence.stops.some(s => s.key === 'Shift+Tab' && s.digest.id === 'one'));
+		assert.ok(!walk.findings.some(f => f.rule === 'keyboard.trap'));
+	} finally { await browser.close(); }
+});
 
 test('real page: trap, unreachable control, destructive skip, focus indicators', { timeout: 90000 }, async () => {
 	const browser = await chromium.launch();

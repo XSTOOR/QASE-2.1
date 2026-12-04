@@ -16,6 +16,7 @@ import { deriveLifecycleEvent } from './lifecycle.js';
 import { createDynamicNoiseFilter, parseCustomNoiseRules } from './noiseFilter.js';
 import { installSpaWatch, createSpaMonitor } from './spa.js';
 import { createAnimationMonitor } from './animation.js';
+import { readCssDeclared } from './animationScripts.js';
 import { correlateDelayedContent } from './network.js';
 import { installRenderSampler, readRenderSampler, sampleOnce } from './renderSampleScripts.js';
 import { analyzeRenderSamples } from './renderingDefects.js';
@@ -102,6 +103,17 @@ export async function runDynamicTests({ session, runStore, page, url, bridge, en
 		// ---- 2. Animation monitor (CDP + WAAPI + CSS, passive).
 		animationMonitor = createAnimationMonitor({ page, session, cdp, limits: { neverStartedTimeoutMs: opts.animationTimeoutMs } });
 		const animationStart = await animationMonitor.start();
+		// Capture the starting state before a short transition can finish.
+		// Only identified targets are sampled; cap the work on large pages.
+		const declared = await readCssDeclared(page).catch(() => ({ nodes: [] }));
+		const busyIds = await page.evaluate(() => [...document.querySelectorAll('[id][aria-busy="true"], [id][role="progressbar"], [id].spinner')].slice(0, 5).map(el => el.id));
+		const earlyIds = [...new Set([...busyIds, ...(declared.nodes ?? []).map(node => node.id)])]
+			.filter(id => typeof id === 'string' && /^[A-Za-z][\w-]*$/.test(id)).slice(0, 8);
+		const earlyScopes = earlyIds.map(id => ({ selector: '#' + id, label: 'initial-' + id }));
+		if (earlyScopes.length) {
+			samplerInstalled = Boolean(await installRenderSampler(page, { descriptors: earlyScopes, intervalMs: opts.renderSampleIntervalMs }));
+			if (samplerInstalled) await sampleOnce(page);
+		}
 
 		// ---- 3. Passive observation window: mutations + SPA + animations.
 		if (signal?.aborted) { report.status = DYNAMIC_STATUS.SKIPPED; report.reasons.push('Aborted before observation.'); return finalize(); }
@@ -206,13 +218,21 @@ export async function runDynamicTests({ session, runStore, page, url, bridge, en
 		}
 
 		// ---- 5. Rendering sampling on defect-suspect scopes.
-		const suspectScopes = deriveRenderScopes({ groups, noiseFilter });
+		const suspectScopes = [...earlyScopes, ...deriveRenderScopes({ groups, noiseFilter }).filter(scope => !earlyScopes.some(early => early.selector === scope.selector))];
+		let loadingObservations = [];
 		if (suspectScopes.length) {
 			try {
 				const descriptors = suspectScopes.map(s => ({ selector: s.selector, label: s.label }));
 				await installRenderSampler(page, { descriptors, intervalMs: opts.renderSampleIntervalMs });
 				samplerInstalled = true;
 				await waitAbortable(Math.min(opts.renderMaxSamples * opts.renderSampleIntervalMs, 3000), signal);
+				// Extend only for a still-visible loader and only when the browser
+				// can account for outstanding requests on this page.
+				const latest = await sampleOnce(page);
+				if (latest?.some(sample => sample.busy) && bridge?.pendingRequests?.(page) === 0) {
+					await waitAbortable(Math.max(0, 8200 - opts.observeMs - Math.min(opts.renderMaxSamples * opts.renderSampleIntervalMs, 3000)), signal);
+					await sampleOnce(page);
+				}
 				const read = await readRenderSampler(page);
 				if (read?.samples?.length) {
 					const byLabel = {};
@@ -220,9 +240,22 @@ export async function runDynamicTests({ session, runStore, page, url, bridge, en
 					for (const scope of suspectScopes) {
 						const samples = byLabel[scope.label] ?? [];
 						if (!samples.length) continue;
+						if (samples.at(-1).busy) {
+							const since = samples.findLastIndex(sample => !sample.busy) + 1;
+							loadingObservations.push({ presentSince: samples[since].t, selector: scope.selector, elementFingerprint: samples.at(-1).fingerprint });
+						}
 						const analysis = analyzeRenderSamples({ samples, context: { ...context, elementFingerprint: samples[0].fingerprint, limits: { sampleIntervalMs: opts.renderSampleIntervalMs } } });
 						report.summary.renderingObservations += 1;
 						for (const defect of analysis.defects ?? []) {
+							if (defect.type === 'unexpected-disappearance') {
+								const lastVisible = samples.findLastIndex(sample => sample.visible);
+								const last = samples[lastVisible];
+								const gone = samples[lastVisible + 1];
+								// A resolved spinner or a completed exit animation may
+								// legitimately disappear. Require an early cut-off.
+								if (!gone || last.busy || !(last.runningUntil > gone.t + opts.renderSampleIntervalMs)) continue;
+								defect.reason = `The element disappeared at least ${Math.floor(last.runningUntil - gone.t)} ms before its running animation was due to finish.`;
+							}
 							const classification = classifyDynamicObservation({
 								source: 'rendering',
 								defectKind: defect.type,
@@ -263,11 +296,12 @@ export async function runDynamicTests({ session, runStore, page, url, bridge, en
 		}
 
 		// ---- 7. Stuck states (loading health + hidden + detached + incomplete).
-		const loadingObservations = deriveLoadingObservations({ groups, page });
+		const pending = bridge?.pendingRequests?.(page);
+		if (typeof pending !== 'number') loadingObservations = [];
 		if (loadingObservations.length || (animationHarvest.records ?? []).length) {
 			const stuckRecords = deriveStuckStates({
 				loadingObservations,
-				inflight: null,
+				inflight: { count: pending },
 				responses: logEvents.filter(e => (e.status ?? 0) < 400),
 				lifecycleRecords: [],
 				animationRecords: animationHarvest.records ?? [],
@@ -282,6 +316,7 @@ export async function runDynamicTests({ session, runStore, page, url, bridge, en
 					defectKind: stuck.type === 'stuck-loading' ? stuck.classification : stuck.type,
 					details: {
 						reason: stuck.reason,
+						selector: stuck.selector,
 						elementFingerprint: stuck.elementFingerprint ?? null,
 						pageUrl: report.pageUrl,
 						...context,
@@ -341,8 +376,8 @@ export async function runDynamicTests({ session, runStore, page, url, bridge, en
 	function finalize() {
 		if (report.status === DYNAMIC_STATUS.FAILED) statuses.push(DYNAMIC_STATUS.FAILED);
 		report.completedAt = new Date().toISOString();
-		report.summary.classifications = report.classifications?.length ?? classifications.length;
 		report.classifications = classifications.slice(0, opts.maxEvents);
+		report.summary.classifications = report.classifications.length;
 		report.noiseRulesApplied = [...noiseRulesApplied];
 		report.evidence = evidenceCollector.records;
 		report.history = historyRef;
@@ -393,19 +428,7 @@ function fingerprintToSelector(fingerprint) {
 	return null;
 }
 
-function deriveLoadingObservations({ groups, page }) {
-	// Loading indicators observed via the grouped mutations: a group whose
-	// container fingerprint looks like a spinner/skeleton/loading scope.
-	const observations = [];
-	for (const group of groups) {
-		const fp = String(group.container ?? '');
-		if (!fp) continue;
-		if (/(spinner|skeleton|loading|busy|progress)/i.test(fp)) {
-			observations.push({ presentSince: group.startedAt, busyAria: null, classes: [], selector: fingerprintToSelector(fp), elementFingerprint: fp });
-		}
-	}
-	return observations;
-}
+
 
 async function settle(page, ms) {
 	try {

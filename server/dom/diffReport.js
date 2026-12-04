@@ -58,6 +58,7 @@ export function buildDiffReport(comparison, context = {}) {
 		comparisonStatus: comparison?.status ?? 'failed',
 		summaryLines: Object.freeze(summaryLines(categoryCounts, classifiedCounts, comparison?.reason)),
 		changes: Object.freeze(changes.map(changeDetail)),
+		animationMotion: Object.freeze(comparison?.animationMotion ?? []),
 		reason: comparison?.reason ?? null,
 		shortCircuited: comparison?.shortCircuited ?? false,
 	};

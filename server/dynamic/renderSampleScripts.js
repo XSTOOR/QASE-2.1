@@ -55,6 +55,12 @@ export const RENDER_SAMPLE_SCRIPT = String.raw`
         visible = style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) > 0 && rect && rect.width > 0 && rect.height > 0;
       }
       var fp = fingerprintOf(el);
+      var runningUntil = null;
+      for (var animation of (el.getAnimations ? el.getAnimations() : [])) {
+        if (animation.playState !== 'running' || !(animation.playbackRate > 0)) continue;
+        var remaining = (animation.effect.getComputedTiming().endTime - animation.currentTime) / animation.playbackRate;
+        if (Number.isFinite(remaining) && remaining > 0) runningUntil = Math.max(runningUntil || 0, t + remaining);
+      }
       entry.lastFingerprint = fp;
       batch.push({
         scopeIndex: i,
@@ -62,6 +68,8 @@ export const RENDER_SAMPLE_SCRIPT = String.raw`
         t: t,
         present: true,
         visible: visible,
+        busy: visible && el.matches('[aria-busy="true"], [role="progressbar"], .spinner:not([aria-busy="false"])'),
+        runningUntil: runningUntil,
         opacity: style ? Math.round(Number(style.opacity) * 1000) / 1000 : null,
         visibility: style ? String(style.visibility) : null,
         rect: rect,

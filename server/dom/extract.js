@@ -72,7 +72,7 @@ const COLLECT_SCRIPT = `(limit => {
           if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) < 0.05) return false;
           return rect.width > 1 && rect.height > 1;
         })(),
-        disabled: node.disabled === true,
+        disabled: node.matches(':disabled'),
         readonly: node.readOnly === true,
         required: node.required === true,
         checked: typeof node.checked === 'boolean' ? node.checked : undefined,
@@ -116,6 +116,8 @@ const COLLECT_SCRIPT = `(limit => {
         } catch { return false; }
       })(),
       labelFor: node.getAttribute('for') || '',
+      labelsTextField: node.tagName === 'LABEL' && (node.control?.tagName === 'TEXTAREA' ||
+        node.control?.tagName === 'INPUT' && ['text', 'email', 'url', 'search', 'tel', 'password'].includes(node.control.type)),
       shadowRoot: Boolean(node.shadowRoot),
       href: node.getAttribute('href') || '',
       src: node.getAttribute('src') || '',
@@ -205,7 +207,7 @@ function assembleRecord(raw) {
 		viewportRect: raw.viewportRect,
 		computed: raw.computed,
 		visibilityState: visibilityStateOf(raw),
-		interactionState: interactionState({ ...raw.state, visible: visibilityStateOf(raw) === 'visible' }),
+		interactionState: { ...interactionState({ ...raw.state, visible: visibilityStateOf(raw) === 'visible' }), ...(raw.labelsTextField ? { labelsTextField: true } : {}) },
 		aria: {
 			role: raw.role || undefined,
 			label: valueSensitive ? '' : raw.ariaLabel || undefined,

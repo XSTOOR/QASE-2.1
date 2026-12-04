@@ -194,7 +194,7 @@ export function runDomSnapshotMonitor({
 			return { status: 'skipped', reason: comparison.reason ?? 'comparison skipped', counts: comparison.counts };
 		}
 		// Skip storing diff reports for zero-change comparisons.
-		if (comparison.status === 'completed' && (comparison.counts?.total ?? 0) === 0) {
+		if (comparison.status === 'completed' && (comparison.counts?.total ?? 0) === 0 && !comparison.animationMotion?.length) {
 			return { status: 'completed', zeroDiff: true, counts: comparison.counts };
 		}
 		try {
@@ -316,7 +316,7 @@ function contentHashOf(snapshot) {
 	if (!snapshot || !snapshot.documents) return null;
 	const parts = (snapshot.documents ?? []).map(doc =>
 		`${doc.frameId ?? ''}|${doc.documentURL ?? ''}|${(doc.elements ?? []).map(element =>
-			`${element.nodeName ?? ''}:${JSON.stringify(element.attributes ?? {})}:${element.textValue ?? ''}:${element.parentIndex ?? ''}:${JSON.stringify(element.bounds ?? null)}:${JSON.stringify(element.styles ?? {})}`).join(',')}`);
+			`${element.nodeName ?? ''}:${JSON.stringify(element.attributes ?? {})}:${element.textValue ?? ''}:${element.parentIndex ?? ''}:${JSON.stringify(element.bounds ?? null)}:${JSON.stringify(element.styles ?? {})}:${JSON.stringify(element.activeMotion ?? null)}`).join(',')}`);
 	return createHash('sha256').update(parts.join('§')).digest('hex').slice(0, 32);
 }
 

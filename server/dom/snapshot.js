@@ -27,7 +27,7 @@ export const DEFAULT_SNAPSHOT_LIMITS = Object.freeze({
 
 export const DEFAULT_CSS_PROPS = Object.freeze([
 	'display', 'visibility', 'opacity', 'position',
-	'width', 'height',
+	'width', 'height', 'animation-name', 'transform',
 	'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
 	'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
 	'font-size', 'font-weight', 'color', 'background-color',
@@ -87,7 +87,8 @@ export async function captureSnapshot({
 		return makeResult(base, SNAPSHOT_STATUS.FAILED, outcome.reason ?? 'DOMSnapshot.captureSnapshot did not complete.', outcome.code, { navigation: fatal });
 	}
 
-	const decoded = decodeSnapshot(outcome.result, { cssProps: styles, limits: effectiveLimits });
+	const motion = await readSnapshotMotion(page, outcome.result, styles);
+	const decoded = decodeSnapshot(outcome.result, { cssProps: styles, limits: effectiveLimits, motion });
 	const approxBytes = estimateBytes(decoded);
 	const truncated = decoded.counts.discovered > effectiveLimits.maxNodes || approxBytes > effectiveLimits.maxBytes;
 	const reason = truncated
@@ -103,6 +104,42 @@ export async function captureSnapshot({
 	});
 }
 
+// Associate running keyframes with captured light-DOM nodes by their element path.
+// Missing evidence (including a navigation between reads) keeps the ordinary layout diff.
+async function readSnapshotMotion(page, payload, styles) {
+	const doc = payload?.documents?.[0];
+	const nameIndex = styles.indexOf('animation-name');
+	if (!page?.evaluate || nameIndex < 0 || !doc?.layout?.styles?.some(row => {
+		const name = payload.strings[row[nameIndex]];
+		return name && name !== 'none';
+	})) return null;
+	const url = payload.strings[doc.documentURL];
+	const targets = await page.evaluate(snapshotUrl => {
+		if (location.href !== snapshotUrl) return [];
+		const entries = [];
+		for (const animation of document.getAnimations().slice(0, 200)) {
+			const effect = animation.effect;
+			const target = effect?.target;
+			if (!animation.animationName || animation.playState !== 'running' || animation.playbackRate === 0 ||
+				effect.getComputedTiming().progress === null || effect.getTiming().iterations !== Infinity ||
+				effect.pseudoElement || target?.getRootNode() !== document) continue;
+			const frames = effect.getKeyframes();
+			const props = ['marginLeft', 'marginTop', 'transform'].filter(key =>
+				new Set(frames.map(frame => frame[key]).filter(value => value !== undefined)).size > 1);
+			if (!props.length) continue;
+			const path = [];
+			for (let node = target; node; node = node.parentElement) {
+				let index = 0;
+				for (let sibling = node.previousElementSibling; sibling; sibling = sibling.previousElementSibling) index++;
+				path.push(index);
+			}
+			entries.push([path.reverse().join('/'), { tag: target.tagName, name: animation.animationName, props }]);
+		}
+		return entries;
+	}, url).catch(() => []);
+	return Array.isArray(targets) && targets.length ? new Map(targets) : null;
+}
+
 /**
  * Decodes a CDP captureSnapshot payload into per-document element records.
  * Pure — no page, fully stub-testable. Shapes (protocol.d.ts):
@@ -116,7 +153,7 @@ export async function captureSnapshot({
  *   ArrayOfStrings[] (computed-style string indices, one per computedStyles
  *   entry in request order), bounds: Rectangle[] ([x,y,w,h]).
  */
-export function decodeSnapshot(payload = {}, { cssProps = DEFAULT_CSS_PROPS, limits = DEFAULT_SNAPSHOT_LIMITS } = {}) {
+export function decodeSnapshot(payload = {}, { cssProps = DEFAULT_CSS_PROPS, limits = DEFAULT_SNAPSHOT_LIMITS, motion = null } = {}) {
 	const strings = Array.isArray(payload.strings) ? payload.strings : [];
 	const documents = Array.isArray(payload.documents) ? payload.documents : [];
 	const decodeNotes = [];
@@ -153,6 +190,9 @@ export function decodeSnapshot(payload = {}, { cssProps = DEFAULT_CSS_PROPS, lim
 		}
 	}
 
+	const indexMotion = motion && outDocuments.length === 0;
+	const ordinals = [];
+	const nextChild = new Map();
 	for (let i = 0; i < nodeNameCount; i++) {
 			if (counts.elements >= limits.maxNodes) { limitHit = true; break; }
 			const nodeName = resolve(strings, nodes.nodeName?.[i], decodeNotes, i) ?? '';
@@ -172,6 +212,19 @@ export function decodeSnapshot(payload = {}, { cssProps = DEFAULT_CSS_PROPS, lim
 			const attributes = redactAttributes(rawAttributes, { inputType });
 			const layoutEntry = layoutByNode.get(i);
 
+			let activeMotion;
+			if (indexMotion && nodeType === 1) {
+				const ordinal = nextChild.get(parentIndex) ?? 0;
+				nextChild.set(parentIndex, ordinal + 1);
+				ordinals[i] = ordinal;
+				const name = layoutEntry?.styles?.['animation-name'];
+				if (name && name !== 'none') {
+					const path = [];
+					for (let n = i; ordinals[n] !== undefined; n = nodes.parentIndex[n]) path.push(ordinals[n]);
+					const entry = motion.get(path.reverse().join('/'));
+					if (entry && entry.tag === nodeName && entry.name === name) activeMotion = entry;
+				}
+			}
 			const rawText = (nodeType === 3)
 				? resolve(strings, nodes.nodeValue?.[i], decodeNotes, i) // text nodes carry their own text
 				: (rareString(nodes.textValue, i, strings, decodeNotes) ?? textByParent.get(i) ?? null);
@@ -190,6 +243,7 @@ export function decodeSnapshot(payload = {}, { cssProps = DEFAULT_CSS_PROPS, lim
 				textValue: cap(derivedText),
 				inputValue: sensitive ? undefined : cap(rareString(nodes.inputValue, i, strings, decodeNotes)),
 				inputChecked: rareBoolean(nodes.inputChecked, i),
+				...(activeMotion ? { activeMotion } : {}),
 				bounds: layoutEntry?.bounds ?? null,
 				styles: layoutEntry?.styles ?? {},
 			}));
@@ -229,6 +283,7 @@ function buildLayoutIndex(layout, { cssProps, strings, decodeNotes }) {
 		for (let prop = 0; prop < cssProps.length; prop++) {
 			const stringIndex = styleIndices[prop];
 			const value = stringIndex === undefined || stringIndex === null ? null : resolve(strings, stringIndex, decodeNotes, domIndex);
+			if (value === 'none' && ['animation-name', 'transform'].includes(cssProps[prop])) continue;
 			if (value !== null) styles[cssProps[prop]] = value;
 		}
 		const rect = layout.bounds?.[i];

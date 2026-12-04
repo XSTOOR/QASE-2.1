@@ -677,6 +677,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		observeRuntime,
 		plan,
 		engine: engine.id,
+		pendingRequests: page => pageRequests.get(page)?.size,
 		version: browser.version(),
 		origins,
 		inScope: url => originAllowed(url, origins),

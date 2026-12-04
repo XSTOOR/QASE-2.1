@@ -36,6 +36,8 @@ export function checkStuckLoading({ observation, inflight, failedResponses = [],
 	if (record.classification === 'legitimate-wait' || record.classification === 'waiting') return null;
 	return {
 		type: 'stuck-loading',
+		selector: observation.selector,
+		elementFingerprint: observation.elementFingerprint,
 		classification: record.classification,
 		presentMs: record.presentMs,
 		classes: record.classes,

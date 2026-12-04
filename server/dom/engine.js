@@ -16,7 +16,7 @@
 import { createOperationalLogger } from '../operationalLogger.js';
 import { extractDomHierarchy } from './extract.js';
 import { filterInventory } from './filter.js';
-import { buildCssSelector, buildXPath, validateSelectors, selectorReliability } from './selectors.js';
+import { selectorContext, buildCssSelector, buildXPath, validateSelectors, selectorReliability } from './selectors.js';
 import { identificationDiagnostics } from './diagnostics.js';
 import { enumerateFrames, inspectFrame } from './frames.js';
 import { inspectShadowDom } from './shadow.js';
@@ -99,21 +99,11 @@ export async function runDomInspection({ session, runStore, bridge, page, url, l
 	// validation pass had nothing to count (records carry no cssSelector from
 	// extraction) and every element was left "unvalidated" — a real gap that
 	// hid ambiguous/duplicate-selector diagnostics.
+	const context = selectorContext(extraction?.records ?? []);
 	if (!criticalFailure && inventory) {
-		const duplicateIds = new Set();
-		const idOwners = new Map();
 		for (const record of inventory.inventory) {
-			const id = record.attributes?.id;
-			if (!id) continue;
-			const owners = idOwners.get(id) ?? [];
-			owners.push(record.elementId);
-			idOwners.set(id, owners);
-		}
-		for (const [id, owners] of idOwners) if (owners.length > 1) duplicateIds.add(id);
-		const siblingCounts = new Map();
-		for (const record of inventory.inventory) {
-			record.cssSelector = buildCssSelector(record, { duplicateIds, siblingCounts }).selector;
-			record.xpathSelector = buildXPath(record, { duplicateIds, siblingCounts })?.selector ?? '';
+			record.cssSelector = buildCssSelector(record, context).selector;
+			record.xpathSelector = buildXPath(record, context)?.selector ?? '';
 		}
 	}
 	const validation = criticalFailure ? new Map() : await validateSelectors(page, inventory?.inventory ?? [], { sample: effectiveLimits.sample }).catch(() => new Map());
@@ -138,7 +128,7 @@ export async function runDomInspection({ session, runStore, bridge, page, url, l
 	// linked to their host) — with a host lookup by selector so linkage survives.
 	const shadowRecords = criticalFailure ? [] : flattenShadowRecords(shadowResults.shadowTrees, extraction.records);
 	const elementRecords = [...inventoryRecords, ...shadowRecords].map((record, index) => assembleElementRecord({
-		record, projectId, runId, pageUrl: url, frameId: record.frameId ?? 'main', inspectionId, seq: index + 1, validation,
+		record, projectId, runId, pageUrl: url, frameId: record.frameId ?? 'main', inspectionId, seq: index + 1, validation, context,
 	}));
 	const summary = criticalFailure ? null : createInspectionSummary({
 		projectId, runId, pageUrl: url, frameId: 'main', inspectionId,
@@ -235,9 +225,10 @@ function seqOf(session) {
 	return prior + 1;
 }
 
-function assembleElementRecord({ record, projectId, runId, pageUrl, frameId, inspectionId, seq, validation }) {
-	const css = buildCssSelector(record, { duplicateIds: new Set(), siblingCounts: new Map() });
-	const xpath = buildXPath(record, { duplicateIds: new Set(), siblingCounts: new Map() });
+function assembleElementRecord({ record, projectId, runId, pageUrl, frameId, inspectionId, seq, validation, context }) {
+	const scope = record.shadowHostSelector ? {} : context;
+	const css = buildCssSelector(record, scope);
+	const xpath = buildXPath(record, scope);
 	const reliability = selectorReliability(record, validation.get(record.elementId), css.strategy);
 	return createInspectionRecord({
 		projectId, runId, pageUrl, frameId,

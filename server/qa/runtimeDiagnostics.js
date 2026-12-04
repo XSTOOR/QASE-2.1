@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createTenantContext } from '../tenancy.js';
+import { responseTiming } from '../dynamic/network.js';
 import { candidate } from './findings.js';
 import { checkResponse, diagnosticPolicy, readDiagnosticConfig } from './runtimePolicy.js';
 
@@ -180,7 +181,7 @@ export function createRuntimeDiagnostics({ session, projectId = createTenantCont
 			entry.response = resp;
 			Object.assign(entry.event, { status: resp.status(), responseAt: Date.now() });
 			// The legacy detectors consume the same sanitized stream.
-			remember(log.responses, { url: entry.event.url, method: entry.event.method, status: resp.status(), resourceType: req.resourceType(), ts: entry.event.responseAt, eventId: entry.event.id, expected: entry.rule?.statuses?.includes(resp.status()) });
+			remember(log.responses, { url: entry.event.url, method: entry.event.method, status: resp.status(), resourceType: req.resourceType(), ...responseTiming(req, entry.event.responseAt, entry.event.ts), eventId: entry.event.id, expected: entry.rule?.statuses?.includes(resp.status()) });
 		});
 		function finish(req, failed) {
 			inflight.delete(req);

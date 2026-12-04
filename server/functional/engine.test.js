@@ -22,7 +22,7 @@ function stubActorBridge() {
 }
 
 function stubPage() {
-	const stubLocator = { click: async () => {}, fill: async () => {}, selectOption: async () => {}, pressSequentially: async () => {}, press: async () => {}, hover: async () => {}, focus: async () => {}, isChecked: async () => false, first: () => stubLocator };
+	const stubLocator = { evaluate: async () => false, click: async () => {}, fill: async () => {}, selectOption: async () => {}, pressSequentially: async () => {}, press: async () => {}, hover: async () => {}, focus: async () => {}, isChecked: async () => false, first: () => stubLocator };
 	return {
 		isClosed: () => false,
 		url: () => 'https://x.test/',
@@ -75,6 +75,19 @@ test('runFunctionalTests returns the report shape with honest counts', async () 
 	// findings only from failed steps.
 	assert.ok(report.findings.length <= counts.failed);
 	assert.equal(report.status === 'completed', counts.passed === counts.total && counts.total > 0);
+});
+
+test('an implicitly submitting Save button is blocked before activation in read-only QA', async () => {
+	let activations = 0;
+	const bridge = { ...stubActorBridge(), activate: async () => { activations++; } };
+	const page = stubPage();
+	const locator = page.locator();
+	locator.evaluate = async fn => fn({ form: {}, type: 'submit' });
+	const report = await runWith({ page, bridge });
+	const click = report.steps.find(step => step.elementId === 'e1' && step.interactionType === 'click');
+	assert.equal(click.status, 'blocked');
+	assert.match(click.errorDetails, /write authorization/);
+	assert.equal(activations, 0);
 });
 
 test('summary never counts skipped/blocked/inconclusive as passed', async () => {

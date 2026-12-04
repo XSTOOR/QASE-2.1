@@ -69,6 +69,34 @@ function el(selector, type, extra = {}) {
 const session = () => ({ id: `mx-${Date.now()}`, projectId: 'P7', activities: [] });
 const runStore = () => ({ commit: async () => true, addActivity: () => {} });
 
+for (const broken of [false, true]) {
+	it(`nested widget checks distinguish working and broken destinations and dismissals (broken=${broken})`, async () => {
+		const page = await newPage('controls');
+		try {
+			await page.setContent(`
+				<nav id="menu" hidden><a id="jump" href="#section">Section</a></nav>
+				<button aria-expanded="false" aria-controls="menu" onclick="menu.hidden=!menu.hidden;this.setAttribute('aria-expanded', !menu.hidden)">Options</button>
+				<button aria-haspopup="dialog" aria-controls="panel" onclick="panel.showModal()">Preferences</button>
+				<dialog id="panel"><button id="dismiss">Close</button></dialog>
+				<section id="section">Section</section><section id="wrong">Wrong</section>
+				<button id="unrelated" hidden>Close</button>`);
+			await page.evaluate(broken => {
+				document.querySelector('#dismiss').onclick = () => { if (!broken) document.querySelector('#panel').close(); };
+				if (broken) document.querySelector('#jump').onclick = event => { event.preventDefault(); location.hash = 'wrong'; };
+			}, broken);
+			const report = await runFunctionalTests({ session: session(), runStore: runStore(), page, url: page.url(), bridge: rawBridge(page) });
+			const step = (selector, verb) => report.steps.find(s => s.selector === selector && s.interactionType === verb);
+			assert.equal(step('#jump', 'click')?.status, broken ? 'failed' : 'passed', JSON.stringify(report.steps.map(s => [s.selector, s.interactionType, s.status, s.actual])));
+			assert.equal(step('#dismiss', 'focus')?.status, 'passed');
+			assert.equal(step('#dismiss', 'click')?.status, broken ? 'failed' : 'passed');
+			assert.equal(await page.locator('dialog').isVisible(), false);
+			assert.equal(await page.locator('#menu').isVisible(), false);
+			assert.equal(step('#unrelated', 'click')?.status, 'skipped');
+			assert.equal(new Set(report.steps.map(s => s.testStepId)).size, report.steps.length);
+		} finally { await page.close(); }
+	});
+}
+
 // 1, 2, 3 — button battery.
 it('S01 button click works: observable state change', async () => {
 	const page = await newPage('controls');
@@ -374,10 +402,20 @@ it('S24 duplicate ids/selectors: ambiguity is detected and reported', async () =
 	const page = await newPage('duplicates');
 	try {
 		const inspection = await runDomInspection({ session: session(), runStore: runStore(), page, url: page.url() });
-		const dupDiagnostics = (inspection.diagnostics ?? []).filter(d => /duplicate|ambiguous/i.test(String(d.kind ?? d.title ?? '')));
-		assert.ok(dupDiagnostics.length > 0, 'duplicate-id diagnostic surfaced');
-		const ambiguousSelectorCount = inspection.elements?.filter(e => (e.selectorReliability?.matchCount ?? 0) > 1).length ?? 0;
-		assert.ok(ambiguousSelectorCount >= 2, 'duplicate selectors flagged (both #dup buttons + .shared)');
+		const duplicateId = inspection.diagnostics.find(d => d.kind === 'duplicate-id' && d.selector === '#dup');
+		assert.equal(duplicateId?.elementIds.length, 2);
+		const buttons = inspection.elements.filter(e => e.attributes.id === 'dup');
+		assert.equal(buttons.length, 2);
+		for (const button of buttons) {
+			assert.equal(button.selectorReliability.matchCount, 1);
+			assert.equal(await page.locator(button.cssSelector).textContent(), button.text);
+		}
+		const sharedTestId = inspection.elements.filter(e => e.attributes['data-testid'] === 'shared-action');
+		assert.equal(sharedTestId.length, 2);
+		for (const button of sharedTestId) {
+			assert.equal(button.selectorReliability.matchCount, 2);
+			assert.ok(inspection.diagnostics.some(d => d.kind === 'ambiguous-selector' && d.elementIds.includes(button.elementId)));
+		}
 	} finally { await page.close(); }
 });
 

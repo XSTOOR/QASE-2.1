@@ -9,7 +9,7 @@ import http from 'node:http';
 import { installRecorder } from './recorder.js';
 import { collectMutations } from './collector.js';
 import { groupMutations } from './grouping.js';
-import { correlateDelayedContent } from './network.js';
+import { correlateDelayedContent, responseTiming } from './network.js';
 import { installRenderSampler, readRenderSampler, sampleOnce } from './renderSampleScripts.js';
 import { analyzeRenderSamples, detectFlicker } from './renderingDefects.js';
 import { checkStuckLoading } from './stuckStates.js';
@@ -132,7 +132,7 @@ async function withBrowser(fixture, fn) {
 		const log = { responses: [], requestStartedAt: new Map() };
 		page.on('request', request => { log.requestStartedAt.set(request, Date.now()); });
 		page.on('response', response => {
-			log.responses.push({ url: response.url(), status: response.status(), method: response.request().method(), resourceType: response.request().resourceType(), ts: Date.now(), requestStartedAt: log.requestStartedAt.get(response.request()) ?? undefined });
+			log.responses.push({ url: response.url(), status: response.status(), method: response.request().method(), resourceType: response.request().resourceType(), ...responseTiming(response.request(), Date.now(), log.requestStartedAt.get(response.request())) });
 		});
 		await page.goto(lab.url);
 		await fn(page, log, lab.url);
