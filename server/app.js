@@ -19,6 +19,7 @@ import { runWithRequestActor } from './requestActor.js';
 import { authThrottleKey, createAuthThrottle } from './authThrottle.js';
 import { InviteError } from './invites.js';
 import { sanitizeErrorDetail } from './errorSanitizer.js';
+import { reportReply, retrySpec } from './qa/reportChat.js';
 import { publicQaState, createQaState } from './qa/engine.js';
 import { createFounderActions } from './founderActions.js';
 import { FounderHandoffError } from './founderHandoff.js';
@@ -191,6 +192,7 @@ function validateTestAccount(value) {
 }
 
 export function createApplication(options = {}) {
+	const pendingQaReplies = new Set();
 	const services = assertApplicationServices(options.services);
 	const environment = options.environment ?? process.env;
 	const isProduction = String(environment.NODE_ENV ?? '').toLowerCase() === 'production';
@@ -1947,6 +1949,9 @@ export function createApplication(options = {}) {
 				securityAuthorization = validateSecurityAuthorization(request.body?.securityAuthorization, selectedTests);
 				// Every QA run uses the QA engine; the legacy field is accepted for old clients.
 				if (request.body?.qaExecutionMode !== undefined && !['hybrid', 'legacy'].includes(request.body.qaExecutionMode)) throw new Error('Unknown QA execution mode.');
+				if (request.body?.launchProfile !== undefined && !['standard', 'demo'].includes(request.body.launchProfile)) throw new Error('Unknown QA launch profile.');
+				if (request.body?.accessMode !== undefined && !['public', 'auto', 'signed-in'].includes(request.body.accessMode)) throw new Error('Unknown QA access mode.');
+				if (request.body?.accessMode === 'public' && request.body.testAccount) throw new Error('Remove the test account or select signed-in access.');
 				if (request.body?.allowTestWrites !== undefined && typeof request.body.allowTestWrites !== 'boolean') throw new Error('Test-write authorization must be a boolean.');
 				testAccount = validateTestAccount(request.body?.testAccount);
 			} catch (error) {
@@ -1984,7 +1989,7 @@ export function createApplication(options = {}) {
 					...(scopeSelection ? { scopeSelection } : {})
 				}
 			);
-			session.hybrid = createQaState({ allowWrites: request.body?.allowTestWrites === true,
+			session.hybrid = createQaState({ launchProfile: request.body?.launchProfile, accessMode: request.body?.accessMode, allowWrites: request.body?.allowTestWrites === true,
 				auth: testAccount ? { authorized: true, loginUrl: testAccount.loginUrl, expectedUrl: testAccount.expectedUrl } : undefined });
 			if (testAccount) {
 				await services.secrets.store(session.id, { QA_USERNAME: testAccount.username, QA_PASSWORD: testAccount.password });
@@ -2444,6 +2449,46 @@ export function createApplication(options = {}) {
 		if (session.status === 'running' || services.agent.getLiveState(session.id).running) {
 			response.status(409).json({ error: 'The agent is still working. Stop it before sending another instruction.' });
 			return;
+		}
+		if (session.mode === 'qa' && session.status === 'done' && session.report) {
+			if (pendingQaReplies.has(session.id)) return response.status(409).json({ error: 'A follow-up is being processed for this run.' });
+			pendingQaReplies.add(session.id);
+			try {
+				const reply = reportReply(session, text);
+				await services.runs.addMessage(session, { role: 'user', text });
+				const answer = (message, extra = {}) => services.runs.addMessage(session, { role: 'agent', kind: 'qa-step', text: message, qaScenarioId: reply.scenarioId, ...extra });
+				if (!reply.retry) {
+					await answer(reply.text);
+					return response.json({ ok: true });
+				}
+				const spec = retrySpec(session, reply.scenarioId);
+				if (!spec) {
+					await answer('This check requires a separately authorized or newly configured run. Open the QA launcher to choose its scope.');
+					return response.json({ ok: true });
+				}
+				const prior = session.messages.findLast(m => m.role === 'agent' && m.qaScenarioId === reply.scenarioId && m.qaLinkedRunId);
+				if (prior && await services.runs.get(prior.qaLinkedRunId)) return response.json({ ok: true, followUpId: prior.qaLinkedRunId });
+				const env = await resolveEnvironmentForRun(services, session.environmentId);
+				const engine = await preflightQaRuntime({ environment: env, engine: session.engine });
+				await options.quotaAdmission?.enforceRunAdmission({ userId: request.auth?.userId, organizationId: services.tenantContext?.organizationId, projectId: services.tenantContext?.projectId });
+				const child = await services.runs.create('Retry · ' + spec.scenario.title, { mode: 'qa', device: session.device, deviceLandscape: session.deviceLandscape, engine, environmentId: session.environmentId, environmentSnapshot: env ?? session.environmentSnapshot, ownerUserId: request.auth?.userId ?? session.ownerUserId, qaExecutionMode: 'hybrid', scopeSelection: [spec.scope] });
+				child.targetUrl = spec.start;
+				child.hybrid = createQaState({ accessMode: spec.accessMode, launchProfile: session.hybrid?.launchProfile });
+				child.hybrid.followUp = { parentId: session.id, scenario: spec.scenario };
+				await services.runs.commit(child, 'session', {});
+				await services.runs.addMessage(child, { role: 'agent', kind: 'qa-step', qaLinkedRunId: session.id, text: 'Retrying one saved check: ' + spec.scenario.title });
+				try {
+					await services.agent.ensureRuntime(child);
+				} catch (error) {
+					await services.runs.setStatus(child, 'error', sanitizeErrorDetail(error));
+					throw error;
+				}
+				startTurn(child, { task: 'Retry the selected read-only check.' });
+				await answer('Open the follow-up run for ' + spec.scenario.title, { qaLinkedRunId: child.id });
+				return response.json({ ok: true, followUpId: child.id });
+			} catch (error) {
+				return safeErrorResponse(request, response, error);
+			} finally { pendingQaReplies.delete(session.id); }
 		}
 		// #18637: the stop path could persist a reservation as uncertain/pending
 		// even though its VERIFIED receipt was durably logged. Reconcile from the

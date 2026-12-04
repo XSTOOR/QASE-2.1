@@ -1505,7 +1505,7 @@ async function startRun() { openQaStart(); }
 
 async function createQaRun({
 	targetUrl, device, deviceLandscape, selectedTests, securityAuthorization,
-	kickoffText, engine = 'chromium', coreFlowsOnly = false, environmentId, scopeSelection, qaExecutionMode, testCaseId, allowTestWrites = false, testAccount
+	kickoffText, engine = 'chromium', coreFlowsOnly = false, environmentId, scopeSelection, qaExecutionMode, testCaseId, allowTestWrites = false, testAccount, launchProfile, accessMode
 }) {
 	void markOnboarded();
 	const session = await api('/sessions', {
@@ -1518,6 +1518,7 @@ async function createQaRun({
 			...(qaExecutionMode ? { qaExecutionMode } : {}),
 			...(allowTestWrites ? { allowTestWrites: true } : {}),
 			...(testAccount ? { testAccount } : {}),
+			...(launchProfile ? { launchProfile, accessMode } : {}),
 			...(testCaseId ? { testCaseId } : {}),
 			...(securityAuthorization ? { securityAuthorization } : {}),
 			...(environmentId ? { environmentId } : {}),
@@ -2047,7 +2048,8 @@ function setStatus(status) {
 	if (state.session?.mode === 'qa' || isSqaComplianceRun(state.session) || isFounderReviewRun(state.session)) {
 		el.composerHint.textContent = state.session?.mode === 'founder' ? 'Reviewing… Stop ends it early and still gives you the review.' : 'Testing… Stop ends it early and still gives you the report.';
 		if (qaWaiting) el.composerInput.placeholder = 'Use the sign-in card above, or reply "skip" to test public pages only';
-		else if (el.composerInput.placeholder.startsWith('Use the sign-in card')) el.composerInput.placeholder = 'Paste a URL or tell Qase what to test…';
+		else if (state.session?.mode === 'qa' && state.session.report) el.composerInput.placeholder = 'Ask about these results or retry a check…';
+		else if (el.composerInput.placeholder.startsWith('Ask about these results') || el.composerInput.placeholder.startsWith('Use the sign-in card')) el.composerInput.placeholder = 'Paste a URL or tell Qase what to test…';
 	} else el.composerHint.textContent = 'Agent is working. You can reply when it pauses.';
 	el.livePill.hidden = !running;
 	el.browserDot.className = `dot${running ? ' is-busy' : state.session?.targetUrl ? ' is-live' : ''}`;
@@ -5374,6 +5376,17 @@ function syncQaCategoryToggles() {
 
 function syncQaSubmitState() {
 	if (!qaUi.submit) return;
+	const setup = $('qa-run-setup');
+	if (setup) {
+		setup.hidden = qaUi.executionMode?.value !== 'hybrid';
+		const limits = state.config?.hybridQa?.limits?.[$('qa-launch-profile').value];
+		$('qa-run-limits').textContent = limits
+			? 'Discovery budget: ' + limits.pages + ' pages · ' + limits.minutes + ' minutes · up to ' + limits.reasonerCalls + ' reasoning calls and ' + limits.jevCalls + ' JEV calls.'
+			: 'Run limits are unavailable.';
+		$('qa-credential-policy').textContent = state.config?.hybridQa?.credentialPrompts === false
+			? 'Account prompts are disabled on this server. For signed-in coverage, add the test account in Advanced options.'
+			: 'Use an authorized test account for signed-in coverage. You can also choose public pages when prompted.';
+	}
 	const selected = qaUi.selectedTests.size;
 	// QA matrix (#15013): Start requires a valid URL and ≥1 selected
 	// configuration while the dialog is open (fetch error → 0 selected → held).
@@ -5912,6 +5925,7 @@ if (qaUi.dialog) {
 	}, true);
 	// URL typing re-evaluates Start gating live (#15013).
 	qaUi.targetUrl?.addEventListener('input', () => syncQaSubmitState());
+	$('qa-launch-profile')?.addEventListener('change', syncQaSubmitState);
 	$('qa-allow-test-writes')?.addEventListener('change', syncQaSelectionSummary);
 	qaUi.close.onclick = () => closeQaStart();
 	qaUi.cancel.onclick = () => closeQaStart();
@@ -5935,6 +5949,7 @@ if (qaUi.dialog) {
 	if (qaUi.scopeOptions) {
 		const scopeBoxes = () => [...qaUi.scopeOptions.querySelectorAll('.qa-scope')];
 		$('qa-public-smoke').addEventListener('click', () => {
+			$('qa-access-mode').value = 'public';
 			for (const input of qaSelectableInputs()) input.checked = publicSmokeTests.has(input.value);
 			for (const box of scopeBoxes()) box.checked = publicSmokeScope.has(box.value);
 			$('qa-allow-test-writes').checked = false;
@@ -6055,6 +6070,15 @@ if (qaUi.dialog) {
 			return;
 		}
 		const accountUser = $('qa-account-username')?.value.trim(), accountPassword = $('qa-account-password')?.value ?? '';
+		const accessMode = $('qa-access-mode').value;
+		if (hybridRequested && accessMode === 'public' && accountUser) {
+			setQaFormError('Remove the test account or choose signed-in access.');
+			return;
+		}
+		if (hybridRequested && accessMode === 'signed-in' && !accountUser && state.config?.hybridQa?.credentialPrompts === false) {
+			setQaFormError('Add an authorized test account in Advanced options. Prompts are disabled on this server.');
+			return;
+		}
 		if (Boolean(accountUser) !== Boolean(accountPassword) || (accountUser && !$('qa-account-consent')?.checked)) {
 			setQaFormError('For a signed-in test, enter both the username and password and confirm the authorization, or leave the test account empty.');
 			return;
@@ -6071,7 +6095,7 @@ if (qaUi.dialog) {
 			const hybridOptions = hybridLaunchOptions({ config: state.config, mode: qaUi.executionMode?.value, envIds: selectedEnvIds, configurations: qaMatrixState.index });
 			if (hybridOptions) {
 				await createQaRun({ targetUrl, device, deviceLandscape, selectedTests, securityAuthorization, kickoffText,
-					scopeSelection: scopeValues, testCaseId: qaUi._testCaseId, allowTestWrites: $('qa-allow-test-writes')?.checked === true, testAccount, ...hybridOptions });
+					scopeSelection: scopeValues, testCaseId: qaUi._testCaseId, allowTestWrites: $('qa-allow-test-writes')?.checked === true, testAccount, accessMode, launchProfile: $('qa-launch-profile').value, ...hybridOptions });
 				for (const id of ['qa-account-username', 'qa-account-password', 'qa-account-login-url']) $(id).value = '';
 				$('qa-account-consent').checked = false;
 				qaUi.targetUrl.value = ''; $('qa-goal').value = '';
@@ -8092,15 +8116,16 @@ el.composer.onsubmit = async event => {
 		}
 		return;
 	}
-	if (!ensureModelConfigured('Run message')) return;
+	if (!(state.session?.mode === 'qa' && state.session.report) && !ensureModelConfigured('Run message')) return;
 	el.composerInput.value = '';
 	el.composerInput.style.height = 'auto';
 	el.composerInput.style.overflowY = 'hidden';
 	el.questionSlot.replaceChildren();
-	await api(`/sessions/${state.sessionId}/message`, {
-		method: 'POST',
-		body: JSON.stringify({ text })
+	const source = state.sessionId;
+	const result = await api(`/sessions/${source}/message`, {
+		method: 'POST', body: JSON.stringify({ text })
 	}).catch(fail);
+	if (result?.followUpId && state.sessionId === source) await selectSession(result.followUpId);
 };
 
 el.composerInput.addEventListener('input', () => {

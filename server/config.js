@@ -6,6 +6,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { PublicInputError } from './publicErrors.js';
 import { fileURLToPath } from 'node:url';
 import { createJevClient, JEV_ENDPOINT, JEV_MODEL, JEV_CAPABILITIES, validateJevConfiguration } from './jevClient.js';
+import { qaLaunchLimits } from './qa/launchLimits.js';
 import { qaModelSettings } from './qa/models.js';
 
 /**
@@ -228,7 +229,9 @@ export function getPublicConfig() {
 	return {
 		// QA runs never wait on a qualification step; models are optional helpers.
 		hybridQa: { enabled: true, qualified: true, available: true, status: 'ready', reasoner: qaModels.reasoner.model, classifier: qaModels.jev.model,
-			reasonerConfigured: qaModels.reasoner.enabled, classifierConfigured: qaModels.jev.enabled },
+			reasonerConfigured: qaModels.reasoner.enabled, classifierConfigured: qaModels.jev.enabled,
+			credentialPrompts: process.env.QASE_QA_ASK_CREDENTIALS !== 'false',
+			limits: { standard: qaLaunchLimits(process.env, qaModels), demo: qaLaunchLimits(process.env, qaModels, 'demo') } },
 		provider: config.provider,
 		modelLocked: process.env.QASE_LOCK_MODEL === 'true',
 		...(config.provider === 'jev' ? { modelCapabilities: JEV_CAPABILITIES } : {}),

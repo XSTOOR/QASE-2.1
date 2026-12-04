@@ -350,3 +350,10 @@ html[data-theme="dark"] body.studio-workspace[data-page="results"] #results-page
 .qe-finding .qe-path { display: block; color: var(--text-muted); overflow-wrap: anywhere; }
 .qe-finding-actions { display: flex; flex-wrap: wrap; gap: 12px; }
 .qe-finding-shot { display: block; max-width: 100%; max-height: 360px; margin-top: 8px; border: 1px solid var(--border); border-radius: 6px; object-fit: contain; }
+
+.qe-result-coverage .qe-outcomes { display: flex; align-items: baseline; flex-wrap: wrap; gap: .3em .7em; }
+.qe-result-coverage .qe-outcomes strong:not(:first-child) { margin-inline-start: .7em; }
+.qe-result-coverage h4 { margin-block: 1em .4em; }
+.qe-result-coverage li { overflow-wrap: anywhere; }
+.qe-result-coverage li p { margin-block: .2em; }
+.qe-result-coverage .qe-gap-action { color: var(--text); }

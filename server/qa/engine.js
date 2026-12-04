@@ -49,6 +49,7 @@ import { explore } from './explorer.js';
 import { reviewVisuals } from './visualReview.js';
 import { triage } from './triage.js';
 import { signIn, hasLoginForm, detectAuth, isSignInPage } from './signin.js';
+import { qaLaunchLimits } from './launchLimits.js';
 import { accountQuestion, waitForAccount } from './accountQuestion.js';
 import { buildReport, refineWithReasoner, recordedJourneyActions } from './report.js';
 import { buildDomSummary } from './dom/summary.js';
@@ -120,19 +121,19 @@ const positive = (value, fallback, max) => {
 	return Number.isFinite(number) && number > 0 ? Math.min(max, Math.floor(number)) : fallback;
 };
 
-export function engineOptions(env = process.env) {
+export function engineOptions(env = process.env, limits = qaLaunchLimits(env, qaModelSettings(env, {}))) {
 	return {
-		budgetMs: positive(env.QASE_QA_MAX_MINUTES, 25, 120) * 60_000,
-		maxPages: positive(env.QASE_QA_MAX_PAGES, 12, 60),
+		budgetMs: limits.minutes * 60_000,
+		maxPages: limits.pages,
 		secondaryPages: positive(env.QASE_QA_VIEWPORT_PAGES, 5, 30),
 		interactionPages: positive(env.QASE_QA_INTERACTION_PAGES, 4, 20),
 		triggersPerPage: positive(env.QASE_QA_TRIGGERS_PER_PAGE, 8, 30),
 		exploreSteps: positive(env.QASE_QA_EXPLORE_STEPS, 30, 120),
-		journeys: positive(env.QASE_QA_JOURNEYS, 6, 12),
+		journeys: limits.journeys,
 		uiScreens: positive(env.QASE_QA_UI_SCREENS, 12, 40),
 		visualShots: positive(env.QASE_QA_VISUAL_SHOTS, 8, 30),
 		maxArtifacts: positive(env.QASE_QA_MAX_ARTIFACTS, 120, 500),
-		maxScenarios: positive(env.QASE_QA_MAX_SCENARIOS, 80, 300),
+		maxScenarios: limits.scenarios,
 		maxReauth: positive(env.QASE_QA_MAX_REAUTH, 3, 10),
 		// How long the agent waits for the owner to answer the sign-in question.
 		credentialWaitMs: positive(env.QASE_QA_CREDENTIAL_WAIT_MINUTES, 10, 120) * 60_000,
@@ -159,6 +160,7 @@ export function publicQaState(session) {
 	const plan = state.plan ?? { scenarios: [], revisions: [] };
 	return {
 		version: state.version, architecture: state.architecture, engine: state.engine, status: state.status, phase: state.phase,
+		launchProfile: state.launchProfile, launchLimits: state.launchLimits, accessMode: state.accessMode,
 		phases: STAGES.map(([id, text]) => ({ id, label: text, status: state.phases?.[id]?.status ?? 'pending', detail: state.phases?.[id]?.detail, startedAt: state.phases?.[id]?.startedAt, endedAt: state.phases?.[id]?.endedAt })),
 		coverage: state.coverage, limitations: state.limitations, models: state.models,
 		pageReview: redact(session.id, state.pageReview),
@@ -178,8 +180,8 @@ export function publicQaState(session) {
 }
 
 /** Run state created at launch; allowWrites/auth are the owner's choices for this run. */
-export function createQaState({ allowWrites = false, auth } = {}) {
-	return { ...initialState(), allowWrites: allowWrites === true, auth: auth ? { authorized: auth.authorized === true, loginUrl: auth.loginUrl, expectedUrl: auth.expectedUrl } : undefined };
+export function createQaState({ allowWrites = false, auth, launchProfile = 'standard', accessMode = 'auto' } = {}) {
+	return { ...initialState(), launchProfile, accessMode, allowWrites: allowWrites === true, auth: auth ? { authorized: auth.authorized === true, loginUrl: auth.loginUrl, expectedUrl: auth.expectedUrl } : undefined };
 }
 
 function initialState() {
@@ -208,13 +210,20 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		await runStore.setStatus(session, 'awaiting_input', 'Waiting for a target URL.');
 		return;
 	}
-	const options = engineOptions(env);
+	const limits = qaLaunchLimits(env, settings, session.hybrid?.launchProfile);
+	const options = engineOptions(env, limits);
+	settings = { ...settings,
+		reasoner: { ...settings.reasoner, maxCalls: limits.reasonerCalls },
+		jev: { ...settings.jev, maxCalls: limits.jevCalls }
+	};
 	const ownerFocus = ownerJourneyFocus(session);
 	const planningFocus = ownerFocus || session.messages?.find(message => message.role === 'user')?.text?.slice(0, 500);
 	options.scopeSelection = session.scopeSelection;
 	options.selectedTests = session.selectedTests;
 	options.securityAuthorization = session.securityAuthorization;
-	const navigationOnly = options.scopeSelection?.includes('navigation') &&
+	const followUp = session.hybrid?.followUp;
+	if (followUp) options.maxScenarios = 1;
+	const navigationOnly = Boolean(followUp) || options.scopeSelection?.includes('navigation') &&
 		options.scopeSelection.every(scope => scope === 'navigation' || scope === 'browser-compatibility');
 	options.priorFindings = priorFindings ?? undefined;
 	options.priorBugs = priorBugs ?? undefined;
@@ -235,9 +244,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	const domCoverage = deriveDomEngineCoverage(session.scopeSelection, { override: session.domEngine === true });
 	options.domEngine = domCoverage.enabled;
 	session.qaExecutionMode = 'hybrid';
-	if (session.hybrid?.version !== ENGINE_VERSION || session.hybrid?.architecture !== ENGINE_ARCHITECTURE) session.hybrid = { ...initialState(), allowWrites: session.hybrid?.allowWrites, auth: session.hybrid?.auth };
+	if (session.hybrid?.version !== ENGINE_VERSION || session.hybrid?.architecture !== ENGINE_ARCHITECTURE) session.hybrid = { ...initialState(), launchProfile: session.hybrid?.launchProfile, accessMode: session.hybrid?.accessMode, allowWrites: session.hybrid?.allowWrites, auth: session.hybrid?.auth };
 	const state = session.hybrid;
 	session.qaAuth ??= state.auth;
+	state.launchLimits = limits;
 	state.status = 'running';
 	state.resumedAt = state.phases.observe ? Date.now() : undefined;
 	state.coverage.viewportNames ??= [];
@@ -460,7 +470,9 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	 */
 	async function askForAccount({ retry = false, reason } = {}) {
 		state.awaitingCredentials = true;
+
 		const { answer, waitedMs } = await waitForAccount({ session, runStore, record, signal, waitMs: options.credentialWaitMs, question: accountQuestion({ host, retry, reason }) });
+		if (!answer.stopped) state.accountPrompted = true;
 		pausedMs += waitedMs;
 		state.awaitingCredentials = false;
 		if (answer.skip || answer.timeout) state.credentialsDeclined = true;
@@ -584,7 +596,14 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 
 	/** The sign-in step: the account from launch, or asked for once when sign-in was detected. */
 	async function accountStep() {
-		const needsAsk = !session.qaAuth?.authorized && !state.credentialsDeclined && options.askForCredentials && !session.matrixRunId;
+		if (!session.qaAuth?.authorized && (state.accessMode === 'public' ||
+			(state.accessMode === 'auto' && !state.loginWall))) {
+			const detail = state.accessMode === 'public' ? 'Public pages only selected at launch.' : 'Public entry accessible; sign-in was optional.';
+			model.setAuth({ blockedReason: detail });
+			state.phases.signin = { status: 'skipped', detail };
+			return false;
+		}
+		const needsAsk = !session.qaAuth?.authorized && !state.credentialsDeclined && !(state.accessMode && state.accountPrompted) && options.askForCredentials && !session.matrixRunId;
 		if (!session.qaAuth?.authorized && !needsAsk) {
 			model.setAuth({ blockedReason: state.credentialsDeclined ? 'No test account was given.' : 'No test account was provided for this run (asking is disabled).' });
 			if (state.phases.signin?.status !== 'done') state.phases.signin = { status: 'skipped', detail: 'No test account' };
@@ -596,7 +615,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			if (!session.qaAuth?.authorized) {
 				const answer = await askForAccount();
 				if (!answer.credentials) {
-					model.setAuth({ blockedReason: answer.stopped ? 'Stopped before a test account was given.' : 'The owner chose to test public pages only.' });
+					model.setAuth({ blockedReason: answer.stopped ? 'Stopped before a test account was given.' : answer.timeout ? 'No response to the secure account prompt before timeout.' : 'The owner chose to test public pages only.' });
 					return answer.stopped ? 'skipped (stopped by user)' : 'skipped (public pages only)';
 				}
 				await say('Thanks, I have the test account. Signing in…');
@@ -615,7 +634,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					await say(`The sign-in needs a person: ${outcome.reason} I won't try to get around it. I'll test the public pages; start a run with an account that does not require this (or complete it and resume) to cover the signed-in area.`);
 					return 'public only';
 				}
-				if (attempt === 1 || outcome.retry === false || !options.askForCredentials || session.matrixRunId) {
+				if (attempt === 1 || (state.accessMode && state.accountPrompted) || outcome.retry === false || !options.askForCredentials || session.matrixRunId) {
 					model.setAuth({ blockedReason: outcome.reason });
 					limitation('signin', `Signed-in areas were not tested. ${outcome.reason} Public pages were tested instead.`, true);
 					await say(`I couldn't sign in. ${outcome.reason} I'll continue with the public pages; the report lists this as blocked.`);
@@ -1045,6 +1064,11 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		await syncTodos();
 		try {
 			await persist({ checkpoint: true, required: Boolean(scenario.saveTarget) });
+			if (followUp && (state.loginWall || state.accessMode === 'signed-in') && !state.signedIn) {
+				scenario.state = 'blocked';
+				scenario.reason = 'The selected route requires sign-in. The follow-up has no verified session.';
+				return;
+			}
 			const unit = units[scenario.unit];
 			if (!unit) { scenario.state = 'unsupported'; scenario.reason = `No executor for "${scenario.unit}".`; return; }
 			const result = await unit(scenario, deadline) ?? {};
@@ -1282,7 +1306,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		});
 		mainResponse ??= state.mainResponse;
 		if (!loaded) throw Object.assign(new Error('target_unreachable'), { expected: true });
-		if (state.observation && (!state.phases.discover || state.pageReview)) {
+		if (!followUp && state.observation && (!state.phases.discover || state.pageReview)) {
 			await reviewFirstPages({
 				state, browser, observation: state.observation, entryPage, save, stopped,
 				reopen: async () => (await openPage(session.targetUrl, { anonymous: true, noReauth: true })).page,
@@ -1322,11 +1346,15 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		// Stage B. Authenticate when sign-in exists (or an account was supplied). Re-done on resume:
 		// browser sessions are not persisted.
 		if (state.phases.signin?.status === 'done' && session.qaAuth?.authorized) state.phases.signin = undefined;
-		if (session.qaAuth?.authorized || model.graph.auth.detected) await accountStep();
+		if (session.qaAuth?.authorized || model.graph.auth.detected || state.accessMode === 'signed-in') await accountStep();
 		else if (!state.phases.signin) state.phases.signin = { status: 'pending' };
 
 		// Stage C. Discover: public pages signed out, then the signed-in area.
 		await stage('discover', async deadline => {
+			if (followUp) {
+				await auditInto(state.signedInUrl ?? session.targetUrl, { discoveredBy: 'follow-up', depth: 0 });
+				return 'Loaded the selected check target.';
+			}
 			state.visited = [];
 			pages.clear();
 			const share = state.signedIn ? 0.45 : 1;
@@ -1377,7 +1405,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		// discovery on the start URL (or signed-in URL). Fire-and-guarded —
 		// the report it produces is observation-only and never changes this
 		// run's outcomes or findings.
-		if (functionalBridge && !stopped()) {
+		if (!followUp && functionalBridge && !stopped()) {
 			const functionalTarget = state.signedInUrl ?? session.targetUrl;
 			let functionalPage;
 			try {
@@ -1405,7 +1433,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		// monitoring cycle on the start page after discovery. Fire-and-guarded —
 		// the report it produces is observation-only and never changes this
 		// run's outcomes.
-		if (dynamicBridge && !stopped()) {
+		if (!followUp && dynamicBridge && !stopped()) {
 			const dynamicTarget = state.signedInUrl ?? session.targetUrl;
 			let dynamicPage;
 			try {
@@ -1429,6 +1457,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		// Stage D. Plan from observation: graph × capability registry, plus reasoner journeys.
 		await stage('plan', async () => {
 			if (plan.scenarios.length) return `${plan.scenarios.length} scenarios (resumed plan)`;
+			if (followUp) {
+				revisePlan(plan, [followUp.scenario], { trigger: 'Retry of a recorded check' });
+				return 'One selected check.';
+			}
 			const derived = scenariosFromGraph({ graph: model, start: session.targetUrl, signedInUrl: state.signedInUrl, signedIn: Boolean(state.signedIn), options });
 			const choice = router.decide('planning');
 			let journeys = [];
@@ -1492,7 +1524,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		// Passive harvest of console errors / failed requests / page errors
 		// collected during the run's browsing, correlated and classified
 		// honestly. Fire-and-guarded — never changes this run's outcomes.
-		if (runtimeBridge && !stopped()) {
+		if (!followUp && runtimeBridge && !stopped()) {
 			const runtimeTarget = state.signedInUrl ?? session.targetUrl;
 			let runtimePage;
 			try {
@@ -1512,7 +1544,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 
 		// Layout analysis cycle (DOM Intelligence Phase 5): opt-in only,
 		// read-only. Fire-and-guarded — never changes this run's outcomes.
-		if (layoutBridge && !stopped()) {
+		if (!followUp && layoutBridge && !stopped()) {
 			const layoutTarget = state.signedInUrl ?? session.targetUrl;
 			let layoutPage;
 			try {
@@ -1533,7 +1565,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		// Accessibility analysis cycle (DOM Intelligence Phase 6): opt-in
 		// only. axe-core + custom WCAG checks on the run's start page.
 		// Fire-and-guarded — never changes this run's outcomes.
-		if (a11yBridge && !stopped()) {
+		if (!followUp && a11yBridge && !stopped()) {
 			const a11yTarget = state.signedInUrl ?? session.targetUrl;
 			let a11yPage;
 			try {
@@ -1551,7 +1583,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			}
 		}
 
-		
+
 		if (session.pendingQuestion?.kind === 'qa_credentials') {
 			session.pendingQuestion = undefined;
 			try { await runStore.commit(session, 'question', { question: null }); } catch { /* best effort */ }
@@ -1618,7 +1650,8 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	}
 	try { await runStore.updateActivity(session, triageActivity, { status: 'done', summary: state.phases.triage.detail }); } catch { /* best effort */ }
 	if (!result.stats.verifiedBy?.length && result.stats.unverified) limitation('triage', `Neither JEV nor the reasoning model verified ${plural(result.stats.unverified, 'candidate')}. Detector confidence was used.`);
-	if (model.graph.auth.detected && !state.signedIn) limitation('signin', `The site has sign-in; pages behind it were not tested${model.graph.auth.blockedReason ? `: ${model.graph.auth.blockedReason}` : '.'}`, true);
+	const signInInScope = state.accessMode === 'signed-in' || (model.graph.auth.detected && state.accessMode !== 'public' && (state.accessMode !== 'auto' || state.loginWall || session.qaAuth?.authorized));
+	if (signInInScope && !state.signedIn) limitation('signin', `Pages behind sign-in were not tested${model.graph.auth.blockedReason ? `: ${model.graph.auth.blockedReason}` : '.'}`, true);
 	if (blocked.writes && !state.allowWrites) limitation('forms', `QASE blocked ${blocked.writes} write request${blocked.writes === 1 ? '' : 's'} during interaction so no data was changed; server-side handling of submitted data was not tested.`);
 
 	// Final scenario outcomes follow verification: a scenario fails only through a confirmed finding.

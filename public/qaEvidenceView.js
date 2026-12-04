@@ -6,6 +6,7 @@
  * the candidates triage dismissed. Data comes from the session (pushed over
  * SSE) plus GET /api/sessions/:id/qa-evidence for the finding index.
  */
+import { completedQaCoverage, appendCompletedQaCoverage } from './qaResultCoverage.js';
 import { runPresentationLabel } from './runPresentation.js';
 import { buildFindingFixPrompt } from './fixPromptBuilder.js';
 
@@ -151,6 +152,7 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 	const state = session.hybrid ?? {};
 	const coverage = state.coverage ?? {};
 	const findings = session.findings ?? [];
+	const completed = !live && completedQaCoverage(session);
 	const status = runPresentationLabel(session);
 	const workspace = create('section', 'qe-workspace');
 	const title = live ? 'Test progress' : 'QA results';
@@ -161,7 +163,7 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 	const heading = create('div', 'qe-hero-heading');
 	heading.append(create('h2', '', title));
 	const tone = session.report?.verdict === 'fail' ? 'fail' : session.status === 'running' ? 'active' : ['error', 'interrupted'].includes(session.status) ? 'gap' : session.report?.verdict === 'pass' ? 'pass' : 'neutral';
-	heading.append(badge(status, tone));
+	if (!completed) heading.append(badge(status, tone));
 	hero.append(heading);
 	const current = (state.phases ?? []).find(phase => phase.status === 'running');
 	if (session.status === 'running' && current) hero.append(create('p', '', `${current.label}…`));
@@ -171,6 +173,7 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 	environment.append(create('strong', '', device), create('span', '', engine));
 	hero.append(environment);
 	workspace.append(hero);
+	if (completed) appendCompletedQaCoverage(workspace, create, completed);
 	if (error) {
 		const notice = create('p', 'qe-notice', 'Live results could not be refreshed. ');
 		notice.append(button('Retry', retry));
@@ -279,10 +282,10 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 	workspace.append(findingCard);
 
 	// Limitations: everything that was not tested, and why.
-	const limitations = session.report?.notCovered?.length ? session.report.notCovered : (state.limitations ?? []).map(item => item.message);
+	const limitations = completed ? completed.notes : session.report?.notCovered?.length ? session.report.notCovered : (state.limitations ?? []).map(item => item.message);
 	if (limitations.length) {
 		const card = create('section', 'qe-card');
-		card.append(create('h3', '', 'Limitations'));
+		card.append(create('h3', '', completed ? 'Other coverage notes' : 'Limitations'));
 		const list = create('ul', 'qe-list');
 		for (const item of limitations) list.append(create('li', '', item));
 		card.append(list);
@@ -551,7 +554,7 @@ export function createQaEvidenceWorkspace({ api, plan, report, ...actions }) {
 	function render() {
 		if (!session) return;
 		const snapshot = JSON.stringify([session.id, session.status, session.statusDetail, session.report?.ts, session.findings?.length, session.hybrid?.phases, session.hybrid?.coverage, session.hybrid?.pageReview, session.hybrid?.formOutcomes, session.hybrid?.plan?.summary, (session.hybrid?.plan?.scenarios ?? []).map(item => item.state[0]).join(''), session.hybrid?.capabilities, session.hybrid?.gate, session.hybrid?.limitations, session.hybrid?.signedIn, session.hybrid?.candidates, evidence?.dismissed?.length, error]);
-		const nextSignature = snapshot + JSON.stringify(session.report?.qaEngine?.fieldInspections ?? []);
+		const nextSignature = snapshot + JSON.stringify([session.report?.verdict, session.report?.notCovered, session.report?.qaEngine?.fieldInspections, session.report?.qaEngine?.completion, session.report?.qaEngine?.formSaveGaps, (session.report?.qaEngine?.plan?.scenarios ?? session.hybrid?.plan?.scenarios ?? []).map(s => [s.id, s.title, s.state, s.reason])]);
 		if (nextSignature === signature) return;
 		signature = nextSignature;
 		const options = { ...actions, error, retry: () => schedule(0) };

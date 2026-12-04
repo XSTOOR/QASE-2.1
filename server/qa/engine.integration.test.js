@@ -6,7 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { runQaEngine } from './engine.js';
+import { createQaState, runQaEngine } from './engine.js';
 import { CONFIDENCE_CLASSES } from './classify.js';
 import { startQaLab } from './fixtureSite.js';
 import { qaModelSettings } from './models.js';
@@ -242,6 +242,7 @@ test('a sign-in wall makes the agent ask for a test account in the conversation,
 	try {
 		const { session, runStore, artifactStore, statuses } = harness(`${lab.url}account`);
 		const record = {};
+		session.hybrid = createQaState({ accessMode: 'signed-in' });
 		const run = runQaEngine({ session, runStore, record, env: { ...ENV, QASE_QA_ASK_CREDENTIALS: 'true', QASE_QA_MAX_PAGES: '2' }, settings: qaModelSettings({}, {}), artifactStore });
 		const question = await waitForQuestion(session);
 		assert.match(question.question, /sign-in page/);
@@ -252,7 +253,7 @@ test('a sign-in wall makes the agent ask for a test account in the conversation,
 		await run;
 		assert.equal(session.status, 'done');
 		assert.equal(session.hybrid.signedIn, true);
-		assert.ok(statuses.some(item => item.status === 'awaiting_input'));
+		assert.equal(statuses.filter(item => item.status === 'awaiting_input').length, 1);
 		assert.ok(session.findings.some(item => item.url.endsWith('/account')), 'the signed-in page was audited');
 		const agent = session.messages.filter(message => message.role === 'agent');
 		assert.ok(agent.some(message => /Signed in/.test(message.text)), 'the agent reports the sign-in');
@@ -268,6 +269,8 @@ test('skipping the sign-in question finishes with public pages and records the g
 	try {
 		const { session, runStore, artifactStore } = harness(`${lab.url}account`);
 		const record = {};
+		session.hybrid = createQaState();
+		session.scopeSelection = ['navigation'];
 		const run = runQaEngine({ session, runStore, record, env: { ...ENV, QASE_QA_ASK_CREDENTIALS: 'true', QASE_QA_MAX_PAGES: '2' }, settings: qaModelSettings({}, {}), artifactStore });
 		await waitForQuestion(session);
 		await new Promise(resolve => setTimeout(resolve, 1500));
@@ -278,6 +281,19 @@ test('skipping the sign-in question finishes with public pages and records the g
 		assert.ok(session.report.notCovered.some(line => /sign-in/i.test(line)));
 		assert.ok(session.hybrid.elapsedMs < Date.now() - session.hybrid.startedAt, 'waiting time is not counted against the budget');
 	} finally { await lab.close(); }
+});
+
+test('a public entry with an optional login link finishes without an account prompt', { timeout: 180_000 }, async t => {
+	const lab = await startQaLab();
+	t.after(() => lab.close());
+	const { session, runStore, artifactStore, statuses } = harness(lab.url);
+	session.hybrid = createQaState();
+	session.scopeSelection = ['navigation'];
+	await runQaEngine({ session, runStore, record: {}, env: { ...ENV, QASE_QA_ASK_CREDENTIALS: 'true', QASE_QA_MAX_PAGES: '1' }, settings: qaModelSettings({}, {}), artifactStore });
+	assert.equal(session.status, 'done');
+	assert.equal(statuses.some(item => item.status === 'awaiting_input'), false);
+	assert.match(session.report.qaEngine.applicationGraph.auth.blockedReason, /sign-in was optional/);
+	assert.equal(session.hybrid.limitations.some(item => item.phase === 'signin' && item.affectsCoverage), false);
 });
 
 test('a rejected test account is explained and asked for once more; the corrected one signs in', { timeout: 300_000 }, async () => {

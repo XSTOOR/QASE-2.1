@@ -150,5 +150,10 @@ export function renderQaMessageBody(message, session, actions = {}, { markdown, 
 	const body = el(doc, 'div', 'msg-body md');
 	body.innerHTML = markdown ? markdown(message.text ?? '') : '';
 	if (!markdown) body.textContent = message.text ?? '';
+	if (message.kind === 'qa-step' && /^[a-f0-9-]{36}$/i.test(message.qaLinkedRunId ?? '')) {
+		const link = el(doc, 'a', 'qe-link', 'Open linked QA run');
+		link.href = '#/runs/' + message.qaLinkedRunId;
+		body.append(link);
+	}
 	return body;
 }
