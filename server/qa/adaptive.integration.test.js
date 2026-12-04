@@ -256,7 +256,10 @@ test('explorer: sees what each action changed, recovers from stale refs, and get
 		assert.match(prompts[0], /Journey to test now/);
 		assert.match(toolResults[0], /RESULT: URL changed to .*\/workspace\/rail\/projects/, toolResults[0].slice(0, 300));
 		assert.match(toolResults[1], /RESULT: URL unchanged\. .*Appeared: .*Archived projects/, toolResults[1].slice(0, 300));
-		assert.match(toolResults[2], /no longer exists/);
+		const stale = result.summary.trail.findIndex(line => /click e999 \(stale\).*Nothing dispatched/.test(line));
+		assert.ok(stale >= 0, 'the invalid reference was refused before dispatch');
+		assert.match(result.summary.trail[stale + 1], /RESULT: URL unchanged.*Appeared: .*Open TaskFlow.*selected by JEV/);
+		assert.match(toolResults[2], /RESULT: URL unchanged.*Appeared: .*Open TaskFlow/);
 		assert.ok(!toolResults.some(text => /\(covered\)/.test(text.split('Visible text:')[0] ?? '')), 'the tour never covers the elements the agent acts on');
 		assert.ok(result.summary.finished);
 		assert.ok(result.summary.trail.length >= 5 && result.summary.trail.some(line => /RESULT: URL changed/.test(line)), result.summary.trail.join('\n'));
