@@ -43,9 +43,10 @@ test('page checkpoints, dashboard refresh and recovery', async t => {
 	// Load the production Plan and Results renderers in a separate browser tab.
 	const tab = await browser.newPage();
 	let visible = first;
+	let publishedReport;
 	await tab.route('https://dashboard.test/**', async route => {
 		const path = new URL(route.request().url()).pathname.slice(1);
-		if (path === 'session') return route.fulfill({ json: { mode: 'qa', id: 'test', status: 'running', targetUrl: home, hybrid: { version: 2, ...visible } } });
+		if (path === 'session') return route.fulfill({ json: { mode: 'qa', id: 'test', status: 'running', targetUrl: home, report: publishedReport, hybrid: { version: 2, ...visible } } });
 		if (/^[a-zA-Z]+\.js$/.test(path)) return route.fulfill({ contentType: 'application/javascript', body: await readFile(new URL('../../public/' + path, import.meta.url)) });
 		return route.fulfill({ contentType: 'text/html', body: '<main id="plan"></main><main id="report"></main><script type="module">import {createQaEvidenceWorkspace} from "./qaEvidenceView.js"; const workspace = createQaEvidenceWorkspace({plan, report, api: async()=>({})}); window.refresh=async()=>workspace.update(await (await fetch("/session")).json()); await refresh();</script>' });
 	});
@@ -59,6 +60,17 @@ test('page checkpoints, dashboard refresh and recovery', async t => {
 	await tab.evaluate(() => window.refresh());
 	assert.deepEqual(await tab.locator('#plan .qe-details h4').allTextContents(), ['/', '/solutions/']);
 	assert.equal(await tab.getByText(/Observed \/solutions\//).count(), 2);
+	publishedReport = {qaEngine:{fieldInspections:[
+		{kind:'input',ref:'e6',source:'aria-labelledby',label:'Workspace search',initialViewVerified:true},
+		{kind:'textarea',ref:'e7',source:'placeholder only',label:'',gap:'No verifiable label was found among the 2 observed fields on this view.'}
+	]}};
+	await tab.evaluate(() => window.refresh());
+	const inspectionCard = tab.locator('#report section.qe-card').filter({has:tab.getByRole('heading',{name:'Field inspection evidence'})});
+	await inspectionCard.getByText('input e6 · “Workspace search” identified by aria-labelledby').waitFor();
+	await inspectionCard.getByText('textarea e7 · Label unverified (placeholder only)').waitFor();
+	await inspectionCard.getByText('No verifiable label was found among the 2 observed fields on this view.').waitFor();
+	await inspectionCard.getByText('Initial view verified at the end of the journey.').waitFor();
+	publishedReport = undefined;
 	visible = structuredClone(last);
 	visible.pageReview.mobileMenu = { status: 'failed', control: 'Menu', viewport: 'Mobile 390×844',
 		expected: 'Links appear', detail: 'No tappable links appeared.', evidence: [{ label: 'After opening', artifactId: 'menu-open' }] };

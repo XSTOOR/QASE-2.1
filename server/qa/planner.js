@@ -171,7 +171,14 @@ export async function proposeJourneys({ models, model, focus, signal, max = 3, r
 }
 
 /** A deterministic journey when the reasoner is unavailable: walk the main features. */
-export function fallbackJourney(model) {
+export function ownerJourneyFocus(session) {
+	const kickoff = session.messages?.find(message => message.role === 'user')?.text ?? '';
+	const explicit = kickoff.match(/(?:^|\n)User focus for this run:[ \t]*([\s\S]+)/)?.[1];
+	return (session.testCaseSnapshot?.title?.trim() || explicit?.trim() || '').slice(0, 500);
+}
+
+export function fallbackJourney(model, focus) {
+	if (focus) return { goal: focus, priority: 2 };
 	const features = Object.entries(model.graph.features).filter(([, n]) => n > 0).map(([key]) => key).filter(key => !['external_links', 'third_party', 'headings'].includes(key));
 	return { goal: `Use the main features a visitor would use (${features.slice(0, 6).join(', ') || 'navigation'}) and confirm each responds correctly.`, priority: 2 };
 }

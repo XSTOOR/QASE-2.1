@@ -216,6 +216,19 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 
 	// Findings grouped by severity.
 	appendFormOutcomes(workspace, create, session);
+	const inspections = session.report?.qaEngine?.fieldInspections ?? [];
+	if (inspections.length) {
+		const card = create('section', 'qe-card');
+		card.append(create('h3', '', 'Field inspection evidence'));
+		for (const field of inspections) {
+			const description = field.label ? `“${field.label}” identified by ${field.source}` : `Label unverified (${field.source})`;
+			card.append(create('p', '', `${field.kind} ${field.ref} · ${description}`));
+			if (field.gap) card.append(create('p', '', field.gap));
+			if (field.initialViewVerified === false) card.append(create('p', '', 'The final view could not be matched to the initial view.'));
+		}
+		if (inspections.some(field => field.initialViewVerified === true)) card.append(create('p', '', 'Initial view verified at the end of the journey.'));
+		workspace.append(card);
+	}
 	const findingCard = create('section', 'qe-card');
 	const findingHead = create('div', 'qe-section-head');
 	findingHead.append(create('h3', '', `Findings (${findings.length})`));
@@ -538,8 +551,9 @@ export function createQaEvidenceWorkspace({ api, plan, report, ...actions }) {
 	function render() {
 		if (!session) return;
 		const snapshot = JSON.stringify([session.id, session.status, session.statusDetail, session.report?.ts, session.findings?.length, session.hybrid?.phases, session.hybrid?.coverage, session.hybrid?.pageReview, session.hybrid?.formOutcomes, session.hybrid?.plan?.summary, (session.hybrid?.plan?.scenarios ?? []).map(item => item.state[0]).join(''), session.hybrid?.capabilities, session.hybrid?.gate, session.hybrid?.limitations, session.hybrid?.signedIn, session.hybrid?.candidates, evidence?.dismissed?.length, error]);
-		if (snapshot === signature) return;
-		signature = snapshot;
+		const nextSignature = snapshot + JSON.stringify(session.report?.qaEngine?.fieldInspections ?? []);
+		if (nextSignature === signature) return;
+		signature = nextSignature;
 		const options = { ...actions, error, retry: () => schedule(0) };
 		presentPlan(plan, session, options);
 		present(report, session, evidence, { ...options, live: false });

@@ -20,6 +20,7 @@ const ACTIONS = new Set(['click', 'type', 'select', 'press', 'navigate', 'back',
 const DESTRUCTIVE = /\b(delete|remove|destroy|erase|log ?out|sign ?out|unsubscribe|deactivate|pay|purchase|buy now|checkout|place order|transfer|close account)\b/i;
 
 const TOOLS = [
+	{ name: 'inspect_field', description: 'Read a visible field by observed ref and verify its label source without clicking, focusing, reading its value, or changing the page.', parameters: { type: 'object', properties: { ref: { type: 'string' } }, required: ['ref'] } },
 	{ name: 'click', description: 'Press an element by its ref from the latest observation or screenshot marks (a tap on touch devices).', parameters: { type: 'object', properties: { ref: { type: 'string' }, expect: { type: 'string', description: 'What you expect to happen, in one short sentence. QASE shows it next to the RESULT so you can check it.' } }, required: ['ref', 'expect'] } },
 	{ name: 'type', description: 'Type text into a field (replaces its value). Set submit=true to press Enter afterwards. Follow the write permission for this journey.', parameters: { type: 'object', properties: { ref: { type: 'string' }, text: { type: 'string' }, submit: { type: 'boolean' }, expect: { type: 'string', description: 'What you expect to happen, in one short sentence. QASE shows it next to the RESULT so you can check it.' } }, required: ['ref', 'text', 'expect'] } },
 	{ name: 'select', description: 'Choose an option in a <select> by its visible label.', parameters: { type: 'object', properties: { ref: { type: 'string' }, option: { type: 'string' }, expect: { type: 'string', description: 'What you expect to happen, in one short sentence. QASE shows it next to the RESULT so you can check it.' } }, required: ['ref', 'option'] } },
@@ -85,6 +86,7 @@ const systemPrompt = saveTarget => `You are QASE, a senior QA engineer testing a
 Goal: find REAL defects a user would hit — broken flows, wrong results, dead ends, error states, confusing or inconsistent behaviour, missing feedback, broken search/filter/sort, pagination, cart or counters that do not update, wrong totals, links to wrong places, UI that breaks after an interaction, visual glitches after state changes.
 Automated detectors already cover static layout, contrast, headers, console errors and simple toggles; focus on behaviour and user journeys.
 Rules:
+- When asked to inspect an input or its label, use inspect_field on the observed control. A placeholder is a hint. After verifying the label, complete any remaining goal or finish.
 - Work like a tester: pick a realistic journey, execute it step by step, check every result against what a user would expect.
 - Try edge cases: empty input, very long input, special characters (e.g. Ünïcödé, 😀, <b>x</b>), zero/negative numbers, rapid repeated clicks, back/forward navigation, reload mid-flow.
 - ${saveTarget ? `The owner authorized one synthetic record in the planned record creation form. First submit it empty, correct the required input with a clearly marked QASE test value, then submit once and inspect the receipt. Do not repeat a write with an uncertain outcome. Do not change accounts, send messages, buy items or modify existing records.` : "This journey is read-only. Do not perform writes."} Navigations to other websites (Sign in with Google/GitHub, SSO, payment providers) are blocked too. A blocked request is NOT a defect, and neither is what the page shows because of it: "Failed to fetch", a generic network error, a spinner that never ends, a button stuck in a loading state. After a blocked request, judge only independent behaviour: client-side validation, labels, feedback before submitting, layout, navigation within the site.
@@ -122,6 +124,47 @@ export async function elementLabel(locator) {
 const observations = new WeakMap();
 const nextPageRef = new WeakMap();
 
+// Runs in the observed document. Candidate selection and final evidence use the same label rules.
+function inspectObservedFields(state, {ref, rank = false, textOnly = false}) {
+	const eligible = el => state.inspectable(el) && (!textOnly || (el.isContentEditable ||
+		el.matches('textarea,[role=textbox],[role=searchbox]') ||
+		(el.localName === 'input' && ['text','search','url','tel','email','password'].includes(el.type))));
+	const labelText = node => {
+		const valueNodes = 'input,select,textarea,[contenteditable=true],[role=textbox],[role=searchbox],[role=combobox]';
+		if (!node || node.matches(valueNodes)) return '';
+		const clone = node.cloneNode(true);
+		for (const child of clone.querySelectorAll(valueNodes + ',script,style')) child.remove();
+		return clone.textContent;
+	};
+	function describe(element) {
+		const sources = [
+			['aria-labelledby', (element.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id => labelText(element.ownerDocument.getElementById(id))).join(' ')],
+			['aria-label', element.getAttribute('aria-label')],
+			['label', Array.from(element.labels || [], labelText).join(' ')],
+			['title', element.getAttribute('title')]
+		];
+		const entry = sources.find(([, text]) => text?.trim());
+		return { kind: element.localName, label: entry?.[1].trim().replace(/\s+/g, ' ').slice(0, 100) || '',
+			source: entry?.[0] || (element.hasAttribute('placeholder') ? 'placeholder only' : 'no label') };
+	}
+	const target = state.controls.get(ref)?.();
+	if (ref !== undefined && !state.inspectable(target)) return null;
+	const field = target ? describe(target) : undefined;
+	if (!rank || (field?.label && eligible(target))) return {field, preferred:[ref]};
+	const preferred = [];
+	let firstEligible;
+	let seen = 0;
+	for (const [id,resolve] of state.controls) {
+		const el = resolve();
+		if (!eligible(el)) continue;
+		firstEligible ??= id;
+		seen++;
+		if (id !== ref && describe(el).label) preferred.push(id);
+		if (preferred.length === 4) break;
+	}
+	return {field:target && eligible(target) ? field : undefined, preferred, seen, firstEligible};
+}
+
 // Snapshot only menus associated with the clicked control. Other content on
 // the page may change independently (e.g. rotating headlines).
 function visibleMenuItems(control) {
@@ -142,19 +185,22 @@ function visibleMenuItems(control) {
 }
 
 /** Tags interactive elements and returns a compact observation. */
-export async function observe(page, log) {
+export async function observe(page, log, inspectLabels = false, textOnly = false) {
 	const previousHandle = observations.get(page);
 	await previousHandle?.dispose().catch(() => {});
 	observations.delete(page);
 	const firstRef = nextPageRef.get(page) ?? 0;
 	nextPageRef.set(page, firstRef + 500);
-	const handle = await page.evaluateHandle(first => {
+	const handle = await page.evaluateHandle(({first, inspectLabels}) => {
 		// Refs are stable: an element keeps its ref across observations, so a ref the
 		// model read earlier still names the same element (or reports it is gone),
 		// never a different control that happens to take its number.
 		let next = first;
 		const identities = window.__qaseElementRefs ??= new WeakMap();
 		const controls = new Map();
+		const fieldSelector = 'textarea,select,input:not([type=hidden]):not([type=button]):not([type=submit]):not([type=reset]):not([type=image]),[role=textbox],[role=searchbox],[role=combobox],[contenteditable=true]';
+		const inspectable = el => Boolean(el?.isConnected && el.matches(fieldSelector) && el.getClientRects().length &&
+			el.checkVisibility({opacityProperty:true, visibilityProperty:true}) && !el.closest('[inert],[aria-hidden=true]'));
 		let count = 0;
 		const items = [];
 		const nameOf = element => {
@@ -163,6 +209,7 @@ export async function observe(page, log) {
 			const img = element.querySelector?.('img[alt]')?.getAttribute('alt') ?? '';
 			const tooltip = element.getAttribute('data-tooltip') || element.getAttribute('data-tip') || element.getAttribute('data-title') || element.getAttribute('data-original-title') || '';
 			const fieldLabel = element.labels?.[0]?.innerText ?? '';
+			if (inspectLabels && element.matches(fieldSelector)) return String(labelled || element.getAttribute('aria-label') || fieldLabel || element.placeholder || element.title || '').trim().slice(0,70);
 			// A row or card that contains its own buttons is named by its own text.
 			let own = '';
 			if (!element.getAttribute('aria-label') && element.querySelector('a[href],button,input,select,textarea,[role=button],[role=link],[role=menuitem]')) {
@@ -176,7 +223,7 @@ export async function observe(page, log) {
 		// so features revealed by the last action are never cut off by the list limit.
 		const previous = window.__qasePrevKeys ? new Set(window.__qasePrevKeys) : undefined;
 		const seenKeys = [];
-		for (const element of document.querySelectorAll('a[href],button,input:not([type=hidden]),select,textarea,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=switch],summary,[contenteditable=true]')) {
+		for (const element of document.querySelectorAll('a[href],button,input:not([type=hidden]),select,textarea,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=switch],summary,[contenteditable=true],[role=textbox],[role=searchbox],[role=combobox]')) {
 			const r = element.getBoundingClientRect();
 			const s = getComputedStyle(element);
 			if (r.width < 2 || r.height < 2 || s.visibility === 'hidden' || s.display === 'none' || Number(s.opacity) < 0.05) continue;
@@ -199,18 +246,24 @@ export async function observe(page, log) {
 			seenKeys.push(key);
 			// Unnamed icon controls get their place on screen, to match the marks on the screenshot.
 			const where = !name && inView ? ` [no label · icon at x${Math.round(cx)},y${Math.round(cy)} · see its mark on the screenshot]${region}` : region;
-			items.push({ rank: (fresh ? 0 : 10) + (covered ? 4 : 0) + (inView ? 0 : 2), line: `${fresh ? 'NEW ' : ''}${id} ${element.tagName.toLowerCase()}${element.type && element.tagName === 'INPUT' ? `[${element.type}]` : ''}${element.getAttribute('role') ? `(${element.getAttribute('role')})` : ''} "${name}"${where}${element.tagName === 'A' ? ` → ${element.getAttribute('href')?.slice(0, 80)}` : ''}${element.disabled ? ' [disabled]' : ''}${element.getAttribute('aria-expanded') ? ` [expanded=${element.getAttribute('aria-expanded')}]` : ''}${element.checked ? ' [checked]' : ''}${'value' in element && element.value && element.tagName !== 'BUTTON' ? ` value="${String(element.value).slice(0, 40)}"` : ''}${inView ? '' : ' (off-screen)'}${covered ? ' (covered)' : ''}` });
+			items.push({ rank: (inspectLabels && element.matches('input,textarea,select,[contenteditable=true],[role=textbox],[role=searchbox]') ? -30 : 0) + (fresh ? 0 : 10) + (covered ? 4 : 0) + (inView ? 0 : 2), line: `${fresh ? 'NEW ' : ''}${id} ${element.tagName.toLowerCase()}${element.type && element.tagName === 'INPUT' ? `[${element.type}]` : ''}${element.getAttribute('role') ? `(${element.getAttribute('role')})` : ''} "${name}"${where}${element.tagName === 'A' ? ` → ${element.getAttribute('href')?.slice(0, 80)}` : ''}${element.disabled ? ' [disabled]' : ''}${element.getAttribute('aria-expanded') ? ` [expanded=${element.getAttribute('aria-expanded')}]` : ''}${element.checked ? ' [checked]' : ''}${!inspectLabels && 'value' in element && element.value && element.tagName !== 'BUTTON' ? ` value="${String(element.value).slice(0, 40)}"` : ''}${inView ? '' : ' (off-screen)'}${covered ? ' (covered)' : ''}` });
 		}
-		const text = (document.body?.innerText ?? '').replace(/\n{2,}/g, '\n').slice(0, 2500);
+		const text = (inspectLabels ? '' : document.body?.innerText ?? '').replace(/\n{2,}/g, '\n').slice(0, 2500);
 		window.__qasePrevKeys = seenKeys;
 		const ranked = items.map((item, index) => ({ ...item, index })).sort((a, b) => a.rank - b.rank || a.index - b.index);
 		const shown = ranked.slice(0, 140).sort((a, b) => a.rank - b.rank || a.index - b.index).map(item => item.line);
 		if (ranked.length > 140) shown.push(`(${ranked.length - 140} more controls further down or covered — scroll to reach them)`);
-		return { controls, summary: { url: location.href, title: document.title, items: shown, text, scroll: `${Math.round(scrollY)}/${document.documentElement.scrollHeight - innerHeight}` } };
-	}, firstRef).catch(() => undefined);
+		const fields = inspectLabels ? [...controls].filter(([,resolve]) => inspectable(resolve())).map(([ref]) => ref) : [];
+		if (inspectLabels) shown.unshift('Available refs for inspect_field: ' + (fields.slice(0,40).join(', ') || 'none on this view'));
+		return { controls, inspectable, summary: { url: location.href, title: document.title, items: shown, text, scroll: `${Math.round(scrollY)}/${document.documentElement.scrollHeight - innerHeight}` } };
+	}, {first:firstRef, inspectLabels}).catch(() => undefined);
 	if (handle) observations.set(page, handle);
 	const snapshot = await handle?.evaluate(state => state.summary).catch(() => undefined)
 		?? { url: page.url(), title: '', items: [], text: '(page could not be read)' };
+	if (inspectLabels && handle) {
+		const survey = await handle.evaluate(inspectObservedFields,{rank:true,textOnly}).catch(() => null);
+		if (survey?.preferred.length) snapshot.items.unshift('For an open choice, prefer these refs with verified label sources: ' + survey.preferred.join(', '));
+	}
 	const overlays = (await openOverlays(page)).filter(item => item.modal);
 	const errors = [...(log.pageErrors ?? []).slice(-3).map(error => `JS error: ${error.message}`), ...(log.console ?? []).filter(item => item.type === 'error').slice(-3).map(item => `console: ${item.text}`)];
 	return `URL: ${snapshot.url}\nTitle: ${snapshot.title}\nScroll: ${snapshot.scroll}\n${overlays.length ? `Open pop-up(s): ${overlays.map(item => `"${item.text.slice(0, 80)}"${item.close ? ` (close with "${item.close}")` : ''}`).join('; ')}\n` : ''}${errors.length ? `Recent errors:\n${errors.join('\n')}\n` : ''}Interactive elements:\n${snapshot.items.join('\n')}\n\nVisible text:\n${snapshot.text}`;
@@ -221,6 +274,10 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 	const summary = { steps: 0, finished: false, summary: '', visited: new Set(), loopWarnings: 0, loopStopped: false, trail: [] };
 	let consecutiveLooks = 0;
 	let replans = 0;
+	const inspectGoal = !saveTarget && /\b(?:inspect|observe|identify|read)\b[^.!?\n]{0,90}\b(?:field|input|textbox|search (?:control|box)|editor|label)\b/i.test(goal || '') && /\blabel\b/i.test(goal || '');
+	const returnRequested = inspectGoal && /\breturn to (?:the |its )?(?:initial|original|starting) (?:view|page|screen)\b/i.test(goal);
+	const anyField = inspectGoal && /\b(?:inspect|observe|identify|read)\s+(?:any(?: available)?|an available)\s+(?:workspace\s+)?(?:field|input)(?:\s+or\s+search control)?\s*(?:[.!?,;]|$)/i.test(goal);
+	const textOnly = anyField && /\binput or search control\b/i.test(goal);
 	let lastRef; let lastLabel = '';
 	let clickReceipt;
 	let clickStep;
@@ -248,15 +305,18 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 			}
 		});
 		await browser.goto(page, startUrl, log).catch(() => {});
+		if (anyField) await settleQuietly();
 		const formPlanning = Boolean(forms && saveTarget);
 		const SYSTEM = systemPrompt(saveTarget) + (formPlanning ? '\nWhen the authorized native form is visible, use plan_form once with the refs of its required text fields and submit button. Let JEV execute the plan.' : '');
 		const tools = formPlanning ? [...TOOLS, formPlanTool] : TOOLS;
 		let formPlan;
 		const attemptedFormActions = new Set();
+		const offeredFields = new Set();
 		let actionSequence = 0;
+		const initialView = returnRequested ? await page.evaluate(screenSignature).catch(() => null) : null;
 		const messages = [
 			{ role: 'system', content: `${SYSTEM}\n${UNTRUSTED_CONTENT_RULE}` },
-			{ role: 'user', content: `Site under test: ${startUrl}\nViewport: ${profile.label}\nSession: ${signedIn ? 'signed in with the owner\'s test account' : 'not signed in'}\n${goal ? `Journey to test now (from the test plan): ${goal}\n` : ''}${untested.length ? `Feature areas mapped but not yet exercised in this run (cover the ones that belong to this journey):\n${untested.slice(0, 25).map(item => `- ${item}`).join('\n')}\n` : ''}${focus ? `Owner's focus: ${focus}\n` : ''}${pages.length ? `Pages already found by the crawler: ${pages.slice(0, 25).join(', ')}\n` : ''}Already reported by automated checks (do not repeat): ${knownIssues.slice(0, 40).join('; ') || 'none'}\n\nCurrent page:\n${await observe(page, log)}` }
+			{ role: 'user', content: `Site under test: ${startUrl}\nViewport: ${profile.label}\nSession: ${signedIn ? 'signed in with the owner\'s test account' : 'not signed in'}\n${goal ? `Journey to test now (from the test plan): ${goal}\n` : ''}${untested.length ? `Feature areas mapped but not yet exercised in this run (cover the ones that belong to this journey):\n${untested.slice(0, 25).map(item => `- ${item}`).join('\n')}\n` : ''}${focus ? `Owner's focus: ${focus}\n` : ''}${pages.length ? `Pages already found by the crawler: ${pages.slice(0, 25).join(', ')}\n` : ''}Already reported by automated checks (do not repeat): ${knownIssues.slice(0, 40).join('; ') || 'none'}\n\nCurrent page:\n${await observe(page, log, inspectGoal, textOnly)}` }
 		];
 		while (summary.steps < maxSteps && Date.now() < deadline && (formPlan || (models.reasonerAvailable() && (models.state?.reasoner?.calls ?? 0) < callLimit))) {
 			signal?.throwIfAborted();
@@ -279,9 +339,33 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 				}
 				reply = {toolCalls:choices.map(({name,args}) => ({id:'form_action_' + ++actionSequence, type:'function', function:{name, arguments:JSON.stringify(args)}}))};
 			} else {
-				reply = await models.chat(messages, { tools, maxTokens: 2048, signal, purpose: 'exploration', callLimit });
+				if (anyField && !summary.fieldInspections?.length) {
+					// Refresh after the previous turn so controls mounted by the app can join the next decision.
+					if (summary.steps || replans) await observe(page, log, inspectGoal, textOnly);
+					const survey = await observations.get(page)?.evaluate(inspectObservedFields,{rank:true,textOnly}).catch(() => null);
+					const candidates = survey?.preferred.length ? survey.preferred : [survey?.firstEligible];
+					const refs = candidates.filter(ref => ref && !offeredFields.has(ref));
+					if (refs.length) {
+						refs.forEach(ref => offeredFields.add(ref));
+						reply = {toolCalls:refs.map(ref => ({id:'field_option_' + ++actionSequence, type:'function',
+							function:{name:'inspect_field',arguments:JSON.stringify({ref})}}))};
+					}
+				}
+				reply ??= await models.chat(messages, { tools, maxTokens: 2048, signal, purpose: 'exploration', callLimit });
 			}
 			if (!reply) break;
+			// For an open choice, offer JEV labelled alternatives before it spends a decision on a hint.
+			// A named field or a stale reference must never silently resolve to another control.
+			if (anyField && reply.toolCalls.length === 1 && reply.toolCalls[0].function?.name === 'inspect_field') {
+				let ref;
+				try { ref = JSON.parse(reply.toolCalls[0].function.arguments).ref; } catch { /* selection handles malformed proposals */ }
+				const survey = typeof ref === 'string' && await observations.get(page)?.evaluate(inspectObservedFields,{ref,rank:true,textOnly}).catch(() => null);
+				const alternatives = survey?.preferred.length ? survey.preferred : !survey?.field && survey?.firstEligible ? [survey.firstEligible] : [];
+				if (alternatives.length && !survey.field?.label) {
+					reply = {...reply, toolCalls:alternatives.map(id => ({id:'field_option_' + ++actionSequence, type:'function',
+						function:{name:'inspect_field',arguments:JSON.stringify({ref:id})}}))};
+				}
+			}
 			messages.push({ role: 'assistant', content: reply.text || null, ...(reply.toolCalls.length ? { tool_calls: reply.toolCalls } : {}) });
 			if (formPlanning && reply.toolCalls.some(call => call.function?.name === 'plan_form')) {
 				summary.steps++;
@@ -300,7 +384,7 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 			}
 			let selection;
 			if (reply.toolCalls.some(isJourneyAction)) {
-				selection = await selectJourneyAction({models,calls:reply.toolCalls,goal:goal ?? focus,signal,deadline,
+				selection = await selectJourneyAction({models,calls:reply.toolCalls,goal:goal ?? focus,signal,deadline,saveMode:saveTarget ? 'one authorized form save' : 'read-only',
 					describe: ref => observations.get(page)?.evaluate((state,{id,target,validationObserved}) => {
 						const el = state.controls.get(id)?.();
 						if (!el) return undefined;
@@ -314,14 +398,18 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 							else if (validationObserved) formState = 'Empty submission was checked. The corrected form is valid. The owner authorized one test record. This button submits it for receipt verification.';
 							else formState = 'Form is valid';
 						}
-						return {kind:el.localName,label:el.getAttribute('aria-label') || el.labels?.[0]?.innerText || (['button','a','summary'].includes(el.localName) ? el.innerText : ''),formState};
+						return {kind:el.getAttribute('role') || (el.isContentEditable ? 'textbox' : el.localName),
+							label:el.getAttribute('aria-label') || el.labels?.[0]?.innerText || el.getAttribute('placeholder') || el.getAttribute('title') || (['button','a','summary'].includes(el.localName) ? el.innerText : ''),
+							inspectable:state.inspectable(el),disabled:el.matches(':disabled,[aria-disabled="true"]'),formState};
 					},{id:ref,target:saveTarget,validationObserved:validated}).catch(() => undefined)});
 				if (selection.blocked) { summary.actionGap = selection.blocked; break; }
 				if (selection.replan) {
 					formPlan = undefined;
-					for (const call of reply.toolCalls) messages.push({role:'tool',tool_call_id:call.id,content:'No action taken. JEV requested a revised step.'});
-					if (++replans >= 2) { summary.actionGap = 'JEV requested a different step twice. No further action was taken.'; break; }
-					messages.push({role:'user',content:'Plan a different step from this fresh observation:\n' + await observe(page, log)});
+					const feedback = `${selection.reason} Proposed: ${selection.proposals.join(', ')}. Nothing dispatched.`;
+					summary.trail.push(feedback);
+					for (const call of reply.toolCalls) messages.push({role:'tool',tool_call_id:call.id,content:feedback});
+					if (++replans >= 2) { summary.actionGap = 'Two consecutive replans. ' + feedback; break; }
+					messages.push({role:'user',content:'Use this fresh observation. Propose a different control or safe action. If alternatives fit, offer them together so JEV can choose. Do not repeat the rejected step.\n' + await observe(page, log, inspectGoal, textOnly)});
 					continue;
 				}
 				replans = 0;
@@ -390,7 +478,7 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 					messages.push({ role: 'user', content: `Loop detected: ${loop}. Do not repeat it. Choose a different feature or page${goal ? ' that serves the goal' : ''}, or call finish if the goal is covered.` });
 				}
 			}
-			if (summary.finished || summary.loopStopped || summary.saveAttempted) break;
+			if (summary.finished || summary.loopStopped || summary.saveAttempted || summary.actionGap) break;
 			// Vision after every action: the model sees what its action did, with each
 			// control's ref drawn on the screenshot, before it decides the next step.
 			if (!screenshot && acted && models.visionAvailable()) {
@@ -400,6 +488,18 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 			if (screenshot) messages.push({ role: 'user', content: [{ type: 'text', text: 'Screenshot of the current viewport after your last action. Red boxes are the controls; the red tag above each box is its ref.' }, { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${screenshot.toString('base64')}` } }] });
 		}
 		if (replans && !summary.finished && !summary.actionGap) summary.actionGap = 'The planner did not produce an executable revised action before the journey ended.';
+		if (inspectGoal && !summary.actionGap) {
+			if (!summary.fieldInspections?.some(field => field.label)) summary.actionGap = 'The journey did not verify a labelled field on the page.';
+			else if (!summary.finished) summary.actionGap = 'Field label verified. The journey ended before the remaining goal was confirmed.';
+		}
+		if (returnRequested && summary.fieldInspections?.length) {
+			const end = await page.evaluate(screenSignature).catch(() => null);
+			const verified = Boolean(initialView && end && initialView.url === end.url && initialView.heading === end.heading &&
+				initialView.dialog === end.dialog && initialView.marks.length && initialView.marks.length === end.marks.length &&
+				initialView.marks.every((mark, index) => mark === end.marks[index]));
+			summary.initialViewVerified = verified;
+			if (!verified) summary.actionGap ??= 'Field label verified. The initial URL and visible page landmarks could not be confirmed at the end.';
+		}
 	} finally {
 		await page.close().catch(() => {});
 	}
@@ -418,6 +518,16 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 	}
 
 	async function dispatch(name, args, stepId) {
+		if (name === 'inspect_field') {
+			const survey = await observations.get(page)?.evaluate(inspectObservedFields, {ref:args.ref,rank:anyField,textOnly});
+			const field = survey?.field;
+			if (!field) return 'Field unavailable in the current observation.';
+			if (anyField && !field.label && !survey.preferred.length) {
+				summary.actionGap = `No verifiable label was found among the ${survey.seen} observed ${survey.seen === 1 ? 'field' : 'fields'} on this view.`;
+			}
+			(summary.fieldInspections ??= []).push({ ...field, ref: args.ref, ...(summary.actionGap ? {gap:summary.actionGap} : {}) });
+			return field.label ? `Observed ${field.kind} ${args.ref} labelled “${field.label}” via ${field.source}.` : `Observed ${field.kind} ${args.ref} with ${field.source}. Its label could not be verified.`;
+		}
 		const monitored = (element, run) => ACTIONS.has(name) && log?.runtime ? log.runtime.action({
 			stepId, name, ref: args.ref, element, run,
 			executed: result => name === 'click' ? clickReceipt?.matched === true : /^RESULT:/m.test(String(result)) && !/^Refused/.test(String(result))
@@ -433,7 +543,7 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 		const recordPopup = popup => popupUrls.push(popup.url());
 		try {
 			const element = handle?.asElement();
-			if (!element) return `Element ${args.ref} no longer exists or changed since observation. Choose again:\n${await observe(page, log)}`;
+			if (!element) return `Element ${args.ref} no longer exists or changed since observation. Choose again:\n${await observe(page, log, inspectGoal, textOnly)}`;
 			if (name === 'click') page.on('popup', recordPopup);
 			const perform = () => runTool(name, args, element, popupUrls);
 			const observeForm = async () => {
@@ -503,7 +613,7 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 						: `RESULT: ${moved ? `URL changed to ${afterScreen.url}. ` : 'URL unchanged. '}${afterScreen.dialog && afterScreen.dialog !== beforeScreen.dialog ? `Dialog opened: "${afterScreen.dialog}". ` : ''}${flips.length ? `Expanded: ${flips.join(' | ')}. ` : ''}${fresh.length ? `Appeared: ${fresh.slice(0, 12).join(' | ')}. ` : ''}${gone.length ? `Disappeared: ${gone.slice(0, 8).join(' | ')}.` : ''}`;
 				}
 			}
-			return `${change ? `${change}\n` : ''}${notes ? `${notes}\n` : ''}${await observe(page, log)}`;
+			return `${change ? `${change}\n` : ''}${notes ? `${notes}\n` : ''}${await observe(page, log, inspectGoal, textOnly)}`;
 		};
 		switch (name) {
 			case 'click': {
@@ -527,8 +637,8 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 						await pressObserved(element, 4000);
 					}
 				} catch (error) {
-					if (clickReceipt) return `Click on "${label}" was received but its outcome is uncertain. Review this state before acting again.\n${await observe(page, log)}`;
-					return `Click on "${label}" failed (${/intercepts pointer|not visible|outside of the viewport/.test(error.message) ? 'another element covers it or it is off-screen' : String(error.message).split('\n')[0].slice(0, 120)}). Choose again from this observation.\n${await observe(page, log)}`;
+					if (clickReceipt) return `Click on "${label}" was received but its outcome is uncertain. Review this state before acting again.\n${await observe(page, log, inspectGoal, textOnly)}`;
+					return `Click on "${label}" failed (${/intercepts pointer|not visible|outside of the viewport/.test(error.message) ? 'another element covers it or it is off-screen' : String(error.message).split('\n')[0].slice(0, 120)}). Choose again from this observation.\n${await observe(page, log, inspectGoal, textOnly)}`;
 				}
 				const result = await after();
 				if (!clickReceipt?.matched) return `Click recipient for "${label}" ${clickReceipt ? 'differed from the intended control' : 'could not be verified'}.\n${result}`;
@@ -594,10 +704,10 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 			case 'look':
 				if (!models.visionAvailable()) return 'Screenshots are not available for this model; rely on the observation text.';
 				// Two looks in a row with nothing in between show the same screen twice.
-				if (consecutiveLooks >= 2) return `You already have a screenshot of this screen. Act on it:\n${await observe(page, log)}`;
+				if (consecutiveLooks >= 2) return `You already have a screenshot of this screen. Act on it:\n${await observe(page, log, inspectGoal, textOnly)}`;
 				actionsSinceLook = 0; urlAtLook = page.url();
 				await settleQuietly();
-				await observe(page, log); // refresh refs so the marks match the current screen
+				await observe(page, log, inspectGoal, textOnly); // refresh refs so the marks match the current screen
 				return { image: await (browser.markedScreenshot ? browser.markedScreenshot(page, { quality: 60 }) : page.screenshot({ type: 'jpeg', quality: 60 })) };
 			case 'report_issue': {
 				if (!args.title || !args.actual) return 'Rejected: title and actual are required.';

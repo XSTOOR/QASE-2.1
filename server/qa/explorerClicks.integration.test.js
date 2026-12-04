@@ -6,11 +6,130 @@ import { createQaBrowser, VIEWPORTS } from './browser.js';
 import { explore } from './explorer.js';
 import { createQaModels, qaModelSettings } from './models.js';
 import { createRouter } from './router.js';
+import { fallbackJourney, ownerJourneyFocus } from './planner.js';
+import { selectJourneyAction } from './journeyAction.js';
+
+test('a passive field inspection records its label source and verifies the final view', async t => {
+	const chromiumBrowser = await chromium.launch();
+	t.after(() => chromiumBrowser.close());
+	for (const variant of ['labelled', 'aria-widget', 'non-field', 'hint', 'stale', 'changed-view']) {
+		await t.test(variant, async () => {
+			const page = await chromiumBrowser.newPage();
+			const startUrl = 'http://qa.test/';
+			await page.route(startUrl, route => route.fulfill({contentType:'text/html', body:
+				'<h1>Workspace</h1><label id="caption">Search workspace</label>' +
+				(variant === 'aria-widget' ? '<div id="candidate" role="searchbox" aria-labelledby="caption">private test value</div>' :
+				 variant === 'non-field' ? '<button id="candidate">Search</button>' :
+				 '<input id="candidate" value="private test value" ' + (variant === 'hint' ? 'placeholder="Search"' : 'aria-labelledby="caption"') + '>')}));
+			let events = 0;
+			await page.exposeFunction('recordFieldEvent', () => events++);
+			await page.addInitScript(() => {
+				for (const name of ['focusin','click','input','change','submit']) document.addEventListener(name, () => window.recordFieldEvent());
+			});
+			let turn = 0;
+			let decisions = 0;
+			const models = {reasonerAvailable:()=>true, visionAvailable:()=>false, jevAvailable:()=>true,
+				decide:async()=>{ decisions++; return {next:{type:'choice',choice:'step0'}}; }, async chat(messages) {
+					if (turn++ === 0) {
+						const ref = await page.locator('#candidate').getAttribute('data-qase-ref');
+						assert.doesNotMatch(messages.at(-1).content,/private test value/);
+						if (variant === 'stale') await page.locator('input').evaluate(el => el.remove());
+						return {toolCalls:[{id:'inspect',function:{name:'inspect_field',arguments:JSON.stringify({ref})}}]};
+					}
+					if (variant === 'changed-view') await page.locator('h1').evaluate(el => { el.textContent='Different view'; });
+					return {toolCalls:[{id:'done',function:{name:'finish',arguments:'{"summary":"Done"}'}}]};
+				}};
+			const browser = {openPage:async()=>({page,log:{}}),setActivePage(){},goto:(p,url)=>p.goto(url)};
+			const {summary} = await explore({browser,profile:VIEWPORTS.desktop,startUrl,models,goal:'Inspect an input label and return to the initial view.',
+				blockedWrites:()=>0,deadline:Date.now()+30000,maxSteps:4});
+			assert.equal(events,0);
+			if (variant === 'non-field' || variant === 'stale') assert.equal(decisions,0);
+			assert.doesNotMatch(JSON.stringify(summary), /private test value/);
+			if (variant === 'labelled' || variant === 'aria-widget') {
+				assert.equal(summary.fieldInspections[0].label,'Search workspace');
+				assert.equal(summary.fieldInspections[0].source,'aria-labelledby');
+				assert.equal(summary.initialViewVerified,true);
+				assert.equal(summary.actionGap,undefined);
+			} else {
+				assert.ok(summary.actionGap);
+				if (variant === 'hint') assert.equal(summary.fieldInspections[0].source,'placeholder only');
+				if (variant === 'stale') assert.equal(summary.fieldInspections,undefined);
+				if (variant === 'changed-view') assert.equal(summary.initialViewVerified,false);
+			}
+		});
+	}
+});
+
+test('open field choice prefers verifiable labels and stops at an observed label gap', async t => {
+	const runtime = await chromium.launch();
+	t.after(() => runtime.close());
+	for (const variant of ['open choice', 'no labels', 'named field']) await t.test(variant, async () => {
+		const page = await runtime.newPage();
+		const url = 'http://qa.test/';
+		await page.route(url, route => route.fulfill({contentType:'text/html',body:
+			'<h1>Workspace</h1><input id="first" placeholder="Email"><input type="hidden" aria-label="Hidden"><input type="checkbox" aria-label="Remember me">' +
+			(variant === 'no labels' ? '<textarea></textarea>' : '<textarea aria-label="Search workspace"></textarea>')}));
+		let turns = 0;
+		let decisions = 0;
+		const models = {reasonerAvailable:()=>true, visionAvailable:()=>false, jevAvailable:()=>true,
+			decide:async(_task, questions)=>{
+				decisions++;
+				assert.match(questions.next.criteria.step0,/^inspect_field/);
+				return {next:{type:'choice',choice:'step0'}};
+			},
+			async chat() {
+				turns++;
+				if (variant !== 'named field' && !decisions) {
+					return {toolCalls:[{id:'press',function:{name:'press',arguments:'{"key":"Enter"}'}}]};
+				}
+				if (variant === 'named field' && turns === 1) {
+					const ref = await page.locator('#first').getAttribute('data-qase-ref');
+					return {toolCalls:[{id:'inspect',function:{name:'inspect_field',arguments:JSON.stringify({ref})}}]};
+				}
+				return {toolCalls:[{id:'done',function:{name:'finish',arguments:'{"summary":"Done"}'}}]};
+			}};
+		const goal = variant === 'named field' ? 'Inspect the Email field. Observe its label.' :
+			'Inspect an available workspace input or search control. Observe its label and return to the initial view.';
+		const {summary} = await explore({browser:{openPage:async()=>({page,log:{}}),setActivePage(){},goto:(p,u)=>p.goto(u)},
+			profile:VIEWPORTS.desktop,startUrl:url,models,goal,blockedWrites:()=>0,deadline:Date.now()+30000,maxSteps:4});
+		assert.equal(decisions,1);
+		const [field] = summary.fieldInspections;
+		if (variant === 'open choice') {
+			assert.equal(field.label,'Search workspace');
+			assert.equal(summary.initialViewVerified,true);
+			assert.equal(summary.actionGap,undefined);
+		} else {
+			assert.equal(field.source,'placeholder only');
+			assert.ok(summary.actionGap);
+			if (variant === 'no labels') {
+				assert.equal(turns,0);
+				assert.equal(field.gap,summary.actionGap);
+				assert.equal(summary.initialViewVerified,true);
+				assert.match(field.gap,/2 observed fields/);
+			}
+		}
+	});
+});
+
+test('fallback keeps the owner goal when the launcher prepends a long scope description', () => {
+	const goal = 'Inspect a workspace input and return.';
+	const focus = ownerJourneyFocus({messages:[{role:'user',text:'Scope '.repeat(120) + '\nUser focus for this run: ' + goal}]});
+	assert.equal(fallbackJourney({}, focus).goal, goal);
+});
+
+test('stale and disabled controls are rejected locally without sending typed data to JEV', async () => {
+	const calls = ['e1','e2'].map(ref => ({function:{name:'type',arguments:JSON.stringify({ref,text:'private-text'})}}));
+	const result = await selectJourneyAction({models:{jevAvailable:()=>true,decide:()=>assert.fail('ineligible controls reached JEV')},
+		calls, describe:async ref=>ref==='e2'?{disabled:true}:undefined});
+	assert.match(result.reason, /^QASE/);
+	assert.deepEqual(result.proposals, ['type e1 (stale)','type e2 (disabled)']);
+	assert.doesNotMatch(JSON.stringify(result), /private-text/);
+});
 
 test('JEV chooses which proposed click reaches the browser', async t => {
 	const chromiumBrowser = await chromium.launch();
 	t.after(() => chromiumBrowser.close());
-	for (const choice of ['step1', 'unknown']) {
+	for (const choice of ['step1', 'unknown', 'replan_context']) {
 		await t.test(choice, async () => {
 			const page = await chromiumBrowser.newPage();
 			const received = [];
@@ -31,12 +150,14 @@ test('JEV chooses which proposed click reaches the browser', async t => {
 				settings: qaModelSettings({ QASE_API_KEY: 'fixture-key' }, {}),
 				fetchImpl: async (_url, request) => {
 					payload = JSON.parse(request.body);
-					return Response.json({ model: 'jev-1.13', answers: { next: { type: 'choice', choice } } });
+					const revised = choice === 'replan_context' && payload.questions.next.criteria.step1 === undefined;
+					return Response.json({ model: 'jev-1.13', answers: { next: { type: 'choice', choice: revised ? 'step0' : choice } } });
 				}
 			});
 			const router = createRouter({ models: model });
 			const models = { ...router.models, visionAvailable: () => false, async chat(messages) {
-				const toolCalls = ['Home', 'Help'].map(label => {
+				const feedback = messages.find(m => m.role === 'tool' && m.content.includes('insufficient evidence'));
+				const toolCalls = (feedback ? ['Help'] : ['Home', 'Help']).map(label => {
 					const ref = new RegExp('(e[0-9]+) button "' + label + '"').exec(messages[1].content)[1];
 					return { id: label, function: { name: 'click', arguments: JSON.stringify({ ref, expect: 'Open ' + label }) } };
 				});
@@ -44,12 +165,17 @@ test('JEV chooses which proposed click reaches the browser', async t => {
 			} };
 			const { summary } = await explore({ browser, profile: VIEWPORTS.desktop, startUrl, models,
 				goal: 'Open Help for fixture-private-marker', blockedWrites: () => 0, maxSteps: 1, deadline: Date.now() + 30000 });
-			assert.match(payload.questions.next.criteria.step1, /help/);
+			assert.match(payload.questions.next.criteria.step1 ?? payload.questions.next.criteria.step0, /help/);
 			assert.doesNotMatch(JSON.stringify(payload), /fixture-private-marker|qa\.test/);
 			if (choice === 'step1') {
 				assert.deepEqual(received, ['Help']);
 				assert.match(summary.trail[0], /selected by JEV/);
 				assert.equal(router.state().decisions.at(-1).task, 'action');
+			} else if (choice === 'replan_context') {
+				assert.deepEqual(received, ['Help']);
+				assert.match(summary.trail[0], /JEV:.*insufficient evidence.*click e\d+, click e\d+.*Nothing dispatched/);
+				assert.match(summary.trail[1], /selected by JEV/);
+				assert.equal(summary.steps, 1);
 			} else {
 				assert.deepEqual(received, []);
 				assert.match(summary.actionGap, /valid action decision/);
@@ -219,7 +345,8 @@ for (const variant of ['working', 'copied', 'replaced', 'covered', 'wrong destin
 		if (variant === 'covered' || variant === 'replaced') {
 			assert.deepEqual(clicks, []);
 			assert.equal(exercised.size, 0);
-			assert.match(action, /failed|no longer exists/i);
+			if (variant === 'replaced') assert.match(action, /click e\d+ \(stale\).*Nothing dispatched/);
+			else assert.match(action, /failed|no longer exists/i);
 		} else if (variant === 'unrelated page change') {
 			assert.deepEqual(clicks, ['top']);
 			assert.equal(exercised.size, 0);

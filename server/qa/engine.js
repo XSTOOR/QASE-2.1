@@ -53,7 +53,7 @@ import { accountQuestion, waitForAccount } from './accountQuestion.js';
 import { buildReport, refineWithReasoner, recordedJourneyActions } from './report.js';
 import { buildDomSummary } from './dom/summary.js';
 import { createAppGraph, observeFeatures } from './appGraph.js';
-import { scenarioInScope, createPlan, scenariosFromGraph, proposeJourneys, authorizedSaveJourney, fallbackJourney, revisePlan, nextScenario, recoverInterrupted, closeOutPlan, unitOutcomes, planSummary, journeyCallBudget } from './planner.js';
+import { scenarioInScope, createPlan, scenariosFromGraph, proposeJourneys, authorizedSaveJourney, fallbackJourney, ownerJourneyFocus, revisePlan, nextScenario, recoverInterrupted, closeOutPlan, unitOutcomes, planSummary, journeyCallBudget } from './planner.js';
 import { plannedSaveGap } from './formOutcome.js';
 import { replayDomCase } from './domCaseReplay.js';
 import { capabilityCoverage, summarizeCoverage, CAPABILITY_COUNT } from './capabilities.js';
@@ -209,6 +209,8 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		return;
 	}
 	const options = engineOptions(env);
+	const ownerFocus = ownerJourneyFocus(session);
+	const planningFocus = ownerFocus || session.messages?.find(message => message.role === 'user')?.text?.slice(0, 500);
 	options.scopeSelection = session.scopeSelection;
 	options.selectedTests = session.selectedTests;
 	options.securityAuthorization = session.securityAuthorization;
@@ -974,7 +976,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			const result = await explore({ browser, profile: primary, startUrl: browser.inScope(startUrl) ? startUrl : session.targetUrl, models, knownIssues: state.candidates.map(item => item.title).slice(0, 40), maxSteps: options.exploreSteps, callLimit, observeForms: state.allowWrites === true, deadline, signal,
 				blockedWrites: () => blocked.writes, save, saveTarget: state.allowWrites === true ? scenario.saveTarget : undefined, signedIn: Boolean(state.signedIn), pages: pageList().map(pathOf), goal: scenario.goal,
 				exercised, untested: untestedAreas(),
-				focus: session.testCaseSnapshot?.title ?? session.messages?.find(message => message.role === 'user')?.text?.slice(0, 500),
+				focus: planningFocus,
 				onStep: step => {
 					state.coverage.exploration = (state.coverage.exploration ?? 0) + 1;
 					void progress(`AI tester: ${step.name}${step.args?.url ? ` ${pathOf(step.args.url)}` : ''} on ${pathOf(step.url)}`);
@@ -994,11 +996,19 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			exploreSummaries.push(result.summary.summary);
 			// The step-by-step trail is kept so a run can be reviewed (and the agent improved) afterwards.
 			scenario.trail = (result.summary.trail ?? []).slice(-60).map(step => redact(session.id, step));
+			if (result.summary.fieldInspections?.length) {
+				scenario.fieldInspections = redact(session.id, result.summary.fieldInspections);
+				if (result.summary.initialViewVerified !== undefined) scenario.initialViewVerified = result.summary.initialViewVerified;
+			}
 			if (result.summary.formOutcomes?.length) scenario.formOutcomes = redact(session.id, result.summary.formOutcomes);
 			state.exercised = [...exercised].filter(Boolean).slice(-300);
 			state.coverage.explorationSummary = exploreSummaries.filter(Boolean).join(' ').slice(0, 1500);
 			const evidence = [`${result.summary.steps} step(s); ${result.summary.saveAttempted ? result.summary.summary : result.summary.finished ? 'the model finished the journey' : 'stopped by its step/time limit'}${result.summary.loopWarnings ? `; ${result.summary.loopWarnings} loop warning(s)${result.summary.loopStopped ? ', ended for looping' : ''}` : ''}.`];
 			if (result.summary.actionGap) return {tested:result.summary.steps, evidence:[...scenario.trail, result.summary.actionGap], inconclusive:result.summary.actionGap};
+			for (const field of scenario.fieldInspections ?? []) {
+				evidence.push(field.label ? `Field ${field.ref}: “${field.label}” (${field.source}).` : `Field ${field.ref}: ${field.source}.`);
+			}
+			if (scenario.initialViewVerified) evidence.push('The final URL and visible landmarks matched the initial view.');
 			if (result.summary.summary && !result.summary.saveAttempted) evidence.push(`Model summary (not used as completion evidence): ${result.summary.summary.slice(0, 300)}`);
 			if (!result.summary.steps) return { tested: 0, evidence, inconclusive: baseModels.reasonerAvailable() ? 'The journey ran out of time before its first step.' : `The reasoning model was unavailable (${baseModels.state.reasoner.lastError ?? `call budget ${baseModels.state.reasoner.calls}/${settings.reasoner.maxCalls} reached`}).` };
 			return { tested: result.summary.steps, evidence };
@@ -1412,10 +1422,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			const saveJourney = allowJourney && authorizedSaveJourney(model, state.allowWrites);
 			if (saveJourney) journeys.push(saveJourney);
 			if (allowJourney && choice.model === 'reasoner' && journeys.length < options.journeys) {
-				const proposal = await proposeJourneys({ models, model, focus: session.testCaseSnapshot?.title ?? session.messages?.find(message => message.role === 'user')?.text?.slice(0, 500), signal, max: options.journeys - journeys.length, reservedSave: saveJourney?.saveTarget });
+				const proposal = await proposeJourneys({ models, model, focus: planningFocus, signal, max: options.journeys - journeys.length, reservedSave: saveJourney?.saveTarget });
 				journeys.push(...proposal.journeys.map(item => ({ ...item, origin: 'reasoner' })));
 			}
-			if (allowJourney && !journeys.length && baseModels.reasonerAvailable()) journeys = [{ ...fallbackJourney(model), origin: 'deterministic' }];
+			if (allowJourney && !journeys.length && baseModels.reasonerAvailable()) journeys = [{ ...fallbackJourney(model, ownerFocus), origin: 'deterministic' }];
 			if (allowJourney && !journeys.length) {
 				router.record({ task: 'planning', model: 'deterministic', reason: 'No reasoning model: journeys were not planned; every other scenario comes from the graph.', fallback: true });
 				limitation('plan', baseModels.state.reasoner.enabled ? `AI exploratory testing was unavailable (reasoning model error: ${baseModels.state.reasoner.lastError ?? 'no response'}); user journeys were not planned.` : 'AI exploratory testing was skipped: no reasoning model is configured, so user journeys were not planned.');

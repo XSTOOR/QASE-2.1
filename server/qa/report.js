@@ -99,6 +99,8 @@ export function buildReport({ session, findings, dismissed, coverage, limitation
 		qaEngine: {
 			version: 2,
 			formOutcomes,
+			fieldInspections: (session.hybrid?.plan?.scenarios ?? []).flatMap(scenario =>
+				(scenario.fieldInspections ?? []).map(field => ({ ...field, initialViewVerified: scenario.initialViewVerified }))),
 			formSaveGaps,
 			runtimeDiagnostics: session.hybrid?.runtimeDiagnostics,
 			domCaseEvidence: session.hybrid?.domCaseEvidence,
