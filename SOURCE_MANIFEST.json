@@ -1104,7 +1104,7 @@
     },
     {
       "path": "scripts/test-sqa-browser.mjs",
-      "sha256": "ff63dff9f90870f9463a860f8df709f58a118f07de37dbd7a15289e8ec01ee27"
+      "sha256": "a70cdb7ec3d2c247cea056de9af9e4241813fe0e563f6e69512bff3f73863276"
     },
     {
       "path": "scripts/test-ui-followup-browser.mjs",

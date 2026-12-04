@@ -57,7 +57,8 @@ try {
 	await page.locator('#auth-gate').waitFor({ state: 'hidden' });
 
 	// Launcher
-	await page.locator('#new-sqa').click();
+	const launcher = page.getByRole('dialog', { name: 'Start testing' });
+	await launcher.getByRole('button', { name: /^Compliance test\b/ }).click();
 	await page.locator('#sqa-start[open]').waitFor();
 	assert.equal(await page.locator('#sqa-submit').isDisabled(), true, 'nothing filled in: start is disabled');
 	assert.match(await page.locator('#sqa-launch-status').innerText(), /product URL/);
@@ -70,7 +71,7 @@ try {
 	await page.screenshot({ path: path.join(output, 'launcher.png') });
 	await page.locator('#sqa-submit').click();
 	await page.locator('#sqa-start').waitFor({ state: 'hidden' });
-	checks.push('Launcher: URL, context and permission are required before start; the run starts from the dialog.');
+	checks.push('Fresh account: Start testing opens Compliance test, and the authorized run starts from the compliance form.');
 
 	// The agent works in the conversation; answer a sign-in question if one is asked.
 	await page.locator('#tab-sqa').waitFor({ state: 'visible' });
