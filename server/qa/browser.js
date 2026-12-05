@@ -15,7 +15,7 @@
  * It also streams JPEG frames to the dashboard's live view.
  */
 import { chromium } from 'playwright';
-import { resolveEngine } from '../browserEngines.js';
+import { resolveEngine, ensureXvfb } from '../browserEngines.js';
 import { contextOptionsFor } from '../deviceProfiles.js';
 import { environmentEmulationOptions, connectBrowserstack } from '../browserstackProvider.js';
 import { userAgentFor } from '../deviceRuntimeProfiles.js';
@@ -139,6 +139,28 @@ export function primaryProfile(session) {
 	};
 }
 
+/**
+ * Starts the engine. WebKit (Safari's engine) on Linux runs under a virtual display;
+ * if it dies on start, the display is restarted and the launch tried once more, and a
+ * second failure says what to fix instead of a bare "browser has been closed".
+ */
+export async function launchEngine(engine, headless, { resolve = resolveEngine, ensureDisplay = ensureXvfb } = {}) {
+	try {
+		return await engine.type.launch({ headless, ...engine.launch });
+	} catch (error) {
+		if (engine.id !== 'webkit') throw error;
+		const first = String(error?.message ?? error).split('\n')[0].slice(0, 200);
+		await ensureDisplay(undefined, { restart: true }).catch(() => undefined);
+		const again = await resolve('webkit', { ensureDisplay: () => ensureDisplay() });
+		try {
+			return await again.type.launch({ headless, ...again.launch });
+		} catch (retry) {
+			const second = String(retry?.message ?? retry).split('\n')[0].slice(0, 200);
+			throw Object.assign(new Error(`Safari's engine (WebKit) could not start on this server, even after restarting its display (${second || first}). Run "npx playwright install --with-deps webkit" on the server, then try again.`), { code: 'ENGINE_UNAVAILABLE' });
+		}
+	}
+}
+
 /** The run's runtime plan; old runs without an environment keep their stored engine. */
 export function runtimePlan(session, dependencies) {
 	return resolveRunRuntime({ environment: session.environmentSnapshot, engine: session.engine ?? 'chromium', permissionScenario: session.permissionScenario }, dependencies);
@@ -162,7 +184,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 			if (!engine.available) throw Object.assign(new Error(`The installed browser failed to start (${brandedLaunchError}) and no bundled ${engine.id} is available.`), { code: 'ENGINE_UNAVAILABLE' });
 			browser = await engine.type.launch({ headless, ...engine.launch });
 		}
-	} else browser = await engine.type.launch({ headless, ...engine.launch });
+	} else browser = await launchEngine(engine, headless);
 	const origins = allowedOrigins(session.targetUrl, env);
 	const showCursor = env.QASE_AGENT_CURSOR !== 'false';
 	// The existing browser policy keeps private-network (SSRF) protection and

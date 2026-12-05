@@ -9,7 +9,7 @@
  * available.
  */
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright';
 
@@ -23,18 +23,44 @@ const registry = [
 
 let xvfb = null; // { proc, display, ready }
 
+/** The PID written in an X lock file, if any. */
+function lockPid(lockPath) {
+	try { return Number(readFileSync(lockPath, 'utf8').trim()) || undefined; } catch { return undefined; }
+}
+
+/** True when the display's Xvfb process is alive (our child, or the PID in its lock file). */
+export function displayAlive(lockPath, proc) {
+	if (proc) return proc.exitCode === null && !proc.killed;
+	const pid = lockPid(lockPath);
+	if (!pid) return false;
+	try { process.kill(pid, 0); return true; } catch (error) { return error?.code === 'EPERM'; }
+}
+
 /**
  * Lazily start one Xvfb display for this process. Idempotent; kept as a plain
  * child process handle so it dies with the server (no nohup/&/disown).
  */
-export async function ensureXvfb(display = ':77') {
+export async function ensureXvfb(display = ':77', { restart = false } = {}) {
 	if (process.platform !== 'linux') return null;
 	if (process.env.QASE_DISABLE_XVFB === 'true') return null;
-	if (xvfb?.ready) return xvfb;
 	const lockPath = `/tmp/.X${display.replace(':', '')}-lock`;
+	if (restart) {
+		try { xvfb?.proc?.kill(); } catch { /* already gone */ }
+		xvfb = null;
+	}
+	// Ready only while its Xvfb is really running: after a server restart, a crash or a
+	// container wake-up the lock file can outlive the process, and WebKit then dies on start
+	// ("Target page, context or browser has been closed").
+	if (xvfb?.ready && displayAlive(lockPath, xvfb.proc)) return xvfb;
+	xvfb = null;
 	if (existsSync(lockPath)) {
-		xvfb = { proc: null, display, ready: true };
-		return xvfb;
+		if (!restart && displayAlive(lockPath)) {
+			xvfb = { proc: null, display, ready: true };
+			return xvfb;
+		}
+		// Stale lock (or a restart was asked for): clear it so a fresh Xvfb can take the display.
+		try { const pid = lockPid(lockPath); if (pid && restart) process.kill(pid); } catch { /* not ours or gone */ }
+		try { rmSync(lockPath, { force: true }); rmSync(`/tmp/.X11-unix/X${display.replace(':', '')}`, { force: true }); } catch { /* best effort */ }
 	}
 	return await new Promise(resolve => {
 		let settled = false;
@@ -49,6 +75,8 @@ export async function ensureXvfb(display = ':77') {
 			xvfb = ok ? { proc, display, ready: true } : null;
 			resolve(xvfb);
 		};
+		// If Xvfb dies later, the next WebKit launch starts a new one instead of trusting a dead display.
+		proc.on('exit', () => { if (xvfb?.proc === proc) xvfb = null; });
 		const timer = setTimeout(() => done(false), 4000);
 		proc.on('exit', () => done(false));
 		proc.on('error', () => done(false));

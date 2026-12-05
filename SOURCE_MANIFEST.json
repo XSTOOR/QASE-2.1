@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "releaseId": "qase-2026-12-05-fewer-gaps-r39",
+  "releaseId": "qase-2026-12-05-webkit-launch-r40",
   "files": [
     {
       "path": ".dockerignore",
@@ -88,7 +88,7 @@
     },
     {
       "path": "Dockerfile",
-      "sha256": "7a9a86111238190e7a99308f14b16e237e37ca1c94c96007bd1a7e5365cb9e93"
+      "sha256": "7d7bb2b5385832ebcd3e03300193e72b3d1891cf1a9a97383c44838bfdbfe1ef"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -692,7 +692,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "2bcc828d4c4c8cf10a4ed636d507f6466545110f869862b6c7df0dadac50624f"
+      "sha256": "25ae78de6052ff5945634065c0c6c73676a1c79929a3fb07f7284fdf7b77b52e"
     },
     {
       "path": "public/renderHealth.js",
@@ -1196,7 +1196,7 @@
     },
     {
       "path": "server/browserEngines.js",
-      "sha256": "e012792b6a924149af45f6de301c9d8706efb9e16168dc84047e93c66aeef0c7"
+      "sha256": "a9f41efcd9bb1b174abeeb5d9a44e2c7077d82d1d56d4bd61331d3546a887165"
     },
     {
       "path": "server/browserEngines.test.js",
@@ -2244,7 +2244,7 @@
     },
     {
       "path": "server/qa/browser.js",
-      "sha256": "ba8ab3ae23413351959c48289f3a78201bb60f11a9dba90b6a1c1f733e493d20"
+      "sha256": "ca55691fe59800c6206ad532c33eb7db9c07be1ee059f339d7dd59e1a030514d"
     },
     {
       "path": "server/qa/browser.test.js",
@@ -2785,6 +2785,10 @@
     {
       "path": "server/usageCapture.test.js",
       "sha256": "cc34e7f81249d6830e7d811cdb15ed22b36bd5c9c8a3500b22967a763da16fb5"
+    },
+    {
+      "path": "server/webkitLaunch.test.js",
+      "sha256": "7986703d84018b0274d70e8d0e38ae4f135541b9b1c1923a516f9e844e968146"
     },
     {
       "path": "server/whiteboxAnalysis.js",

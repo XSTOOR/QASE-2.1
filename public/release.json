@@ -1,5 +1,5 @@
 {
-  "releaseId": "qase-2026-12-05-fewer-gaps-r39",
+  "releaseId": "qase-2026-12-05-webkit-launch-r40",
   "uiVersion": "20261203-4",
   "productionOrigin": "https://qase.drytis.com",
   "source": "Push-SQA: JEV-driven QA, revalidated on a real run: no review after #anchor jumps or of an action the brain just judged, shared header controls tested once, settle waits for smooth scrolling, same-defect reports merged before verification, verification judges truth separately from severity."
