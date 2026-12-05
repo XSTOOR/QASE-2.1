@@ -95,6 +95,11 @@ const FIRST_PAGE_MIN_MS = 90_000;
 const UNIT_WEIGHT = { explore: 4, interactions: 3, ui_map: 4, viewports: 2, forms: 2, search: 2, visual: 2 };
 // The least time a check needs to be worth starting (it still stops at the run's end).
 const UNIT_FLOOR_MS = { explore: 45_000, interactions: 30_000, ui_map: 45_000, viewports: 20_000, forms: 20_000, search: 20_000 };
+// Checks that take a few seconds. A page runs them first, so a slow check (mapping
+// panels, clicking every control) can never starve them, and they still get a short
+// grace when the page's time is up: they are what usually showed up as coverage gaps.
+const QUICK_UNITS = new Set(['media', 'keyboard', 'dom_idle', 'reduced_motion', 'dark_mode', 'websocket', 'hover']);
+const QUICK_GRACE_MS = 25_000;
 const UNIT_LABEL = scenario => String(scenario.title ?? scenario.unit).replace(/ — .*$/, '');
 
 const plural = (count, word, many = `${word}s`) => `${count} ${count === 1 ? word : many}`;
@@ -679,7 +684,9 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			count++;
 		}
 		group = group.filter(entry => !TIMING_UNITS.has(entry.unit) && entry.state === 'pending');
-		const queue = [...group].sort((a, b) => (b.unit === 'explore') - (a.unit === 'explore') || (a.order ?? 0) - (b.order ?? 0));
+		// The journey first (it takes one slot for long), then the quick checks, then the slow ones:
+		// shortest first means the most checks finish when time is short.
+		const queue = [...group].sort((a, b) => (b.unit === 'explore') - (a.unit === 'explore') || QUICK_UNITS.has(b.unit) - QUICK_UNITS.has(a.unit) || (a.order ?? 0) - (b.order ?? 0));
 		let journeyRunning = false;
 		const worker = async slot => {
 			for (;;) {
@@ -1332,6 +1339,14 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					const samePage = plan.scenarios.filter(item => item.page === scenario.page && item.state === 'pending');
 					const pageLeft = plan.pageDeadline - Date.now();
 					if (pageLeft <= 0) {
+						// Quick checks still waiting get a short grace while the run has time left, instead of becoming gaps.
+						const quick = samePage.filter(item => QUICK_UNITS.has(item.unit));
+						if (quick.length && deadline - Date.now() > QUICK_GRACE_MS * 2 && !plan.graced?.has(scenario.page)) {
+							(plan.graced ??= new Set()).add(scenario.page);
+							await progress(`Page ${plan.pagesStarted} · ${pathOf(scenario.page)}: finishing ${plural(quick.length, 'quick check')}`);
+							ran += await runSideBySide(quick, Math.min(deadline, Date.now() + QUICK_GRACE_MS));
+							continue;
+						}
 						for (const item of samePage) { item.state = 'not_executed'; item.reason = `Page time share used up; moved on to the next page.`; }
 						limitation('execute', `${pathOf(scenario.page)}: its time share ran out, so ${plural(samePage.length, 'check')} (${samePage.slice(0, 3).map(item => UNIT_LABEL(item)).join(', ')}) did not run.`);
 						await persist({ checkpoint: true });

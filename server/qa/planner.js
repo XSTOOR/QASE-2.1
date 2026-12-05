@@ -63,7 +63,10 @@ const pathOf = url => { try { const parsed = new URL(url); return `${parsed.path
 // The measured checks of a page run first; the journey (the open-ended, costliest
 // part) runs last and gets whatever time the page has left, so it can never
 // starve the checks that cost seconds.
-const PAGE_ORDER = { page_audit: 0, viewports: 1, ui_map: 2, forms: 3, interactions: 4, search: 5, media: 6, websocket: 7, keyboard: 8, dom_idle: 9, hover: 10, reduced_motion: 11, dark_mode: 12, explore: 13 };
+// On each page: the timing-sensitive audit first, then the checks that take seconds, then the slow
+// ones (screen sizes, mapping panels, then forms and controls, which use the map), the journey last. Short checks first
+// means a page whose time runs out loses its slowest check, not five quick ones.
+export const PAGE_ORDER = { page_audit: 0, media: 1, keyboard: 2, dom_idle: 3, websocket: 4, reduced_motion: 5, dark_mode: 6, hover: 7, viewports: 8, ui_map: 9, forms: 10, search: 11, interactions: 12, explore: 13 };
 // Site-wide checks that take seconds and carry the security results run right
 // after the quick map, before any page, so a long run can never drop them.
 export const SITE_FIRST = new Set(['security_origin', 'redirects', 'injection', 'storage', 'permissions']);

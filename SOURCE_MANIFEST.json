@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "releaseId": "qase-2026-12-04-real-issues-r38",
+  "releaseId": "qase-2026-12-05-fewer-gaps-r39",
   "files": [
     {
       "path": ".dockerignore",
@@ -88,7 +88,7 @@
     },
     {
       "path": "Dockerfile",
-      "sha256": "5d6630bebb461b9d7450c3264f6b186302550fcbf21b876f7cab1ad86a3ae0cc"
+      "sha256": "7a9a86111238190e7a99308f14b16e237e37ca1c94c96007bd1a7e5365cb9e93"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -692,7 +692,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "1609a7a90bcd3ec535b5d91b47435665c140e0c4901af0ae5f51dd4adc2914ee"
+      "sha256": "2bcc828d4c4c8cf10a4ed636d507f6466545110f869862b6c7df0dadac50624f"
     },
     {
       "path": "public/renderHealth.js",
@@ -2316,7 +2316,7 @@
     },
     {
       "path": "server/qa/engine.js",
-      "sha256": "39c6f0d49b72f324b4c71813cb9181c04ee835a03b9427aaa37d284ae0ee30af"
+      "sha256": "8d8d67354923e6e9039f2fb51243103b1a4e89f844413565510fe4c6692b8493"
     },
     {
       "path": "server/qa/executors.js",
@@ -2368,11 +2368,15 @@
     },
     {
       "path": "server/qa/planner.js",
-      "sha256": "672f02b339444be3e9b37c54f7eabfa842de4e4bdbc090e57e3cae69cc97c693"
+      "sha256": "8ec18b587a8689e8523e34f56be787527037e0c17fe671ff5eeb9b3a7ec0128b"
     },
     {
       "path": "server/qa/qa.test.js",
       "sha256": "d2b6090d667a9c44814d5a923b80bd270b66af1d43e72d367b934abee5352ab5"
+    },
+    {
+      "path": "server/qa/quickFirst.test.js",
+      "sha256": "efee818b1fcd8561789f711b428e66aea2adce89ddfc7f9e68f7c71ecd86fc45"
     },
     {
       "path": "server/qa/report.js",
