@@ -356,8 +356,14 @@ export const APPLE_DEVICES = [
 
 /** @typedef {Object} GenericDevice — same shape as AppleDevice, plus manufacturer. */
 
-function androidDevice(slug, name, manufacturer, runtimeDeviceName, osVersions, viewport = '390×844', deviceType = 'mobile') {
-	const [width, height] = viewport.split('×').map(Number);
+/**
+ * viewport is the device's CSS viewport at its default display size, with its
+ * pixel density after '@' ('412×915@2.625'); a page lays out at these numbers,
+ * not at the panel's physical pixels.
+ */
+function androidDevice(slug, name, manufacturer, runtimeDeviceName, osVersions, viewport = '412×915@2.625', deviceType = 'mobile') {
+	const [size, density] = viewport.split('@');
+	const [width, height] = size.split('×').map(Number);
 	return {
 		slug, name, manufacturer,
 		runtimeDeviceName,
@@ -371,122 +377,123 @@ function androidDevice(slug, name, manufacturer, runtimeDeviceName, osVersions, 
 		// (breakpoint, UA class, and layout assertions differ).
 		emulation: {
 			viewport: { width, height },
-			deviceScaleFactor: 2.625,
+			deviceScaleFactor: Number(density) || 2.625,
 			isMobile: deviceType !== 'tablet',
 			hasTouch: true
 		}
 	};
 }
 
-function windowsDevice(slug, name, deviceType, osVersions = ['10', '11'], width = 1536, height = 864, hasTouch = deviceType === 'tablet') {
+/** width × height is the CSS viewport; scale is Windows' display scaling (the panel is width·scale pixels wide). */
+function windowsDevice(slug, name, deviceType, osVersions = ['10', '11'], width = 1536, height = 864, hasTouch = deviceType === 'tablet', scale = 1.25) {
 	return {
 		slug, name, manufacturer: 'Microsoft',
 		runtimeDeviceName: null,
 		platformId: 'windows',
 		deviceType,
-		screenSize: `${width}×${height}`,
+		screenSize: `${Math.round(width * scale)}×${Math.round(height * scale)}`,
 		osVersions,
 		isRealDevice: false,
-		emulation: { viewport: { width, height }, deviceScaleFactor: 1.25, isMobile: false, hasTouch }
+		emulation: { viewport: { width, height }, deviceScaleFactor: scale, isMobile: false, hasTouch }
 	};
 }
 
 export const ANDROID_DEVICES = [
 	// Samsung — Galaxy S21–S26, Note/A/Z series
-	androidDevice('GALS21', 'Galaxy S21', 'Samsung', 'Samsung Galaxy S21', ['12', '13']),
-	androidDevice('GALS22', 'Galaxy S22', 'Samsung', 'Samsung Galaxy S22', ['13', '14']),
-	androidDevice('GALS23', 'Galaxy S23', 'Samsung', 'Samsung Galaxy S23', ['13', '14', '15']),
-	androidDevice('GALS24', 'Galaxy S24', 'Samsung', 'Samsung Galaxy S24', ['14', '15']),
-	androidDevice('GALS25', 'Galaxy S25', 'Samsung', 'Samsung Galaxy S25', ['15']),
-	androidDevice('GALS26', 'Galaxy S26', 'Samsung', 'Samsung Galaxy S26', ['15', '16']),
-	androidDevice('GALNOTE', 'Galaxy Note 20', 'Samsung', 'Samsung Galaxy Note 20', ['12', '13']),
-	androidDevice('GALA54', 'Galaxy A54', 'Samsung', 'Samsung Galaxy A54', ['13', '14']),
-	androidDevice('GALZFOLD', 'Galaxy Z Fold', 'Samsung', 'Samsung Galaxy Z Fold 5', ['13', '14', '15']),
-	androidDevice('GALZFLIP', 'Galaxy Z Flip', 'Samsung', 'Samsung Galaxy Z Flip 5', ['13', '14', '15']),
+	androidDevice('GALS21', 'Galaxy S21', 'Samsung', 'Samsung Galaxy S21', ['12', '13'], '360×800@3'),
+	androidDevice('GALS22', 'Galaxy S22', 'Samsung', 'Samsung Galaxy S22', ['13', '14'], '360×780@3'),
+	androidDevice('GALS23', 'Galaxy S23', 'Samsung', 'Samsung Galaxy S23', ['13', '14', '15'], '360×780@3'),
+	androidDevice('GALS24', 'Galaxy S24', 'Samsung', 'Samsung Galaxy S24', ['14', '15'], '384×832@2.8125'),
+	androidDevice('GALS25', 'Galaxy S25', 'Samsung', 'Samsung Galaxy S25', ['15'], '384×832@2.8125'),
+	androidDevice('GALS26', 'Galaxy S26', 'Samsung', 'Samsung Galaxy S26', ['15', '16'], '384×832@2.8125'),
+	androidDevice('GALNOTE', 'Galaxy Note 20', 'Samsung', 'Samsung Galaxy Note 20', ['12', '13'], '412×915@2.625'),
+	androidDevice('GALA54', 'Galaxy A54', 'Samsung', 'Samsung Galaxy A54', ['13', '14'], '384×832@2.8125'),
+	androidDevice('GALZFOLD', 'Galaxy Z Fold', 'Samsung', 'Samsung Galaxy Z Fold 5', ['13', '14', '15'], '344×882@3'),
+	androidDevice('GALZFLIP', 'Galaxy Z Flip', 'Samsung', 'Samsung Galaxy Z Flip 5', ['13', '14', '15'], '360×880@3'),
 	// Google Pixel 6–10, Pro variants, Fold
-	androidDevice('PIXEL6', 'Pixel 6', 'Google', 'Google Pixel 6', ['12', '13', '14']),
-	androidDevice('PIXEL7', 'Pixel 7', 'Google', 'Google Pixel 7', ['13', '14', '15']),
-	androidDevice('PIXEL7PRO', 'Pixel 7 Pro', 'Google', 'Google Pixel 7 Pro', ['13', '14', '15']),
-	androidDevice('PIXEL8', 'Pixel 8', 'Google', 'Google Pixel 8', ['14', '15']),
-	androidDevice('PIXEL8PRO', 'Pixel 8 Pro', 'Google', 'Google Pixel 8 Pro', ['14', '15']),
-	androidDevice('PIXEL9', 'Pixel 9', 'Google', 'Google Pixel 9', ['14', '15', '16']),
-	androidDevice('PIXEL9PRO', 'Pixel 9 Pro', 'Google', 'Google Pixel 9 Pro', ['14', '15', '16']),
-	androidDevice('PIXEL10', 'Pixel 10', 'Google', 'Google Pixel 10', ['15', '16']),
-	androidDevice('PIXELFOLD', 'Pixel Fold', 'Google', 'Google Pixel Fold', ['14', '15']),
+	androidDevice('PIXEL6', 'Pixel 6', 'Google', 'Google Pixel 6', ['12', '13', '14'], '412×915@2.625'),
+	androidDevice('PIXEL7', 'Pixel 7', 'Google', 'Google Pixel 7', ['13', '14', '15'], '412×915@2.625'),
+	androidDevice('PIXEL7PRO', 'Pixel 7 Pro', 'Google', 'Google Pixel 7 Pro', ['13', '14', '15'], '412×892@3.5'),
+	androidDevice('PIXEL8', 'Pixel 8', 'Google', 'Google Pixel 8', ['14', '15'], '412×915@2.625'),
+	androidDevice('PIXEL8PRO', 'Pixel 8 Pro', 'Google', 'Google Pixel 8 Pro', ['14', '15'], '448×998@3'),
+	androidDevice('PIXEL9', 'Pixel 9', 'Google', 'Google Pixel 9', ['14', '15', '16'], '412×923@2.625'),
+	androidDevice('PIXEL9PRO', 'Pixel 9 Pro', 'Google', 'Google Pixel 9 Pro', ['14', '15', '16'], '410×914@3.125'),
+	androidDevice('PIXEL10', 'Pixel 10', 'Google', 'Google Pixel 10', ['15', '16'], '412×923@2.625'),
+	androidDevice('PIXELFOLD', 'Pixel Fold', 'Google', 'Google Pixel Fold', ['14', '15'], '412×797@2.625'),
 	// OnePlus 9–13, 13R
-	androidDevice('OP9', 'OnePlus 9', 'OnePlus', 'OnePlus 9', ['12', '13']),
-	androidDevice('OP10', 'OnePlus 10 Pro', 'OnePlus', 'OnePlus 10 Pro', ['12', '13', '14']),
-	androidDevice('OP11', 'OnePlus 11', 'OnePlus', 'OnePlus 11', ['13', '14']),
-	androidDevice('OP12', 'OnePlus 12', 'OnePlus', 'OnePlus 12', ['14', '15']),
-	androidDevice('OP13', 'OnePlus 13', 'OnePlus', 'OnePlus 13', ['15']),
-	androidDevice('OP13R', 'OnePlus 13R', 'OnePlus', 'OnePlus 13R', ['15']),
+	androidDevice('OP9', 'OnePlus 9', 'OnePlus', 'OnePlus 9', ['12', '13'], '412×915@2.625'),
+	androidDevice('OP10', 'OnePlus 10 Pro', 'OnePlus', 'OnePlus 10 Pro', ['12', '13', '14'], '412×919@3.5'),
+	androidDevice('OP11', 'OnePlus 11', 'OnePlus', 'OnePlus 11', ['13', '14'], '412×919@3.5'),
+	androidDevice('OP12', 'OnePlus 12', 'OnePlus', 'OnePlus 12', ['14', '15'], '412×905@3.5'),
+	androidDevice('OP13', 'OnePlus 13', 'OnePlus', 'OnePlus 13', ['15'], '412×905@3.5'),
+	androidDevice('OP13R', 'OnePlus 13R', 'OnePlus', 'OnePlus 13R', ['15'], '412×906@3.07'),
 	// Motorola — Edge, Moto G, Razr
-	androidDevice('MOTOEDGE', 'Motorola Edge 50', 'Motorola', 'Motorola Edge 50', ['13', '14', '15']),
-	androidDevice('MOTOG', 'Moto G Power', 'Motorola', 'Moto G Power', ['12', '13', '14']),
-	androidDevice('MOTORAZR', 'Motorola Razr', 'Motorola', 'Motorola Razr 40', ['13', '14', '15']),
+	androidDevice('MOTOEDGE', 'Motorola Edge 50', 'Motorola', 'Motorola Edge 50', ['13', '14', '15'], '412×915@2.96'),
+	androidDevice('MOTOG', 'Moto G Power', 'Motorola', 'Moto G Power', ['12', '13', '14'], '412×915@2.625'),
+	androidDevice('MOTORAZR', 'Motorola Razr', 'Motorola', 'Motorola Razr 40', ['13', '14', '15'], '412×1006@2.625'),
 	// Xiaomi / Redmi
-	androidDevice('XIAOMI14', 'Xiaomi 14', 'Xiaomi', 'Xiaomi 14', ['13', '14', '15']),
-	androidDevice('REDMINOTE', 'Redmi Note 13', 'Xiaomi', 'Redmi Note 13', ['13', '14']),
+	androidDevice('XIAOMI14', 'Xiaomi 14', 'Xiaomi', 'Xiaomi 14', ['13', '14', '15'], '393×873@3.05'),
+	androidDevice('REDMINOTE', 'Redmi Note 13', 'Xiaomi', 'Redmi Note 13', ['13', '14'], '393×873@2.75'),
 	// Oppo — Reno, Find, A
-	androidDevice('OPPORENO', 'Oppo Reno 11', 'Oppo', 'Oppo Reno 11', ['13', '14']),
-	androidDevice('OPPOFIND', 'Oppo Find X7', 'Oppo', 'Oppo Find X7', ['14', '15']),
+	androidDevice('OPPORENO', 'Oppo Reno 11', 'Oppo', 'Oppo Reno 11', ['13', '14'], '412×919@2.625'),
+	androidDevice('OPPOFIND', 'Oppo Find X7', 'Oppo', 'Oppo Find X7', ['14', '15'], '412×906@3.07'),
 	// Vivo — V, X, Y
-	androidDevice('VIVOV', 'Vivo V30', 'Vivo', 'Vivo V30', ['14', '15']),
-	androidDevice('VIVOX', 'Vivo X100', 'Vivo', 'Vivo X100', ['14', '15']),
+	androidDevice('VIVOV', 'Vivo V30', 'Vivo', 'Vivo V30', ['14', '15'], '412×915@3.06'),
+	androidDevice('VIVOX', 'Vivo X100', 'Vivo', 'Vivo X100', ['14', '15'], '412×915@3.06'),
 	// Realme — GT, Number, C
-	androidDevice('REALMEGT', 'Realme GT 6', 'Realme', 'Realme GT 6', ['14', '15']),
-	androidDevice('REALMEC', 'Realme C67', 'Realme', 'Realme C67', ['13', '14']),
+	androidDevice('REALMEGT', 'Realme GT 6', 'Realme', 'Realme GT 6', ['14', '15'], '412×906@3.07'),
+	androidDevice('REALMEC', 'Realme C67', 'Realme', 'Realme C67', ['13', '14'], '412×915@2.625'),
 	// Nothing
-	androidDevice('NOTHPHONE', 'Nothing Phone (2a)', 'Nothing', 'Nothing Phone (2a)', ['14', '15']),
+	androidDevice('NOTHPHONE', 'Nothing Phone (2a)', 'Nothing', 'Nothing Phone (2a)', ['14', '15'], '412×915@2.625'),
 
 	// --- 2027.01.0 (#14273) additions ---
 	// Samsung fills: S Ultra variants, A/M series, Tab tablets, Z Fold/Flip 6
-	androidDevice('GALS21U', 'Galaxy S21 Ultra', 'Samsung', 'Samsung Galaxy S21 Ultra', ['12', '13'], '384×824'),
-	androidDevice('GALS22U', 'Galaxy S22 Ultra', 'Samsung', 'Samsung Galaxy S22 Ultra', ['12', '13', '14'], '384×824'),
-	androidDevice('GALS23U', 'Galaxy S23 Ultra', 'Samsung', 'Samsung Galaxy S23 Ultra', ['13', '14', '15'], '384×824'),
-	androidDevice('GALS24U', 'Galaxy S24 Ultra', 'Samsung', 'Samsung Galaxy S24 Ultra', ['14', '15'], '384×824'),
-	androidDevice('GALS25U', 'Galaxy S25 Ultra', 'Samsung', 'Samsung Galaxy S25 Ultra', ['15'], '384×824'),
-	androidDevice('GALA15', 'Galaxy A15', 'Samsung', 'Samsung Galaxy A15', ['13', '14'], '360×800'),
-	androidDevice('GALA25', 'Galaxy A25', 'Samsung', 'Samsung Galaxy A25', ['13', '14'], '360×800'),
-	androidDevice('GALA35', 'Galaxy A35', 'Samsung', 'Samsung Galaxy A35', ['14', '15'], '360×800'),
-	androidDevice('GALA55', 'Galaxy A55', 'Samsung', 'Samsung Galaxy A55', ['14', '15'], '360×800'),
-	androidDevice('GALM34', 'Galaxy M34', 'Samsung', 'Samsung Galaxy M34', ['13', '14'], '360×800'),
-	androidDevice('GALM35', 'Galaxy M35', 'Samsung', 'Samsung Galaxy M35', ['14', '15'], '360×800'),
-	androidDevice('GALM55', 'Galaxy M55', 'Samsung', 'Samsung Galaxy M55', ['14', '15'], '360×800'),
-	androidDevice('GALTABS9', 'Galaxy Tab S9', 'Samsung', 'Samsung Galaxy Tab S9', ['13', '14', '15'], '800×1280', 'tablet'),
-	androidDevice('GALTABS10', 'Galaxy Tab S10', 'Samsung', 'Samsung Galaxy Tab S10', ['14', '15'], '800×1280', 'tablet'),
-	androidDevice('GALTABA9P', 'Galaxy Tab A9+', 'Samsung', 'Samsung Galaxy Tab A9+', ['13', '14'], '800×1280', 'tablet'),
-	androidDevice('GALZFOLD6', 'Galaxy Z Fold 6', 'Samsung', 'Samsung Galaxy Z Fold 6', ['14', '15'], '968×896'),
-	androidDevice('GALZFLIP6', 'Galaxy Z Flip 6', 'Samsung', 'Samsung Galaxy Z Flip 6', ['14', '15'], '373×844'),
+	androidDevice('GALS21U', 'Galaxy S21 Ultra', 'Samsung', 'Samsung Galaxy S21 Ultra', ['12', '13'], '384×854@3.75'),
+	androidDevice('GALS22U', 'Galaxy S22 Ultra', 'Samsung', 'Samsung Galaxy S22 Ultra', ['12', '13', '14'], '384×824@3.75'),
+	androidDevice('GALS23U', 'Galaxy S23 Ultra', 'Samsung', 'Samsung Galaxy S23 Ultra', ['13', '14', '15'], '384×824@3.75'),
+	androidDevice('GALS24U', 'Galaxy S24 Ultra', 'Samsung', 'Samsung Galaxy S24 Ultra', ['14', '15'], '384×824@3.75'),
+	androidDevice('GALS25U', 'Galaxy S25 Ultra', 'Samsung', 'Samsung Galaxy S25 Ultra', ['15'], '384×824@3.75'),
+	androidDevice('GALA15', 'Galaxy A15', 'Samsung', 'Samsung Galaxy A15', ['13', '14'], '360×800@3'),
+	androidDevice('GALA25', 'Galaxy A25', 'Samsung', 'Samsung Galaxy A25', ['13', '14'], '360×800@3'),
+	androidDevice('GALA35', 'Galaxy A35', 'Samsung', 'Samsung Galaxy A35', ['14', '15'], '384×832@2.8125'),
+	androidDevice('GALA55', 'Galaxy A55', 'Samsung', 'Samsung Galaxy A55', ['14', '15'], '384×832@2.8125'),
+	androidDevice('GALM34', 'Galaxy M34', 'Samsung', 'Samsung Galaxy M34', ['13', '14'], '360×800@3'),
+	androidDevice('GALM35', 'Galaxy M35', 'Samsung', 'Samsung Galaxy M35', ['14', '15'], '384×832@2.8125'),
+	androidDevice('GALM55', 'Galaxy M55', 'Samsung', 'Samsung Galaxy M55', ['14', '15'], '384×832@2.8125'),
+	androidDevice('GALTABS9', 'Galaxy Tab S9', 'Samsung', 'Samsung Galaxy Tab S9', ['13', '14', '15'], '800×1280@2', 'tablet'),
+	androidDevice('GALTABS10', 'Galaxy Tab S10', 'Samsung', 'Samsung Galaxy Tab S10', ['14', '15'], '800×1280@2', 'tablet'),
+	androidDevice('GALTABA9P', 'Galaxy Tab A9+', 'Samsung', 'Samsung Galaxy Tab A9+', ['13', '14'], '800×1280@1.5', 'tablet'),
+	androidDevice('GALZFOLD6', 'Galaxy Z Fold 6', 'Samsung', 'Samsung Galaxy Z Fold 6', ['14', '15'], '968×896@2'),
+	androidDevice('GALZFLIP6', 'Galaxy Z Flip 6', 'Samsung', 'Samsung Galaxy Z Flip 6', ['14', '15'], '373×912@2.9'),
 	// Google fills: Pixel Pro/A/XL variants, Pixel Tablet
-	androidDevice('PIXEL6PRO', 'Pixel 6 Pro', 'Google', 'Google Pixel 6 Pro', ['12', '13', '14'], '412×915'),
-	androidDevice('PIXEL6A', 'Pixel 6a', 'Google', 'Google Pixel 6a', ['12', '13', '14'], '412×915'),
-	androidDevice('PIXEL7A', 'Pixel 7a', 'Google', 'Google Pixel 7a', ['13', '14', '15'], '412×915'),
-	androidDevice('PIXEL8A', 'Pixel 8a', 'Google', 'Google Pixel 8a', ['14', '15'], '412×915'),
-	androidDevice('PIXEL9A', 'Pixel 9a', 'Google', 'Google Pixel 9a', ['15'], '412×1016'),
-	androidDevice('PIXEL9PROXL', 'Pixel 9 Pro XL', 'Google', 'Google Pixel 9 Pro XL', ['14', '15', '16'], '412×1016'),
-	androidDevice('PIXEL10PRO', 'Pixel 10 Pro', 'Google', 'Google Pixel 10 Pro', ['15', '16'], '412×1016'),
-	androidDevice('PIXELTABLET', 'Pixel Tablet', 'Google', 'Google Pixel Tablet', ['13', '14', '15'], '1280×800', 'tablet'),
+	androidDevice('PIXEL6PRO', 'Pixel 6 Pro', 'Google', 'Google Pixel 6 Pro', ['12', '13', '14'], '412×892@3.5'),
+	androidDevice('PIXEL6A', 'Pixel 6a', 'Google', 'Google Pixel 6a', ['12', '13', '14'], '412×915@2.625'),
+	androidDevice('PIXEL7A', 'Pixel 7a', 'Google', 'Google Pixel 7a', ['13', '14', '15'], '412×915@2.625'),
+	androidDevice('PIXEL8A', 'Pixel 8a', 'Google', 'Google Pixel 8a', ['14', '15'], '412×915@2.625'),
+	androidDevice('PIXEL9A', 'Pixel 9a', 'Google', 'Google Pixel 9a', ['15'], '412×923@2.625'),
+	androidDevice('PIXEL9PROXL', 'Pixel 9 Pro XL', 'Google', 'Google Pixel 9 Pro XL', ['14', '15', '16'], '412×915@3.5'),
+	androidDevice('PIXEL10PRO', 'Pixel 10 Pro', 'Google', 'Google Pixel 10 Pro', ['15', '16'], '410×914@3.125'),
+	androidDevice('PIXELTABLET', 'Pixel Tablet', 'Google', 'Google Pixel Tablet', ['13', '14', '15'], '1280×800@2', 'tablet'),
 	// New manufacturers (2027.01.0 #14273)
-	androidDevice('POCOX6', 'POCO X6', 'POCO', 'POCO X6', ['13', '14'], '393×873'),
-	androidDevice('POCOF6', 'POCO F6', 'POCO', 'POCO F6', ['14', '15'], '393×873'),
-	androidDevice('XPERIA1VI', 'Xperia 1 VI', 'Sony', 'Sony Xperia 1 VI', ['14', '15'], '412×915'),
-	androidDevice('XPERIA5V', 'Xperia 5 V', 'Sony', 'Sony Xperia 5 V', ['13', '14', '15'], '412×915'),
-	androidDevice('XPERIA10V', 'Xperia 10 V', 'Sony', 'Sony Xperia 10 V', ['13', '14'], '360×800'),
-	androidDevice('ZENFONE10', 'Zenfone 10', 'Asus', 'Asus Zenfone 10', ['13', '14'], '360×800'),
-	androidDevice('ZENFONE11', 'Zenfone 11 Ultra', 'Asus', 'Asus Zenfone 11 Ultra', ['14', '15'], '384×824'),
-	androidDevice('ROGPHONE8', 'ROG Phone 8', 'Asus', 'Asus ROG Phone 8', ['14', '15'], '384×824'),
-	androidDevice('LENOTABP12', 'Tab P12', 'Lenovo', 'Lenovo Tab P12', ['13', '14'], '1200×1840', 'tablet'),
-	androidDevice('HUAWEIP60', 'P60', 'Huawei', 'Huawei P60', ['12'], '360×960'),
-	androidDevice('HUAWEIMATE60', 'Mate 60 Pro', 'Huawei', 'Huawei Mate 60 Pro', ['12'], '460×2208'),
-	androidDevice('HONORMAGIC6', 'Magic 6 Pro', 'Honor', 'Honor Magic 6 Pro', ['14'], '384×824'),
-	androidDevice('HONOR90', 'Honor 90', 'Honor', 'Honor 90', ['13', '14'], '393×873'),
+	androidDevice('POCOX6', 'POCO X6', 'POCO', 'POCO X6', ['13', '14'], '393×873@3.05'),
+	androidDevice('POCOF6', 'POCO F6', 'POCO', 'POCO F6', ['14', '15'], '393×873@3.05'),
+	androidDevice('XPERIA1VI', 'Xperia 1 VI', 'Sony', 'Sony Xperia 1 VI', ['14', '15'], '412×915@2.625'),
+	androidDevice('XPERIA5V', 'Xperia 5 V', 'Sony', 'Sony Xperia 5 V', ['13', '14', '15'], '412×915@2.625'),
+	androidDevice('XPERIA10V', 'Xperia 10 V', 'Sony', 'Sony Xperia 10 V', ['13', '14'], '360×800@3'),
+	androidDevice('ZENFONE10', 'Zenfone 10', 'Asus', 'Asus Zenfone 10', ['13', '14'], '360×800@3'),
+	androidDevice('ZENFONE11', 'Zenfone 11 Ultra', 'Asus', 'Asus Zenfone 11 Ultra', ['14', '15'], '384×854@2.8125'),
+	androidDevice('ROGPHONE8', 'ROG Phone 8', 'Asus', 'Asus ROG Phone 8', ['14', '15'], '412×915@2.625'),
+	androidDevice('LENOTABP12', 'Tab P12', 'Lenovo', 'Lenovo Tab P12', ['13', '14'], '800×1280@2.3', 'tablet'),
+	androidDevice('HUAWEIP60', 'P60', 'Huawei', 'Huawei P60', ['12'], '407×900@3'),
+	androidDevice('HUAWEIMATE60', 'Mate 60 Pro', 'Huawei', 'Huawei Mate 60 Pro', ['12'], '412×889@3.06'),
+	androidDevice('HONORMAGIC6', 'Magic 6 Pro', 'Honor', 'Honor Magic 6 Pro', ['14'], '412×915@3.06'),
+	androidDevice('HONOR90', 'Honor 90', 'Honor', 'Honor 90', ['13', '14'], '412×915@3.06'),
 	// Extensions of existing manufacturers
-	androidDevice('XIAOMI15', 'Xiaomi 15', 'Xiaomi', 'Xiaomi 15', ['15'], '393×873'),
-	androidDevice('XIAOMI15P', 'Xiaomi 15 Pro', 'Xiaomi', 'Xiaomi 15 Pro', ['15'], '1440×3200'),
-	androidDevice('REDMINOTE13P', 'Redmi Note 13 Pro', 'Xiaomi', 'Redmi Note 13 Pro', ['13', '14'], '393×873'),
-	androidDevice('REDMINOTE14', 'Redmi Note 14', 'Xiaomi', 'Redmi Note 14', ['14', '15'], '393×873'),
-	androidDevice('NOTHPHONE3A', 'Nothing Phone (3a)', 'Nothing', 'Nothing Phone (3a)', ['15'], '393×873')
+	androidDevice('XIAOMI15', 'Xiaomi 15', 'Xiaomi', 'Xiaomi 15', ['15'], '393×873@3.05'),
+	androidDevice('XIAOMI15P', 'Xiaomi 15 Pro', 'Xiaomi', 'Xiaomi 15 Pro', ['15'], '412×915@3.5'),
+	androidDevice('REDMINOTE13P', 'Redmi Note 13 Pro', 'Xiaomi', 'Redmi Note 13 Pro', ['13', '14'], '393×873@3.05'),
+	androidDevice('REDMINOTE14', 'Redmi Note 14', 'Xiaomi', 'Redmi Note 14', ['14', '15'], '393×873@2.75'),
+	androidDevice('NOTHPHONE3A', 'Nothing Phone (3a)', 'Nothing', 'Nothing Phone (3a)', ['15'], '412×915@2.625')
 ];
 
 export const WINDOWS_DEVICES = [
@@ -504,13 +511,13 @@ export const WINDOWS_DEVICES = [
 	// 2027.02.0 (#14420): Microsoft Surface hardware models — Win 10/11 only
 	// where the hardware supports it (Pro 9/10 ship Win 11; Laptop 7 (Snapdragon)
 	// and Laptop 6 caps at Win 11/10; Go 3 spans 10→11 with S-mode lineage).
-	windowsDevice('SURFPRO9', 'Surface Pro 9', 'tablet', ['11'], 2880, 1920, true),
-	windowsDevice('SURFPRO10', 'Surface Pro 10', 'tablet', ['11'], 2880, 1920, true),
-	windowsDevice('SURFPRO11', 'Surface Pro 11', 'tablet', ['11'], 2880, 1920, true),
-	windowsDevice('SURFLAP5', 'Surface Laptop 5', 'desktop', ['10', '11'], 2256, 1504, false),
-	windowsDevice('SURFLAP6', 'Surface Laptop 6', 'desktop', ['11'], 2304, 1536, false),
-	windowsDevice('SURFLAP7', 'Surface Laptop 7', 'desktop', ['11'], 2304, 1536, false),
-	windowsDevice('SURFGO3', 'Surface Go 3', 'tablet', ['10', '11'], 1920, 1280, true)
+	windowsDevice('SURFPRO9', 'Surface Pro 9', 'tablet', ['11'], 1440, 960, true, 2),
+	windowsDevice('SURFPRO10', 'Surface Pro 10', 'tablet', ['11'], 1440, 960, true, 2),
+	windowsDevice('SURFPRO11', 'Surface Pro 11', 'tablet', ['11'], 1440, 960, true, 2),
+	windowsDevice('SURFLAP5', 'Surface Laptop 5', 'desktop', ['10', '11'], 1504, 1003, false, 1.5),
+	windowsDevice('SURFLAP6', 'Surface Laptop 6', 'desktop', ['11'], 1536, 1024, false, 1.5),
+	windowsDevice('SURFLAP7', 'Surface Laptop 7', 'desktop', ['11'], 1536, 1024, false, 1.5),
+	windowsDevice('SURFGO3', 'Surface Go 3', 'tablet', ['10', '11'], 1280, 853, true, 1.5)
 ];
 
 /** All catalog devices across platforms (Apple unchanged, then Android, then Windows). */

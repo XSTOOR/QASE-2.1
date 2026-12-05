@@ -17,6 +17,7 @@ import { checkStuckLoaders, findClickBlockers, clickBlockerCandidates } from './
 import { snapshotPage, diffSnapshots, openChangeCandidates, closeChangeCandidates } from './domChange.js';
 import { candidate } from '../findings.js';
 import { domHealth, DOM_FIX } from './dom.js';
+import { revealInLayout } from '../viewportAlign.js';
 
 // Sign-in-with buttons hand off to another site; QASE blocks that navigation, so
 // their spinner/loading state is a harness artifact, not an animation to grade.
@@ -250,7 +251,10 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 			try {
 				await browser.pointAt?.(page, page.locator(`[data-qase-trigger="${trigger.id}"]`).first(), `Click "${String(trigger.label ?? '').slice(0, 30)}"`);
 				await browser.hideCursor?.(page); // filmstrip frames must show the app, not the cursor
-				await page.locator(`[data-qase-trigger="${trigger.id}"]`).first().click({ timeout: 8000 });
+				// The device's own press (a tap on a touch screen), aligned with the layout viewport.
+				const control = page.locator(`[data-qase-trigger="${trigger.id}"]`).first();
+				if (browser.activate) await browser.activate(control, { timeout: 8000 });
+				else await control.click({ timeout: 8000 });
 			} catch { clicked = false; }
 			// Filmstrip at roughly 90 ms, 220 ms and 450 ms after the click.
 			for (const wait of [90, 130, 230]) {
@@ -411,7 +415,7 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 			const locator = page.locator(`[data-qase-trigger="${trigger.id}"]`).first();
 			const counts = [(await domHealth(page))?.nodes];
 			for (let cycle = 0; cycle < 3; cycle++) {
-				const opened = await browser.interact(async () => { await locator.click({ timeout: 3000 }); await page.waitForTimeout(450); }).then(() => true, () => false);
+				const opened = await browser.interact(async () => { await revealInLayout(locator); await locator.click({ timeout: 3000 }); await page.waitForTimeout(450); }).then(() => true, () => false);
 				if (!opened) break;
 				await page.keyboard.press('Escape').catch(() => {});
 				await page.waitForTimeout(450);

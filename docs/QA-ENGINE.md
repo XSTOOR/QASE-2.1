@@ -411,10 +411,21 @@ Baseline (3 Dec 2026, automated checks only, no models): 32/34 found (94.1%), 0 
 
 ## Browser coverage
 
-- Engines: Chromium, Firefox and WebKit (Safari engine) through Playwright. Every check runs in all three except the heap-memory check, which needs Chromium's DevTools protocol and says so. The slow-connection check now runs everywhere: Chromium throttles at the network layer, Firefox and WebKit hold every request 400 ms.
+- Engines: Chromium, Firefox and WebKit (Safari engine) through Playwright. Every check runs in all three except the heap-memory check, which needs Chromium's DevTools protocol and is reported as *not applicable* (not a coverage gap) in Firefox and Safari. Firefox and Safari also lack some timing APIs (Safari: layout shift, LCP, long tasks; Firefox: layout shift, long tasks); the run says which were not measured instead of letting them pass silently.
+- Cancelled requests are never reported as failures in any engine (Chromium `net::ERR_ABORTED`, Firefox `NS_BINDING_ABORTED`, WebKit "cancelled"), including QASE's own blocked writes.
+- Safari on macOS skips links on a plain Tab; the keyboard check presses Option+Tab there, as Safari users do.
+- WebKit on Linux runs under a virtual display (Xvfb). A stale display lock is detected and replaced, and a WebKit launch that fails is retried once with a fresh display; a second failure names the fix (`npx playwright install --with-deps webkit`). The slow-connection check now runs everywhere: Chromium throttles at the network layer, Firefox and WebKit hold every request 400 ms.
 - Branded browsers (Chrome, Edge, Opera, Brave) run their real installed binary on Chromium. QASE looks in the Linux locations, the Mac `/Applications` bundles and the Windows `Program Files` folders, or in `QASE_BROWSER_PATH_<BRAND>` (for example `QASE_BROWSER_PATH_EDGE`). When a brand is not installed the run is labelled as emulated, never as the real browser.
 - DuckDuckGo cannot be automated and is not offered; its engines are covered by Safari (WebKit) and Edge.
-- `npm run qa:browsers` runs the QA benchmark in every browser this machine can run and prints them side by side (found, false findings, minutes), listing any seeded defect found in some browsers but missed in others. `npm run qa:benchmark -- --browser firefox` runs one browser and compares it with its previous run.
+- `npm run qa:browsers` runs the QA benchmark in every browser this machine can run and prints them side by side (found, false findings, minutes), listing any seeded defect found in some browsers but missed in others. `npm run qa:benchmark -- --browser firefox` runs one browser and compares it with its previous run; `npm run qa:benchmark -- --device "Pixel 8"` runs it on any catalog phone or tablet (its viewport, density, touch and user agent).
+
+## Devices
+
+Every catalog device emulates its real CSS viewport and pixel density (`server/environmentCatalog.js`): Android phones use their own sizes (Pixel 8 412×915 @2.625, Galaxy S21 360×800 @3 …), not a shared placeholder, and no device lists physical panel pixels as its viewport. Desktops use their own resolution, density and touch screen too (a Windows QHD desktop runs at 2560×1440, a MacBook at 1440×900 @2, a touch laptop has touch). A test in `environmentCatalog.test.js` keeps every viewport plausible.
+
+Screenshots wider than 1600 device pixels (retina desktops, QHD) are captured in CSS pixels, so the model and the live view get page-sized images; phones keep device resolution so small text stays legible.
+
+On a phone, a page wider than the screen (a common mobile defect) widens the layout viewport, and Playwright's own scroll then pans only the visual viewport, so presses landed on the wrong element and every control below the first screen went untested. QASE scrolls the page itself before each press (`server/qa/viewportAlign.js`), and the interaction check presses with a tap on touch devices.
 
 ## DOM change detection
 

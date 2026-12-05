@@ -9,6 +9,7 @@
  * Privacy: for consent banners the most privacy-preserving choice is taken
  * (reject / only necessary); "accept" is never clicked.
  */
+import { revealInLayout } from './viewportAlign.js';
 
 const DISMISS = /^(skip( tour| for now)?|close|dismiss|no,? thanks|not now|maybe later|later|got it|ok(ay)?|continue|×|✕|✖|x|cancel|done|reject( all)?|decline|only (necessary|essential)|necessary only|use necessary cookies only|don'?t allow|block)$/i;
 const NEVER = /\b(accept|agree|allow all|subscribe|sign ?up|buy|upgrade|start (free )?trial|delete|remove|log ?out|sign ?out|pay)\b/i;
@@ -71,6 +72,7 @@ export async function dismissOverlays(page, { rounds = 3, cursor, includeToasts 
 		if (target.close) {
 			const control = page.locator(`[data-qase-dismiss="${target.id}"]`).first();
 			if (cursor) await cursor(control, `Close "${target.close}"`).catch(() => {});
+			await revealInLayout(control);
 			const ok = await control.click({ timeout: 2500 }).then(() => true).catch(() => false);
 			if (!ok) await page.keyboard.press('Escape').catch(() => {});
 			dismissed.push(`${target.text.slice(0, 50) || 'overlay'} → ${ok ? `"${target.close}"` : 'Escape'}`);

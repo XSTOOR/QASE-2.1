@@ -62,11 +62,9 @@ export function browserstackConnectOptions(environment, credentials) {
  */
 export function environmentEmulationOptions(environment) {
 	if (!environment) return undefined;
-	if (environment.deviceType === 'desktop') {
-		return { viewport: { width: 1440, height: 900 }, acceptDownloads: true };
-	}
 	// Generated environment records do not inline the hints — resolve them from
-	// the frozen device catalog by name (macOS devices have no emulation).
+	// the frozen device catalog by name. Desktops use their own resolution, pixel
+	// density and touch screen too (a QHD desktop is not a 1440×900 one).
 	const hints = environment.emulation ?? getDevice(environment.device)?.emulation;
 	if (!hints) return { viewport: { width: 1440, height: 900 }, acceptDownloads: true };
 	return {

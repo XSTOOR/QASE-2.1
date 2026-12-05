@@ -16,6 +16,7 @@
  */
 import { chromium } from 'playwright';
 import { resolveEngine, ensureXvfb } from '../browserEngines.js';
+import { revealInLayout } from './viewportAlign.js';
 import { contextOptionsFor } from '../deviceProfiles.js';
 import { environmentEmulationOptions, connectBrowserstack } from '../browserstackProvider.js';
 import { userAgentFor } from '../deviceRuntimeProfiles.js';
@@ -161,6 +162,40 @@ export async function launchEngine(engine, headless, { resolve = resolveEngine, 
 	}
 }
 
+/**
+ * A request that was cancelled or blocked rather than failed: QASE's own safety
+ * block, a navigation that interrupted it, or the page aborting it. Each engine
+ * words this differently — Chromium net::ERR_ABORTED / ERR_BLOCKED_BY_CLIENT,
+ * Firefox NS_BINDING_ABORTED / NS_ERROR_ABORT, WebKit "cancelled" — and none of
+ * them is a site defect.
+ */
+export function cancelledRequest(failure) {
+	return /ERR_ABORTED|ERR_BLOCKED_BY_CLIENT|NS_BINDING_ABORTED|NS_ERROR_ABORT|cancel+ed|blocked/i.test(String(failure ?? ''));
+}
+
+export { revealInLayout };
+
+/** Above this many device pixels across, a screenshot is taken in CSS pixels. */
+export const SCREENSHOT_MAX_DEVICE_WIDTH = 1600;
+
+/**
+ * A retina desktop or a QHD screen would otherwise send images 2–4× the page's
+ * size to the vision model and the live view (slower, no more detail the model
+ * can use). Phones stay at device resolution so their small text stays legible.
+ * An explicit scale passed by a caller wins.
+ */
+export function scaleScreenshots(page, deviceScaleFactor = 1) {
+	if (!page || typeof page.screenshot !== 'function' || page.__qaseScaled) return page;
+	const raw = page.screenshot.bind(page);
+	page.screenshot = (options = {}) => {
+		const width = page.viewportSize?.()?.width ?? 0;
+		const scale = width * (deviceScaleFactor || 1) > SCREENSHOT_MAX_DEVICE_WIDTH ? 'css' : 'device';
+		return raw({ scale, ...options });
+	};
+	page.__qaseScaled = true;
+	return page;
+}
+
 /** The run's runtime plan; old runs without an environment keep their stored engine. */
 export function runtimePlan(session, dependencies) {
 	return resolveRunRuntime({ environment: session.environmentSnapshot, engine: session.engine ?? 'chromium', permissionScenario: session.permissionScenario }, dependencies);
@@ -298,6 +333,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 			ctx = await context(profile, options);
 			page = await ctx.newPage();
 		}
+		scaleScreenshots(page, profile.deviceScaleFactor);
 		const log = { console: [], pageErrors: [], failedRequests: [], responses: [], dialogs: [], websockets: [], mainResponse: undefined };
 		// Requests in flight, for settle(): an action is done when what it started has finished.
 		const inflight = new Map();
@@ -312,7 +348,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		page.on('pageerror', error => push(log.pageErrors, { message: String(error?.message ?? error).slice(0, 1000), stack: String(error?.stack ?? '').slice(0, 2000), ts: Date.now() }));
 		page.on('requestfailed', request => {
 			const failure = request.failure()?.errorText ?? 'failed';
-			if (failure.includes('ERR_BLOCKED_BY_CLIENT') || failure.includes('NS_ERROR_ABORT') || /blocked/i.test(failure)) return;
+			if (cancelledRequest(failure)) return;
 			push(log.failedRequests, { url: request.url(), method: request.method(), resourceType: request.resourceType(), failure, ts: Date.now() });
 		});
 		page.on('response', response => {
@@ -427,6 +463,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	 * Purely visual; never throws, and costs ~0.4 s so viewers can follow it.
 	 */
 	async function pointAt(page, target, label, { click = true } = {}) {
+		if (target && typeof target.evaluate === 'function') await revealInLayout(target);
 		if (!showCursor || !page || page.isClosed()) return;
 		try {
 			// The cursor shows the exact point the press will use (aimPoint), not a guess.
@@ -490,6 +527,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	async function activate(locator, options = {}) {
 		let touch = false;
 		try { touch = touchContexts.has(locator.page().context()); } catch { /* detached locator */ }
+		await revealInLayout(locator);
 		// Press where the element itself is hit, not its geometric centre: the centre of a
 		// list row or card is often a nested control (Reply, Delete, a menu) — a wrong click.
 		const aim = options.position ? undefined : await aimPoint(locator);

@@ -109,10 +109,13 @@ test('resolveExecution: no environment keeps the legacy default mode', async () 
 	assert.equal(resolved.label, 'local browser (no environment)');
 });
 
-test('environmentEmulationOptions: desktop uses the default viewport; mobile uses catalog hints', () => {
+test('environmentEmulationOptions: every device uses its own catalog hints, desktops included', () => {
 	const environments = generateEnvironments();
 	const mac = environments.find(env => env.platform === 'macos');
-	assert.deepEqual(environmentEmulationOptions(mac), { viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+	assert.deepEqual(environmentEmulationOptions(mac), { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, isMobile: false, hasTouch: false, acceptDownloads: true });
+	const qhd = environments.find(env => env.device === 'Windows Desktop (QHD)');
+	assert.deepEqual(environmentEmulationOptions(qhd).viewport, { width: 2560, height: 1440 }, 'a QHD desktop is not tested at 1440×900');
+	assert.equal(environmentEmulationOptions(environments.find(env => env.device === 'Windows Touch Laptop')).hasTouch, true);
 
 	const iPad = environments.find(env => env.platform === 'ipados');
 	const options = environmentEmulationOptions(iPad);

@@ -5,6 +5,7 @@
  * signed-in browser state is then reused for every later page.
  */
 import { resolveSecrets } from '../secrets.js';
+import { revealInLayout } from './viewportAlign.js';
 
 const LOGIN_HINT = /log ?in|sign ?in|account|auth/i;
 const SUBMIT_HINT = /^\s*(log ?in|sign ?in|continue|next|submit|enter)\b/i;
@@ -74,7 +75,7 @@ async function findLoginPage(browser, profile, candidates) {
 			// A "Sign in" link on the page leads to the form.
 			const link = page.locator('a, button').filter({ hasText: LOGIN_HINT }).first();
 			if (await link.count()) {
-				await link.click({ timeout: 4000 }).catch(() => {});
+				await revealInLayout(link); await link.click({ timeout: 4000 }).catch(() => {});
 				await browser.settle(page, { quietMs: 1500 });
 				if (await isSignInPage(page)) return { page, log, url: page.url() };
 			}
@@ -145,7 +146,7 @@ export async function signIn({ browser, profile, session, candidates }) {
 			const idScope = idField.locator('xpath=ancestor::form[1]');
 			const next = (await idScope.count() ? idScope : page).locator('button, [role=button], input[type=submit]').filter({ hasText: SUBMIT_HINT }).first();
 			await browser.permitWritesFor(15000, async () => {
-				if (await next.count()) await next.click({ timeout: 5000 }); else await idField.press('Enter');
+				if (await next.count()) await revealInLayout(next), await next.click({ timeout: 5000 }); else await idField.press('Enter');
 				await page.locator('input[type=password]:visible').first().waitFor({ timeout: 12000 }).catch(() => {});
 			});
 			steps.push('identifier');
@@ -189,7 +190,7 @@ export async function signIn({ browser, profile, session, candidates }) {
 		// The write window stays open until the outcome is known (slow auth APIs,
 		// client-side redirects and follow-up session requests all fit in it).
 		await browser.permitWritesFor(SIGN_IN_WAIT_MS + 5000, async () => {
-			if (await submitButton.count()) await submitButton.click({ timeout: 5000 });
+			if (await submitButton.count()) await revealInLayout(submitButton), await submitButton.click({ timeout: 5000 });
 			else await passwordField.press('Enter');
 			outcome = await waitForOutcome(page, startUrl, baseline);
 			// Let a redirect after a successful sign-in finish and cookies settle.

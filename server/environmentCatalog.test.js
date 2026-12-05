@@ -427,3 +427,19 @@ test('NI01: every required device family resolves to at least one environment', 
 		assert.ok(match, `${family} (${platform}) resolved no environments`);
 	}
 });
+
+test('every catalog device emulates a plausible CSS viewport, never physical panel pixels', async () => {
+	const { ALL_DEVICES } = await import('./environmentCatalog.js');
+	for (const device of ALL_DEVICES) {
+		const { viewport, deviceScaleFactor, isMobile } = device.emulation ?? {};
+		assert.ok(viewport, `${device.name} has a viewport`);
+		const short = Math.min(viewport.width, viewport.height);
+		const long = Math.max(viewport.width, viewport.height);
+		assert.ok(deviceScaleFactor >= 1 && deviceScaleFactor <= 4, `${device.name} density ${deviceScaleFactor}`);
+		if (device.deviceType === 'mobile') assert.ok(short >= 320 && short <= 1000 && long <= 1200, `${device.name} phone viewport ${viewport.width}×${viewport.height}`);
+		if (device.deviceType === 'tablet') assert.ok(short >= 600 && long <= 1500, `${device.name} tablet viewport ${viewport.width}×${viewport.height}`);
+		if (device.deviceType === 'mobile' && device.platformId !== 'windows') assert.equal(isMobile, true);
+	}
+	const generic = ALL_DEVICES.filter(device => device.platformId === 'android' && device.emulation.viewport.width === 390 && device.emulation.viewport.height === 844);
+	assert.deepEqual(generic.map(device => device.name), [], 'Android phones use their own size, not an iPhone placeholder');
+});

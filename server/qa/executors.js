@@ -40,7 +40,7 @@ async function keyboard(ctx, scenario) {
 			await page.mouse.click(1, 1).catch(() => {});
 			const stops = [];
 			for (let i = 0; i < Math.min(30, structure.focusables + 2); i++) {
-				await page.keyboard.press('Tab');
+				await page.keyboard.press(tabKey(ctx.browser.engine));
 				stops.push(await page.evaluate(() => {
 					const el = document.activeElement;
 					if (!el || el === document.body) return { tag: 'body' };
@@ -265,10 +265,22 @@ async function performance(ctx, scenario) {
 	return { candidates, tested, evidence };
 }
 
+/**
+ * The key that moves focus through every control. Safari on macOS skips links on a
+ * plain Tab unless the user turned on "Press Tab to highlight each item"; its users
+ * reach links with Option+Tab, and so does QASE — otherwise every link-only page
+ * would wrongly read as unreachable by keyboard in Safari runs.
+ */
+export function tabKey(engine, platform = process.platform) {
+	return engine === 'webkit' && platform === 'darwin' ? 'Alt+Tab' : 'Tab';
+}
+
 /** JS heap after repeated in-page navigation (Chromium only). */
 async function memory(ctx, scenario) {
 	const url = scenario.targets[0];
-	if (ctx.browser.engine !== 'chromium') return { candidates: [], tested: 0, evidence: ['Heap sampling needs Chromium.'], inconclusive: 'Heap sampling needs Chromium.' };
+	// Firefox and Safari expose no heap API to automation: the check does not exist in this
+	// browser, which is not a gap in the run (run the same test in a Chrome-family browser for it).
+	if (ctx.browser.engine !== 'chromium') return { candidates: [], tested: 0, evidence: [`Memory growth needs heap sampling, which only Chrome-family browsers expose; this run used ${ctx.browser.engine}.`], notApplicable: `Heap sampling is available only in Chrome-family browsers (this run: ${ctx.browser.engine}).` };
 	const candidates = [];
 	const evidence = [];
 	await withPage(ctx, url, {}, async (page, log) => {

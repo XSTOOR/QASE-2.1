@@ -1,0 +1,274 @@
+{
+  "at": "2026-12-05T01:59:03.957Z",
+  "release": "qase-2026-12-05-webkit-launch-r40",
+  "browser": "chromium-pixel-8",
+  "status": "done",
+  "statusDetail": "Testing the site",
+  "models": {
+    "reasoner": false,
+    "jev": false
+  },
+  "seeded": 34,
+  "found": 32,
+  "missed": 2,
+  "falsePositives": 0,
+  "unlisted": 11,
+  "recall": 94.1,
+  "falseRate": 0,
+  "findings": 48,
+  "minutes": 2.8,
+  "details": {
+    "found": [
+      {
+        "id": "overlap",
+        "detector": "page.text_overlap",
+        "findingId": "b0b7561a-2b0b-4bcc-b858-b32e19b8f39b"
+      },
+      {
+        "id": "clipped",
+        "detector": "page.text_clipped",
+        "findingId": "f826d9e7-da6f-421e-8ec1-7cf90c1ea2f1"
+      },
+      {
+        "id": "obscured",
+        "detector": "page.control_obscured",
+        "findingId": "21d53243-6555-4d7b-905f-55035329196b"
+      },
+      {
+        "id": "mobile_overflow",
+        "detector": "page.horizontal_overflow",
+        "findingId": "ff593dc9-4a0f-4f5f-9073-90bddd90ef18"
+      },
+      {
+        "id": "broken_image",
+        "detector": "page.broken_image",
+        "findingId": "1fb234dc-1a60-43ac-8c93-f012b3a655c8"
+      },
+      {
+        "id": "alt",
+        "detector": "page.image_alt_missing",
+        "findingId": "26993c7e-4dd8-457b-9232-d5202fb51e55"
+      },
+      {
+        "id": "contrast",
+        "detector": "page.low_contrast",
+        "findingId": "bafa719d-90db-4ed5-93fc-dc69949cd935"
+      },
+      {
+        "id": "undefined",
+        "detector": "page.broken_text",
+        "findingId": "6459212b-65e6-49cb-9eb5-9cd0d2014463"
+      },
+      {
+        "id": "js_error",
+        "detector": "page.page_error",
+        "findingId": "e8fbded7-3eb8-4b34-b4a0-f87b5667aa05"
+      },
+      {
+        "id": "api_500",
+        "detector": "page.failed_request",
+        "findingId": "ac2081aa-5a2c-44df-aba7-af56ca2c336b"
+      },
+      {
+        "id": "cls",
+        "detector": "page.layout_shift",
+        "findingId": "181a9ceb-388d-4124-abb6-eb10dc0cc6ad"
+      },
+      {
+        "id": "reveal",
+        "detector": "page.hidden_content",
+        "findingId": "654dc55a-6931-4430-8659-14979eca2d69"
+      },
+      {
+        "id": "menu_behind",
+        "detector": "motion.opens_behind",
+        "findingId": "56336f27-e5f1-4885-b306-ea48fd7fbcc4"
+      },
+      {
+        "id": "menu_offscreen",
+        "detector": "motion.opens_offscreen",
+        "findingId": "38d8b0f7-5131-4ac7-b63f-6556e11c2f35"
+      },
+      {
+        "id": "slow_accordion",
+        "detector": "motion.slow_animation",
+        "findingId": "2fcd8bd7-6395-4801-8d57-e6001473244a"
+      },
+      {
+        "id": "dialog_escape",
+        "detector": "motion.escape_does_not_close",
+        "findingId": "4b210da2-1ce7-4271-8566-eee1904a90dc"
+      },
+      {
+        "id": "reduced_motion",
+        "detector": "motion.reduced_motion_ignored",
+        "findingId": "474ade1c-6c2c-4614-a0ed-0767208103d9"
+      },
+      {
+        "id": "stuck_spinner",
+        "detector": "motion.stuck_loader",
+        "findingId": "61e71630-f712-4bf1-a2c9-06db0421df0c"
+      },
+      {
+        "id": "broken_link",
+        "detector": "links.broken",
+        "findingId": "a9e4783d-3a2c-4be3-800a-b54f6c8dcec4"
+      },
+      {
+        "id": "email",
+        "detector": "forms.invalid_email_accepted",
+        "findingId": "d71d11e0-4362-4819-8918-b0b0481fddcb"
+      },
+      {
+        "id": "xss",
+        "detector": "security.reflected_xss",
+        "findingId": "218aef64-9beb-4939-9cb5-fc9e6f60968f"
+      },
+      {
+        "id": "redirect",
+        "detector": "security.open_redirect",
+        "findingId": "e3b671dc-329c-455f-bfd4-fd93836b9431"
+      },
+      {
+        "id": "sql",
+        "detector": "security.sql_error",
+        "findingId": "82bed533-e177-4cca-9250-77658dcc9f40"
+      },
+      {
+        "id": "env",
+        "detector": "security.exposed_file",
+        "findingId": "cfb99cd6-06a8-4132-b080-a4087df33197"
+      },
+      {
+        "id": "git",
+        "detector": "security.exposed_file",
+        "findingId": "a088ca26-25d3-473e-b330-78bb3cd2607c"
+      },
+      {
+        "id": "csp",
+        "detector": "security.csp_missing",
+        "findingId": "7b706399-3e17-4d64-8aef-37c74e2334cb"
+      },
+      {
+        "id": "clickjacking",
+        "detector": "security.clickjacking",
+        "findingId": "c3564a19-fd76-4ebb-a0f7-1bd7fbbbfb2c"
+      },
+      {
+        "id": "cookie",
+        "detector": "security.cookie_flags",
+        "findingId": "eb610cfb-98a7-4692-b439-1a5d99eed3b3"
+      },
+      {
+        "id": "cors",
+        "detector": "security.cors_reflection",
+        "findingId": "922d0ba4-cc2b-42b2-b4ba-46f54f65b412"
+      },
+      {
+        "id": "secret",
+        "detector": "security.client_secret",
+        "findingId": "8a87da62-1a6d-4dd9-8466-d039ebc9e589"
+      },
+      {
+        "id": "version",
+        "detector": "security.version_disclosure",
+        "findingId": "73a8ce43-74af-41d0-aa07-53bc04618491"
+      },
+      {
+        "id": "jquery",
+        "detector": "security.vulnerable_library",
+        "findingId": "19d720b1-c398-4c28-a299-7cb9d818d1df"
+      }
+    ],
+    "missed": [
+      {
+        "id": "dead_button",
+        "detector": "motion.dead_control",
+        "where": "/"
+      },
+      {
+        "id": "form_validation",
+        "detector": "forms.no_validation",
+        "where": "/contact"
+      }
+    ],
+    "falsePositives": [],
+    "unlisted": [
+      {
+        "id": "6fa79e40-252c-4244-8bbd-10d9bba05599",
+        "detector": "security.https_redirect_missing",
+        "title": "The site is not served over HTTPS",
+        "url": "http://127.0.0.1:38749/"
+      },
+      {
+        "id": "9c34a5ef-548f-4f37-bcfb-d09fb25e052a",
+        "detector": "page.text_obscured",
+        "title": "Text is hidden behind another element",
+        "url": "http://127.0.0.1:38749/"
+      },
+      {
+        "id": "3b4bb6c8-351f-4912-917a-6453e915db8d",
+        "detector": "motion.focus_not_moved",
+        "title": "Focus stays behind the \"Open details\" dialog",
+        "url": "http://127.0.0.1:38749/"
+      },
+      {
+        "id": "5e108b86-1f5f-4acd-a1b8-3915795c70e7",
+        "detector": "page.missing_lang",
+        "title": "Page language is not declared",
+        "url": "http://127.0.0.1:38749/"
+      },
+      {
+        "id": "2a3f9dd9-9d48-4d9e-90ae-d5db126342ac",
+        "detector": "security.nosniff_missing",
+        "title": "X-Content-Type-Options: nosniff is missing",
+        "url": "http://127.0.0.1:38749/"
+      },
+      {
+        "id": "225ead57-4d13-4667-b40b-30256f75c87f",
+        "detector": "page.small_touch_targets",
+        "title": "2 touch targets are smaller than 24×24px",
+        "url": "http://127.0.0.1:38749/contact"
+      },
+      {
+        "id": "7d263331-cf18-4383-9260-4f8fecc49adf",
+        "detector": "motion.layout_animation",
+        "title": "\"How does billing work?\" animates layout properties",
+        "url": "http://127.0.0.1:38749/"
+      },
+      {
+        "id": "01023ae0-2643-45c2-a7b0-9fb343d34b26",
+        "detector": "security.security_txt_missing",
+        "title": "No security.txt contact file",
+        "url": "http://127.0.0.1:38749/"
+      },
+      {
+        "id": "1b41df18-1a9f-4847-844c-7196caa9be2d",
+        "detector": "security.referrer_policy_missing",
+        "title": "No Referrer-Policy header",
+        "url": "http://127.0.0.1:38749/"
+      },
+      {
+        "id": "7b85c70f-bbfe-4d93-9ef6-04a076fb43fd",
+        "detector": "seo.missing_description",
+        "title": "Page has no meta description",
+        "url": "http://127.0.0.1:38749/"
+      },
+      {
+        "id": "3a113a0c-e3ff-4788-b305-dc51e80c96ab",
+        "detector": "seo.sitemap_missing",
+        "title": "No sitemap.xml",
+        "url": "http://127.0.0.1:38749/sitemap.xml"
+      }
+    ]
+  },
+  "change": {
+    "recall": 2.9,
+    "falsePositives": 0,
+    "minutes": -0.3,
+    "newlyFound": [
+      "slow_accordion"
+    ],
+    "newlyMissed": []
+  }
+}

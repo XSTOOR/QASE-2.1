@@ -556,6 +556,8 @@ export function pageAudit(options = {}) {
 		shiftSources: (observed.shiftSources ?? []).slice(0, 5),
 		longTasks: (observed.longTasks ?? []).length,
 		longestTaskMs: Math.round(Math.max(0, ...(observed.longTasks ?? []))),
+		// Timing APIs this engine lacks (Safari: layout shift, LCP, long tasks; Firefox: layout shift, long tasks).
+		unmeasured: (() => { const supported = (typeof PerformanceObserver !== 'undefined' && PerformanceObserver.supportedEntryTypes) || []; return [['layout-shift', 'layout shift (CLS)'], ['largest-contentful-paint', 'largest contentful paint (LCP)'], ['longtask', 'long tasks']].filter(([type]) => !supported.includes(type)).map(([, name]) => name); })(),
 		mixedContent: resources.filter(item => location.protocol === 'https:' && item.name.startsWith('http:')).slice(0, 5).map(item => item.name),
 		title: document.title,
 		metaDescription: Boolean(document.querySelector('meta[name=description]')?.content?.trim()),
