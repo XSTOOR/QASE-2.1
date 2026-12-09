@@ -6,15 +6,16 @@ import { EXECUTORS } from './executors.js';
 import { checkLinks } from './crawl.js';
 
 
-for (const loseSession of [false, true]) {
-	test('protected notebook reload and new tab: ' + (loseSession ? 'redirect to sign-in' : 'session kept'), async t => {
+for (const [loseSession, scriptError] of [[false, false], [true, false], [false, true], [true, true]]) {
+	test('protected notebook reload and new tab: ' + (loseSession ? 'redirect to sign-in' : 'session kept') + (scriptError ? ' with a page error' : ''), async t => {
 		const browser = await chromium.launch();
 		t.after(() => browser.close());
 		const context = await browser.newContext();
 		let visits = 0;
 		const site = createServer((req,res) => {
 			if (req.url === '/notes' && ++visits === 2 && loseSession) return res.writeHead(302,{location:'/login'}).end();
-			res.writeHead(200,{'content-type':'text/html'}).end('<h1>' + (req.url === '/login' ? 'Sign in' : 'Staging notebook · QA account workspace') + '</h1>');
+			const script = scriptError ? '<script>throw new Error("Analytics unavailable")</script>' : '';
+			res.writeHead(200,{'content-type':'text/html'}).end('<h1>' + (req.url === '/login' ? 'Sign in' : 'Staging notebook · QA account workspace') + '</h1>' + script);
 		});
 		await new Promise(resolve => site.listen(0,'127.0.0.1',resolve));
 		t.after(() => { site.closeAllConnections(); site.close(); });
@@ -24,6 +25,7 @@ for (const loseSession of [false, true]) {
 			open:async url => { const page = await context.newPage(); await page.goto(url); return {page}; }
 		}, {id:'persistence:/notes',targets:[origin+'/notes']});
 		assert.equal(visits,3);
+		if (scriptError) assert.match(result.lastStep.actual, /page error/i);
 		if (loseSession) {
 			assert.equal(result.assertions?.length ?? 0,0);
 			assert.equal(result.candidates[0]?.detector,'state.session_lost');
