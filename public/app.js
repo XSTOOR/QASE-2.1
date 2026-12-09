@@ -5631,6 +5631,9 @@ async function openQaStart() {
 
 function showQaStartPage() {
 	if (!qaUi.dialog) return;
+	// A tab left open across an update still runs the old launcher: check the server's
+	// UI version whenever the launcher opens, and reload once if this page is behind.
+	void api('/config').then(ensureUiVersionFresh).catch(() => {});
 	qaJourneySelectionMode = 'quick';
 	syncJourneyPreset();
 	qaJourney ??= createQaJourney({ document, changed: syncQaSubmitState, onBlocked: reason => {
@@ -5903,6 +5906,15 @@ if (qaUi.dialog) {
 		if (heading) heading.textContent = on ? 'Review the whole product' : 'Test a user journey';
 	}
 	$('qa-full-review')?.addEventListener('change', applyFullReviewMode);
+	// Ticking both Founder Mode and Compliance means all three: run them as one Full review.
+	for (const id of ['qa-founder-mode', 'qa-compliance']) {
+		$(id)?.addEventListener('change', () => {
+			if (!$('qa-founder-mode')?.checked || !$('qa-compliance')?.checked) return;
+			$('qa-full-review').checked = true;
+			applyFullReviewMode();
+			toast('QA, compliance and Founder review will run together as one Full review.');
+		});
+	}
 	$('qa-launch-full')?.addEventListener('click', () => { $('qa-full-review').checked = true; applyFullReviewMode(); qaUi.targetUrl?.focus(); });
 	$('qa-launch-qa')?.addEventListener('click', () => { $('qa-full-review').checked = false; applyFullReviewMode(); });
 
@@ -6004,7 +6016,11 @@ if (qaUi.dialog) {
 				void refreshRuns();
 				toast('Full review started: QA, compliance and Founder review.');
 			} catch (error) {
-				setQaFormError(error instanceof Error ? error.message : String(error));
+				// A server started before the update has no Full review route.
+				const outdated = error?.status === 404 || /^not found\.?$/i.test(String(error?.message ?? ''));
+				setQaFormError(outdated
+					? 'This QASE server is running an older version without Full review. Restart QASE (stop it and run npm start again), then reload this page.'
+					: error instanceof Error ? error.message : String(error));
 			} finally {
 				qaUi.submit.dataset.busy = 'false';
 				qaUi.submit.disabled = false;

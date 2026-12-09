@@ -252,7 +252,7 @@
     },
     {
       "path": "public/app.js",
-      "sha256": "0c8d3b2439d829ed67257b87deb83acbb60b36bb8414b7c81139fa75919cfd2f"
+      "sha256": "0dece2a5b29f5bc536b757952cafcdd0bc5e89cc766f4bb056069208e6c094be"
     },
     {
       "path": "public/auth.css",
@@ -492,7 +492,7 @@
     },
     {
       "path": "public/index.html",
-      "sha256": "37f08e0d418eeacfe9e4f08f41ba74f9b7efaccc45d80d672a7e7ba3eb4b564e"
+      "sha256": "8a74469b826afa78873073ba5fd6a73a1f8834f3da5808348aafd5345377a0ca"
     },
     {
       "path": "public/jevExecutionView.js",
@@ -712,7 +712,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "c368b4337d393e3eca6bf458e5c7259dd8eb973262bd2355b10d137acfd20458"
+      "sha256": "bfdf2c9e9cbbf35e7704992863e1bc839214ba3fc2e1f1d77f00bebabad4ef07"
     },
     {
       "path": "public/renderHealth.js",
