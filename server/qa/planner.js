@@ -11,6 +11,7 @@
 import { UNTRUSTED_CONTENT_RULE } from '../untrustedContent.js';
 import { CAPABILITIES, applicability } from './capabilities.js';
 import { selectionRequiresSecurityAuthorization } from '../appQaSelection.js';
+import { QA_STANDARD_TESTS } from '../qaTestCatalog.js';
 
 const securityUnits = new Set(['security_origin', 'injection', 'redirects', 'authz', 'roles']);
 const scopeUnits = {
@@ -19,7 +20,7 @@ const scopeUnits = {
 	'desktop-layout': ['viewports', 'dom_engine'],
 	'mobile-layout': ['viewports', 'dom_engine'],
 	'ui-consistency': ['interactions', 'hover', 'dom_idle', 'visual', 'dark_mode', 'dom_engine'],
-	'content-validation': ['visual', 'seo', 'i18n', 'media'],
+	'content-validation': ['page_content', 'visual', 'seo', 'i18n', 'media'],
 	// Browser compatibility selects a runtime. It does not add scenario types.
 	'console-errors': ['performance', 'websocket'],
 	'accessibility': ['keyboard', 'accessibility', 'reduced_motion', 'dom_engine']
@@ -27,13 +28,35 @@ const scopeUnits = {
 
 export function scenarioInScope(unit, options) {
 	const selection = options.scopeSelection;
+	const tests = options.selectedTests;
+	const required = unitTests[unit];
+	if (tests && required && !required.some(id => tests.includes(id))) return false;
 	if (securityUnits.has(unit)) {
 		return options.securityAuthorization?.confirmed === true &&
 			selectionRequiresSecurityAuthorization(options.selectedTests) &&
 			(selection === undefined || selection.includes('security'));
 	}
-	if (selection === undefined) return true;
+	if (unit === 'explore' && tests?.includes('navigation') && selection?.includes('navigation')) return true;
+	if (selection === undefined) return !tests || Boolean(required);
 	return selection.some(scope => scopeUnits[scope]?.includes(unit));
+}
+
+// Several catalog checks share a coarse coverage switch. Both parts of an
+// explicit launch selection must allow the unit. Scope-only legacy runs keep
+// their original coverage mapping.
+const unitTests = {
+	forms: ['forms'], search: ['search'], explore: ['forms', 'search', 'navigation'],
+	history: ['navigation'], persistence: ['navigation'], links: ['navigation', 'broken_links'],
+	media: ['media'], viewports: ['responsive'], performance: ['console_health'], websocket: ['console_health']
+};
+
+export function executionScope(session) {
+	const launch = session.hybrid?.plan?.launch ?? session.report?.qaEngine?.plan?.launch;
+	return {
+		selectedTests: launch?.checks?.map(check => check.id) ?? session.selectedTests,
+		scopeSelection: launch ? launch.scopeSelection : session.scopeSelection,
+		securityAuthorization: session.securityAuthorization
+	};
 }
 
 export const SCENARIO_STATES = ['pending', 'running', 'passed', 'failed', 'blocked', 'inconclusive', 'not_applicable', 'unsupported', 'not_executed'];
@@ -88,12 +111,18 @@ export function scenariosFromGraph({ graph: model, start, signedInUrl, signedIn,
 		const id = `${unit}:${(targets ?? []).map(pathOf).join('|') || 'site'}`;
 		out.push({ id, unit, title: extra.title ?? `${UNIT_TITLES[unit] ?? unit}${targets?.length === 1 ? ` — ${pathOf(targets[0])}` : ''}`, targets: targets ?? [], capabilities: capabilitiesFor(unit), priority: PRIORITY[unit] ?? 5, sideEffects: false, ...describe(unit, targets, extra.feature), ...extra });
 	};
+	for (const rule of options.pageExpectations ?? []) {
+		const url = new URL(rule.page, rule.origin).href;
+		if (url === start || graph.pages[url]) add('page_content', [url], {
+			id: 'content:' + rule.id, title: 'Expected content · ' + rule.id, priority: 1, expectation: rule,
+			expected: [rule.expectedText], evidenceRequired: ['Visible text in the configured target after readiness']
+		});
+	}
 	if (!ranked.length) return out;
+	if (options.selectedTests?.includes('responsive')) add('viewports', key);
 	// Pages first seen during execution (journeys, redirects) get the full page audit.
 	for (const [url, page] of Object.entries(graph.pages)) if (page.audited === false && (page.status ?? 200) < 400 && !page.login) add('page_audit', [url], { priority: 2, title: `Audit newly found page — ${pathOf(url)}` });
 	// Per-page scenarios follow the features each page actually has.
-	for (const url of model.withFeature('menus').filter(url => ranked.includes(url)).slice(0, options.interactionPages)) add('interactions', [url]);
-	if (!model.withFeature('menus').length) add('interactions', [ranked[0]]);
 	for (const url of model.withFeature('forms').filter(url => !graph.pages[url]?.login).slice(0, 6)) add('forms', [url]);
 	const byPath = new Map();
 	for (const url of [...model.withFeature('search'), ...model.withFeature('pagination'), ...model.withFeature('sort'), ...model.withFeature('filter').filter(url => model.page(url)?.features?.table || model.page(url)?.features?.forms)]) {
@@ -102,9 +131,11 @@ export function scenariosFromGraph({ graph: model, start, signedInUrl, signedIn,
 	}
 	const searchable = [...byPath.values()].slice(0, 4);
 	for (const url of searchable) add('search', [url], { priority: graph.pages[url]?.auth === 'protected' ? 1 : 2 });
+	for (const url of model.withFeature('menus').filter(url => ranked.includes(url)).slice(0, options.interactionPages)) add('interactions', [url]);
+	if (!model.withFeature('menus').length) add('interactions', [ranked[0]]);
 	for (const url of model.withFeature('media').slice(0, 3)) add('media', [url]);
 	for (const url of model.withFeature('websocket').slice(0, 2)) add('websocket', [url]);
-	add('viewports', key);
+	if (!options.selectedTests?.includes('responsive')) add('viewports', key);
 	add('keyboard', key.slice(0, 3));
 	// Phase 6 accessibility engine: same core pages the keyboard executor
 	// covers (top ranked, audited) — rescan control inside the engine avoids
@@ -183,9 +214,16 @@ export function fallbackJourney(model, focus) {
 	return { goal: `Use the main features a visitor would use (${features.slice(0, 6).join(', ') || 'navigation'}) and confirm each responds correctly.`, priority: 2 };
 }
 
-export function createPlan(saved) {
+export function createPlan(saved, session) {
 	const plan = saved && typeof saved === 'object' ? saved : { scenarios: [], revisions: [], createdAt: undefined };
 	plan.scenarios ??= []; plan.revisions ??= [];
+	if (!plan.launch && session?.selectedTests?.length) {
+		plan.launch = {
+			checks: session.selectedTests.map(id => ({ id, title: QA_STANDARD_TESTS.find(test => test.id === id)?.title ?? id })),
+			scopeSelection: session.scopeSelection?.slice(),
+			environmentId: session.environmentId
+		};
+	}
 	return plan;
 }
 
@@ -236,8 +274,11 @@ export function revisePlan(plan, derived, { trigger, journeys = [] } = {}) {
 /** Next scenario to run: highest priority, then plan order. Visual review always runs last. */
 export function nextScenario(plan, options = {}) {
 	for (const item of plan.scenarios) {
-		if (item.state === 'pending' && !scenarioInScope(item.unit, options)) {
+		if (item.state === 'pending' && (!scenarioInScope(item.unit, options) ||
+			item.saveTarget && !scenarioInScope('forms', options) ||
+			options.retryScenarioId && item.id !== options.retryScenarioId)) {
 			item.state = 'not_executed';
+			item.required = false;
 			item.reason = 'Outside the selected or authorized test scope.';
 		}
 	}

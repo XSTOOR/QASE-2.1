@@ -21,7 +21,7 @@
 <link rel="stylesheet" href="auth.css?v=20261109-1">
 <link rel="stylesheet" href="runStartup.css?v=20261016-1">
 <link rel="stylesheet" href="reportReadability.css?v=20261109-1">
-<link rel="stylesheet" href="qaEvidence.css?v=20261127-1">
+<link rel="stylesheet" href="qaEvidence.css?v=20261209-1">
 <link rel="stylesheet" href="qaConversation.css?v=20261127-1">
 <link rel="stylesheet" href="sqaCompliance.css?v=20261127-1">
 <link rel="stylesheet" href="fieldManual.css?v=20261127-1">
@@ -1046,8 +1046,8 @@
         <small><button type="button" class="link-btn" id="qa-demo-fill">Use the demo site</button></small>
       </label>
       <label class="field journey-goal"><span>What should work? <small>Optional</small></span><textarea id="qa-goal" rows="2" maxlength="2000" placeholder="From Solutions, open Pricing. The page should show “Plans and pricing.”"></textarea><small>Include the steps and the expected result. To check a menu transition on the target page, add a line like “Menu motion: Menu” using the button’s exact name.</small></label>
+      <p><strong>Planned checks</strong> <span id="qa-launch-checks" aria-live="polite">Loading available checks…</span></p>
       <div id="qa-run-setup">
-        <label class="field"><span>Run profile</span><select id="qa-launch-profile"><option value="standard">Standard QA run</option><option value="demo">Short demo</option></select><small id="qa-run-limits" aria-live="polite"></small></label>
         <label class="field"><span>Account access</span><select id="qa-access-mode"><option value="auto">Ask if the starting page requires sign-in</option><option value="public">Public pages only</option><option value="signed-in">Include a signed-in workflow</option></select><small id="qa-credential-policy"></small></label>
       </div>
       <div class="qa-recommended">
@@ -1062,6 +1062,7 @@
       </section>
       <details class="qa-launch-options">
         <summary>Advanced options</summary>
+        <label class="field"><span>Run profile</span><select id="qa-launch-profile"><option value="standard">Standard QA run</option><option value="demo">Short demo</option></select><small id="qa-run-limits" aria-live="polite"></small></label>
         <label class="field qa-write-permission"><span><input id="qa-allow-test-writes" type="checkbox"> Allow test data writes</span><small>Use an isolated test account. Qase may submit clearly marked test records, which can persist. Account changes, payments, messages and destructive actions are excluded.</small></label>
         <fieldset class="field qa-test-account" id="qa-test-account">
           <legend>Test account (optional)</legend>
@@ -1813,6 +1814,6 @@
   </div>
 </dialog>
 <script src="entry.js?v=20261014-6" type="module"></script>
-<script src="app.js?v=20261205-1" type="module"></script>
+<script src="app.js?v=20261209-1" type="module"></script>
 </body>
 </html>

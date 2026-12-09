@@ -75,7 +75,8 @@ async function run(label, targetUrl, envOverrides = {}) {
 const lab = await startQaLab();
 let failed = false;
 try {
-	const { session } = await run('qa-lab', lab.url, { QASE_QA_MAX_PAGES: '6' });
+	const { session } = await run('qa-lab', lab.url, { QASE_QA_MAX_PAGES: '6',
+		QASE_QA_RUNTIME_DIAGNOSTICS: JSON.stringify({ ...JSON.parse(process.env.QASE_QA_RUNTIME_DIAGNOSTICS || '{}'), pageExpectations: lab.pageExpectations }) });
 	const found = new Set(session.findings.map(item => item.detector));
 	const missed = SEEDED_DEFECTS.filter(defect => !found.has(defect.detector));
 	console.log(`\n  Seeded defects found: ${SEEDED_DEFECTS.length - missed.length}/${SEEDED_DEFECTS.length}${missed.length ? ` (missed: ${missed.map(item => item.id).join(', ')})` : ''}`);

@@ -124,7 +124,7 @@ function simulatedModels() {
 	return { fetchImpl, seen };
 }
 
-test('engine completes a full run with reasoner and JEV, finding seeded defects across categories', { timeout: 420_000 }, async () => {
+test('engine completes a full run with reasoner and JEV, finding seeded defects across categories', { timeout: 420_000 }, async t => {
 	const lab = await startQaLab();
 	try {
 		const { session, runStore, statuses, artifactStore } = harness(lab.url);
@@ -132,7 +132,16 @@ test('engine completes a full run with reasoner and JEV, finding seeded defects 
 		await runQaEngine({ session, runStore, record: {}, env: ENV, settings: qaModelSettings({ QASE_API_KEY: 'test-key' }, {}), modelFetch: models.fetchImpl, artifactStore });
 		assert.equal(session.status, 'done');
 		assert.ok(session.report, 'a report is always published');
-		assert.equal(session.report.summary, 'Simulated executive summary.');
+		const { summary, verdict, notCovered, qaEngine } = session.report;
+		const { total, gaps } = qaEngine.completion.requiredCoverage;
+		t.diagnostic(JSON.stringify({ verdict, total, gaps: gaps.length, summary, modelConclusions: models.seen.report }));
+		assert.ok(models.seen.report > 0, 'the fixture supplied a model conclusion');
+		assert.ok(gaps.length > 0 && total > gaps.length, 'some required outcomes are verified and some remain unverified');
+		assert.ok(summary.startsWith(`${total - gaps.length} of ${total} required checks have verified outcomes.`));
+		assert.ok(summary.includes(`confirmed ${session.findings.length} defects`));
+		assert.ok(gaps.every(gap => notCovered.some(line => line.includes(gap.title) && line.includes(gap.reason))));
+		assert.ok(session.findings.some(item => item.severity === 'high' || item.severity === 'critical'));
+		assert.equal(verdict, 'fail', 'verified severe defects fail the run even with incomplete coverage');
 		const detectors = new Set(session.findings.map(item => item.detector));
 		assert.equal(session.hybrid.coverage.securityChecks, 0);
 		for (const expected of ['page.text_overlap', 'page.control_obscured', 'motion.opens_behind', 'motion.dead_control', 'forms.no_validation', 'agent.exploration']) {

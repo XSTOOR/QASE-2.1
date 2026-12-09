@@ -326,10 +326,12 @@ if (r.ok) { setTimeout(() => { location.href = '${link('/account')}'; }, 300); }
 	}
 }
 
-/** Starts the lab on an ephemeral loopback port. Returns { url, close }. */
+/** Starts the lab on an ephemeral loopback port with its declared UI expectations. */
 export async function startQaLab() {
 	const server = http.createServer((request, response) => labHandler(request, response));
 	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 	const { port } = server.address();
-	return { url: `http://127.0.0.1:${port}/`, close: () => new Promise(resolve => { server.closeAllConnections?.(); server.close(resolve); }) };
+	const origin = `http://127.0.0.1:${port}`;
+	const pageExpectations = [{ id: 'checkout-total', origin, page: '/missing-cart', visible: 'main', expectedText: '9.99', timeoutMs: 1500 }];
+	return { url: origin + '/', pageExpectations, close: () => new Promise(resolve => { server.closeAllConnections?.(); server.close(resolve); }) };
 }

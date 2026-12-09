@@ -17,6 +17,11 @@ export function hybridStorage(session) {
     ...(session.testCaseSnapshot?.generation ? {reviewedCase:session.testCaseSnapshot} : {}),
     ...(session.domCaseGeneration ? {domCaseGeneration:session.domCaseGeneration} : {})
   };
+  // The normalized messages table stores text, kind and ID. Preserve QA
+  // chat's typed links alongside the engine checkpoint on the same commit.
+  const chatLinks = (session.messages ?? []).filter(m => m.kind === 'qa-step' && (m.qaScenarioId || m.qaLinkedRunId))
+    .map(({id, qaScenarioId, qaLinkedRunId}) => ({id, qaScenarioId, qaLinkedRunId}));
+  if (chatLinks.length) envelope.chatLinks = chatLinks;
   let serialized = JSON.stringify({ ...envelope, state });
   if (Buffer.byteLength(serialized) > MAX_BYTES && state?.version === 2) {
     // Candidates are working data; the published findings and report are durable elsewhere.
@@ -37,6 +42,13 @@ export function hydrateHybrid(session, stored) {
   if (!stored) return;
   if (session.mode !== 'qa' || stored.version !== 1 || stored.executionMode !== 'hybrid' || (stored.state && ![1, 2].includes(stored.state.version))) throw new TypeError('Unsupported QA engine state.');
   session.qaExecutionMode = 'hybrid';
+  const links = new Map((stored.chatLinks ?? []).map(link => [link.id, link]));
+  for (const message of session.messages ?? []) {
+    const link = links.get(message.id);
+    if (message.kind !== 'qa-step' || !link) continue;
+    if (link.qaScenarioId) message.qaScenarioId = link.qaScenarioId;
+    if (link.qaLinkedRunId) message.qaLinkedRunId = link.qaLinkedRunId;
+  }
   if (stored.reviewedCase) session.testCaseSnapshot = structuredClone(stored.reviewedCase);
   if (stored.domCaseGeneration) session.domCaseGeneration = structuredClone(stored.domCaseGeneration);
   if (!stored.state) return;

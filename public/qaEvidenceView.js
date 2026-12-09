@@ -9,6 +9,7 @@
 import { completedQaCoverage, appendCompletedQaCoverage } from './qaResultCoverage.js';
 import { runPresentationLabel } from './runPresentation.js';
 import { buildFindingFixPrompt } from './fixPromptBuilder.js';
+import { describeQaLaunchChecks } from './qaScopeCatalog.js';
 
 export const isQaEvidenceRun = session => session?.mode === 'qa' && session.hybrid?.version === 2;
 
@@ -17,23 +18,116 @@ const PHASE_LABEL = { done: 'Done', running: 'In progress', failed: 'Did not com
 const SEVERITY_TONE = { critical: 'fail', high: 'fail', medium: 'gap', low: 'neutral', info: 'neutral' };
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'];
 
-function browserLabel(session) {
-	const env = session.environmentSnapshot;
+const engineLabels = { chromium: 'Chromium', firefox: 'Firefox', webkit: 'WebKit' };
+const runtimeIdentityFor = session => session.report?.runtimeIdentity ?? session.runtimeFacts?.identity;
+
+export function qaBrowserSummary(session) {
+	const identity = runtimeIdentityFor(session);
+	const selection = identity?.selectedProfile ?? session.environmentSnapshot;
+	const requested = [
+		selection?.device ?? session.device,
+		[selection?.os, selection?.osVersion].filter(Boolean).join(' '),
+		[selection?.browser, selection?.browserVersion].filter(Boolean).join(' ')
+	].filter(Boolean).join(' · ') || 'Profile unrecorded';
+
+	if (identity?.status === 'unavailable') {
+		return { requested, executed: 'Browser execution did not start', reason: identity.reason };
+	}
+	// Legacy reports stored the observed engine/version and sometimes the execution level.
+	// An engine requested on the session is not evidence that it launched.
 	const facts = session.runtimeFacts;
-	const engine = facts?.launchedEngineId || session.engine;
-	const engineLabel = ({ chromium: 'Chromium', firefox: 'Firefox', webkit: 'WebKit' })[engine] || engine || 'Browser';
-	return [env?.device ? `${env.device} · ${[env.browser, env.browserVersion].filter(Boolean).join(' ')}` : 'Desktop, tablet and mobile viewports',
-		[engineLabel, facts?.browserVersion].filter(Boolean).join(' ')];
+	const engine = identity?.status ? identity.engine : identity?.engine ?? facts?.launchedEngineId;
+	const version = identity?.status ? identity.version : identity?.version ?? facts?.browserVersion;
+	const emulated = identity?.status ? identity.emulationMode === 'emulated' : facts?.executionLevel === 'SIMULATED';
+	const runtime = [engineLabels[engine] ?? engine, version].filter(Boolean).join(' ');
+	const executed = runtime
+		? [runtime, version ? '' : 'Runtime version unrecorded', emulated ? 'Emulated' : 'Emulation unrecorded'].filter(Boolean).join(' · ')
+		: 'Runtime identity unrecorded';
+	return { requested, executed };
 }
 
-function appendFormOutcomes(root, create, session) {
+export function renderQaRuntimeDetails(session, document) {
+	if (!isQaEvidenceRun(session)) return null;
+	const identity = runtimeIdentityFor(session);
+	const sources = identity?.sources;
+	const rows = [
+		['Page user agent', identity?.status ? identity.observedUserAgent : session.runtimeFacts?.userAgent],
+		['User-agent override', identity?.userAgentOverride],
+		['Engine source', sources?.engine],
+		['Version source', sources?.version],
+		['Emulation source', sources?.emulationMode],
+		['Page user-agent source', sources?.observedUserAgent]
+	].filter(([, value]) => value);
+	if (!rows.length) return null;
+	const section = document.createElement('section');
+	section.className = 'qe-details qe-browser-details';
+	const heading = document.createElement('h3');
+	heading.textContent = 'Browser identity details';
+	const list = document.createElement('dl');
+	for (const [label, value] of rows) {
+		const term = document.createElement('dt');
+		term.textContent = label;
+		const detail = document.createElement('dd');
+		detail.textContent = value;
+		list.append(term, detail);
+	}
+	section.append(heading, list);
+	return section;
+}
+
+function browserComparisonCard(root, create, comparison) {
+	if (!comparison) return null;
+	const card = create('section', 'qe-card qe-browser-comparison');
+	card.setAttribute('aria-label', 'Browser comparison');
+	const count = comparison.checks.filter(check => check.outcomes.some(outcome => outcome.comparable)).length;
+	card.append(create('h3', '', 'Browser comparison'));
+	card.append(create('p', '', count
+		? `${count} check${count === 1 ? '' : 's'} with comparable browser evidence`
+		: 'No checks have comparable evidence from distinct observed browsers or engines.'));
+	const runtimeLabel = browser => [engineLabels[browser.engine] ?? browser.engine, browser.version].filter(Boolean).join(' ');
+	const profiles = create('ul', 'qe-list');
+	for (const profile of comparison.profiles) {
+		const status = { NOT_SUPPORTED: 'Browser unavailable', BLOCKED: 'Blocked', NOT_RUN: 'Not run' }[profile.status] ?? profile.status;
+		profiles.append(create('li', '', [profile.requested, profile.recordedRuntime && runtimeLabel(profile.recordedRuntime),
+			profile.browser ? '' : status, profile.reason].filter(Boolean).join(' · ')));
+	}
+	card.append(profiles);
+	for (const check of comparison.checks) {
+		const section = create('section', 'qe-details');
+		section.append(create('h4', '', check.title));
+		const rows = create('ul', 'qe-list');
+		for (const outcome of check.outcomes) {
+			const row = create('li', '', [outcome.requested, outcome.recordedRuntime && runtimeLabel(outcome.recordedRuntime),
+				outcome.browser ? '' : 'Runtime identity insufficient', outcome.outcome,
+				outcome.evidenceId && (outcome.comparable ? 'Comparable evidence' : 'Individual evidence')].filter(Boolean).join(' · '));
+			if (outcome.evidenceId) {
+				const url = new URL(root.ownerDocument.location.href);
+				url.searchParams.set('qaEvidence', (outcome.outcome === 'Failed' ? 'qa-fail-' : 'qa-pass-') + outcome.evidenceId);
+				url.hash = '/runs/' + encodeURIComponent(outcome.runId) + '/results';
+				const link = create('a', 'qe-link', 'View evidence');
+				link.href = url.href;
+				row.append(' ', link);
+			}
+			rows.append(row);
+		}
+		section.append(rows);
+		card.append(section);
+	}
+	return card;
+}
+
+function appendFormOutcomes(root, create, session, completed) {
 	const outcomes = session.report?.qaEngine?.formOutcomes ?? session.hybrid?.formOutcomes ?? [];
 	const checks = session.report?.qaEngine?.formValidation ?? session.hybrid?.pageReview?.formValidation ?? [];
 	const gaps = session.report?.qaEngine?.formSaveGaps ?? [];
 	if (!outcomes.length && !checks.length && !gaps.length) return;
 	const card = create('section', 'qe-card');
-	card.append(create('h3', '', 'Form outcomes'));
-	for (const gap of gaps) card.append(create('p', 'qe-notice', 'Coverage gap · ' + gap));
+	card.append(create('h3', '', 'Form validation and receipts'));
+	if (!completed) for (const gap of gaps) card.append(create('p', 'qe-notice', 'Coverage gap · ' + gap));
+	const linkedChecks = completed ? [...completed.passes, ...completed.observations] : [];
+	const linkedTargets = (session.report?.qaEngine?.plan?.scenarios ?? [])
+		.filter(item => item.lastStep && item.saveTarget && linkedChecks.some(check => check.scenarioId === item.id))
+		.map(item => item.saveTarget);
 	const screenshot = (row, id, label) => {
 		if (!id) return;
 		const link = create('a', 'qe-link', label);
@@ -45,23 +139,23 @@ function appendFormOutcomes(root, create, session) {
 	const displayedChecks = new Set();
 	for (const outcome of outcomes) {
 		const item = create('section', 'qe-details');
+		const linked = linkedTargets.some(target => target.path === outcome.path && target.form === outcome.form);
 		const validated = outcome.validation && outcome.submitted && outcome.receipt;
 		const label = validated ? 'Submission confirmed' : outcome.postStatus >= 400 ? 'Submission rejected' : outcome.submitted ? 'Submitted · confirmation unverified' : 'Validation observed · submission unverified';
-		item.append(create('h4', '', `${outcome.path} · Form ${outcome.form} · ${label}`));
+		item.append(create('h4', '', [outcome.path, 'Form ' + outcome.form, linked ? '' : label].filter(Boolean).join(' · ')));
 		const check = checks.find(entry => entry.path === outcome.path && entry.form === outcome.form && entry.field === outcome.field && entry.status === 'passed' && entry.detail?.includes(outcome.validation));
 		if (check) displayedChecks.add(check);
 		const fieldLabel = outcome.field ? `Empty required field (${outcome.field})` : 'Empty required field';
 		item.append(create('p', '', `${fieldLabel}: “${outcome.validation}”`));
-		if (outcome.submitted) item.append(create('p', '', 'The browser submitted the corrected field to the form endpoint.' + (outcome.postStatus ? ' HTTP ' + outcome.postStatus + '.' : '')));
-		if (validated) item.append(create('p', '', `Receipt: “${outcome.receipt.heading}” · HTTP ${outcome.receipt.status} · ${outcome.receipt.path}`));
-		if (validated && outcome.receipt.kind === 'in-page') item.append(create('p', '', 'Server reference matched the visible receipt: ' + outcome.receipt.reference));
+		if (!linked && outcome.submitted) item.append(create('p', '', 'The browser submitted the corrected field to the form endpoint.' + (outcome.postStatus ? ' HTTP ' + outcome.postStatus + '.' : '')));
+		if (!linked && validated) item.append(create('p', '', `Receipt: “${outcome.receipt.heading}” · HTTP ${outcome.receipt.status} · ${outcome.receipt.path}`));
 		screenshot(item, check?.artifactId, 'View validation screenshot');
-		screenshot(item, outcome.artifactId, 'View receipt screenshot');
+		if (!linked) screenshot(item, outcome.artifactId, 'View receipt screenshot');
 		card.append(item);
 	}
 	for (const check of checks) {
 		if (displayedChecks.has(check)) continue;
-		const row = create('p', '', [check.path, 'Form ' + check.form, 'Required-field check: ' + check.status, check.field, check.detail].filter(Boolean).join(' · '));
+		const row = create('p', '', [check.path, 'Form ' + check.form, 'Required-field check: ' + observationLabel(check.status), check.field, check.detail].filter(Boolean).join(' · '));
 		screenshot(row, check.artifactId, 'View validation screenshot');
 		card.append(row);
 	}
@@ -79,6 +173,9 @@ function appendFormOutcomes(root, create, session) {
 	root.append(card);
 }
 
+// These details describe observations. The pass list uses the persisted check assertions.
+const observationLabel = status => status === 'passed' ? 'observed' : status;
+
 function appendPageResults(root, create, session, { includeValidation = true } = {}) {
 	const review = session.hybrid?.pageReview;
 	if (!review?.pages?.length) return;
@@ -94,18 +191,18 @@ function appendPageResults(root, create, session, { includeValidation = true } =
 	for (const page of review.pages) {
 		const section = create('section', 'qe-details');
 		section.append(create('h4', '', page.path));
-		for (const check of page.checks) section.append(create('p', '', `${check.name} · ${check.status} · ${check.detail}`));
+		for (const check of page.checks) section.append(create('p', '', `${check.name} · ${observationLabel(check.status)} · ${check.detail}`));
 		if (page.screenshot) section.append(screenshotLink('View screenshot', page.screenshot));
 		card.append(section);
 	}
 	const journey = review.journey;
 	if (journey) {
-		card.append(create('p', '', [journey.control ? 'Click “' + journey.control + '”' : 'Navigation', journey.status, journey.detail, journey.expected && 'Expected ' + journey.expected, journey.actual && 'Observed ' + journey.actual].filter(Boolean).join(' · ')));
+		card.append(create('p', '', [journey.control ? 'Click “' + journey.control + '”' : 'Navigation', observationLabel(journey.status), journey.detail, journey.expected && 'Expected ' + journey.expected, journey.actual && 'Observed ' + journey.actual].filter(Boolean).join(' · ')));
 	}
 	const menu = review.mobileMenu;
 	if (menu) {
 		const section = create('section', 'qe-details');
-		section.append(create('h4', '', 'Mobile navigation menu · ' + (menu.status === 'not_applicable' ? 'Not applicable' : menu.status)));
+		section.append(create('h4', '', 'Mobile navigation menu · ' + (menu.status === 'not_applicable' ? 'Not applicable' : observationLabel(menu.status))));
 		section.append(create('p', '', [review.pages[0].path, menu.viewport, menu.control].filter(Boolean).join(' · ')));
 		if (menu.expected) section.append(create('p', '', 'Expected · ' + menu.expected));
 		if (menu.detail) section.append(create('p', '', 'Observed · ' + menu.detail));
@@ -116,7 +213,7 @@ function appendPageResults(root, create, session, { includeValidation = true } =
 		const section = create('section', 'qe-details');
 		section.append(create('h4', '', 'Required-field validation'));
 		for (const check of review.formValidation) {
-			const row = create('p', '', [check.path, 'Form ' + check.form, check.status, check.field, check.detail].filter(Boolean).join(' · '));
+			const row = create('p', '', [check.path, 'Form ' + check.form, observationLabel(check.status), check.field, check.detail].filter(Boolean).join(' · '));
 			if (check.artifactId) row.append(' ', screenshotLink('View validation screenshot', check.artifactId));
 			section.append(row);
 		}
@@ -167,13 +264,20 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 	hero.append(heading);
 	const current = (state.phases ?? []).find(phase => phase.status === 'running');
 	if (session.status === 'running' && current) hero.append(create('p', '', `${current.label}…`));
-	else if (session.report?.summary) hero.append(create('p', '', session.report.summary));
-	const [device, engine] = browserLabel(session);
+	else if (!completed && session.report?.summary) hero.append(create('p', '', session.report.summary));
+	const browser = qaBrowserSummary(session);
 	const environment = create('div', 'qe-browser');
-	environment.append(create('strong', '', device), create('span', '', engine));
+	environment.append(create('strong', '', 'Requested: ' + browser.requested), create('span', '', 'Executed: ' + browser.executed));
+	if (browser.reason) environment.append(create('p', '', browser.reason));
+	const identity = runtimeIdentityFor(session);
+	if (identity?.status !== 'unavailable' && (identity?.engine || (!identity?.status && session.runtimeFacts?.launchedEngineId))) {
+		environment.append(create('p', '', 'Single-browser test'));
+	}
 	hero.append(environment);
 	workspace.append(hero);
 	if (completed) appendCompletedQaCoverage(workspace, create, completed);
+	const comparison = browserComparisonCard(root, create, evidence?.browserComparison);
+	if (comparison) workspace.append(comparison);
 	if (error) {
 		const notice = create('p', 'qe-notice', 'Live results could not be refreshed. ');
 		notice.append(button('Retry', retry));
@@ -183,7 +287,6 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 	// Metrics.
 	const metrics = create('div', 'qe-metrics');
 	const metric = (value, label) => { const node = create('div', 'qe-metric'); node.append(create('span', '', label), create('strong', '', String(value ?? 0))); metrics.append(node); };
-	metric(findings.length, findings.length === 1 ? 'finding' : 'findings');
 	metric(coverage.pages, 'pages audited');
 	metric((coverage.viewports ?? []).length, 'viewports');
 	metric(coverage.interactions, 'toggle, menu & dialog checks');
@@ -191,7 +294,6 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 	metric(coverage.forms, 'forms tested');
 	metric(coverage.securityChecks, 'security checks');
 	if (coverage.exploration) metric(coverage.exploration, 'AI exploration steps');
-	workspace.append(metrics);
 	const auth = session.report?.qaEngine?.applicationGraph?.auth;
 	if (auth?.detected && auth.verifiedBy && auth.signedIn) {
 		workspace.append(create('p', 'qe-details', 'Signed in and verified · ' + auth.verifiedBy));
@@ -200,9 +302,8 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 
 
 	// Coverage and the dynamic plan replace the old fixed phase list.
-	const coverageView = coverageCard(create, session);
-	if (coverageView) workspace.append(coverageView);
-	const scenarioView = scenarioCard(create, session, { live });
+	const coverageView = coverageCard(create, session, completed);
+	const scenarioView = scenarioCard(create, session, { live, completed });
 	if (scenarioView) workspace.append(scenarioView);
 	const phases = create('section', 'qe-card qx-stages');
 	phases.append(create('h3', '', 'Stages'));
@@ -215,10 +316,14 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 		phaseList.append(item);
 	}
 	phases.append(phaseList);
-	workspace.append(phases);
+	const execution = details('Execution activity');
+	execution.append(metrics);
+	if (coverageView) execution.append(coverageView);
+	if (phaseList.childElementCount) execution.append(phases);
+	workspace.append(execution);
 
 	// Findings grouped by severity.
-	appendFormOutcomes(workspace, create, session);
+	appendFormOutcomes(workspace, create, session, completed);
 	const inspections = session.report?.qaEngine?.fieldInspections ?? [];
 	if (inspections.length) {
 		const card = create('section', 'qe-card');
@@ -251,7 +356,8 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 			row.append(head);
 			const where = [finding.url, finding.viewports?.length ? finding.viewports.join(', ') : '', finding.selector].filter(Boolean).join(' · ');
 			if (where) row.append(create('small', 'qe-path', where));
-			row.append(create('p', '', finding.actual));
+			const linked = completed?.failedChecks.some(check => check.evidence.some(record => record.id === finding.id));
+			if (!linked) row.append(create('p', '', finding.actual));
 			const actions = create('div', 'qe-finding-actions');
 			if (onFinding) actions.append(button('Details', () => onFinding(finding.id)));
 			actions.append(button('Copy fix prompt', async event => {
@@ -260,7 +366,7 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 					event.target.textContent = 'Copied';
 				} catch { event.target.textContent = 'Copy failed'; }
 			}));
-			if (finding.artifactId) {
+			if (!linked && finding.artifactId) {
 				const link = create('a', 'qe-link', 'Screenshot');
 				link.href = `/api/sessions/${encodeURIComponent(session.id)}/artifacts/${encodeURIComponent(finding.artifactId)}`;
 				link.target = '_blank';
@@ -268,7 +374,7 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 				actions.append(link);
 			}
 			row.append(actions);
-			if (!live && finding.artifactId) {
+			if (!live && !linked && finding.artifactId) {
 				const image = create('img', 'qe-finding-shot');
 				image.loading = 'lazy';
 				image.alt = `Screenshot: ${finding.title}`;
@@ -384,6 +490,19 @@ function presentPlan(root, session, { error, retry, onFindings }) {
 		session.status === 'awaiting_input' ? 'Needs you' : running ? 'Running' : runPresentationLabel(session));
 	top.append(titles, pill);
 	overview.append(top);
+	const launch = state.plan?.launch ?? session.report?.qaEngine?.plan?.launch;
+	if (launch) {
+		const profile = session.environmentSnapshot;
+		const panel = create('section', 'qp-launch-plan');
+		panel.setAttribute('aria-label', 'Launch plan');
+		panel.append(create('h3', '', 'Planned checks'), create('p', '', describeQaLaunchChecks(launch.checks, launch.scopeSelection)));
+		if (profile && profile.envId === launch.environmentId) {
+			panel.append(create('p', '', [profile.device, [profile.os, profile.osVersion].filter(Boolean).join(' '),
+				[profile.browser, profile.browserVersion].filter(Boolean).join(' ')].filter(Boolean).join(' · ')));
+		}
+		if (launch.viewports?.length) panel.append(create('div', '', 'Planned viewports · ' + launch.viewports.map(p => p.label).join(', ')));
+		overview.append(panel);
+	}
 	const progress = create('div', 'qp-progress');
 	const bar = create('div', 'qp-bar');
 	bar.setAttribute('role', 'progressbar');
@@ -394,12 +513,13 @@ function presentPlan(root, session, { error, retry, onFindings }) {
 	bar.append(fill);
 	progress.append(bar, create('span', 'qp-progress-label', `${finished} of ${phases.length} steps · ${percent}%`));
 	overview.append(progress);
-	const [, engine] = browserLabel(session);
+	const engine = session.runtimeFacts?.launchedEngineId || session.engine;
+	const browser = [engineLabels[engine] ?? engine ?? 'Browser', session.runtimeFacts?.browserVersion].filter(Boolean).join(' ');
 	const meta = create('ul', 'qp-meta');
 	const models = state.models ?? {};
 	const viewports = coverage.viewports ?? [];
 	for (const [label, value] of [
-		['Viewports', viewports.length ? `${viewports[0]}${viewports.length > 1 ? ` + ${viewports.length - 1} more` : ''}` : 'Desktop, then tablet and mobile'], ['Browser', engine],
+		['Viewports', viewports.join(', ') || 'Awaiting browser observations'], ['Browser', browser],
 		['Signed in', state.signedIn ? 'Yes, read-only' : state.loginWall ? 'No (public pages)' : 'Not needed'],
 		['AI', [models.reasoner?.enabled ? 'Reasoning model' : '', models.jev?.enabled ? 'JEV verification' : ''].filter(Boolean).join(' + ') || 'Automated checks only']
 	]) {
@@ -480,23 +600,19 @@ function presentPlan(root, session, { error, retry, onFindings }) {
 }
 
 const COVERAGE_ORDER = [['passed', 'Passed'], ['failed', 'Failed'], ['blocked', 'Blocked'], ['inconclusive', 'Inconclusive'], ['not_executed', 'Not run'], ['not_applicable', 'N/A'], ['unsupported', 'Unsupported']];
-const SCENARIO_LABEL = { pending: 'Queued', running: 'Running', passed: 'Passed', failed: 'Issues', blocked: 'Blocked', inconclusive: 'Inconclusive', not_applicable: 'N/A', unsupported: 'Unsupported', not_executed: 'Not run' };
+const SCENARIO_LABEL = { pending: 'Queued', running: 'Running', passed: 'Executed', failed: 'Issues', blocked: 'Blocked', inconclusive: 'Inconclusive', not_applicable: 'N/A', unsupported: 'Unsupported', not_executed: 'Not run' };
 
 /** The dynamic plan: scenarios as they are planned, revised and executed. */
-function scenarioCard(create, session, { live } = {}) {
+function scenarioCard(create, session, { live, completed } = {}) {
 	const state = session.hybrid ?? {};
-	const scenarios = state.plan?.scenarios ?? session.report?.qaEngine?.plan?.scenarios ?? [];
+	const scenarios = session.report?.qaEngine?.plan?.scenarios ?? state.plan?.scenarios ?? [];
 	if (!scenarios.length) return undefined;
 	const revisions = state.plan?.revisions ?? session.report?.qaEngine?.plan?.revisions ?? [];
 	const card = create('section', 'qp-card qx-scenarios');
 	const head = create('div', 'qp-card-head');
 	head.append(create('h3', '', 'Test plan'), create('span', 'qp-card-note', `${scenarios.length} scenarios · ${revisions.length > 1 ? `revised ${revisions.length - 1}×` : 'from observation'}${live ? ' · live' : ''}`));
 	card.append(head);
-	const counts = {};
-	for (const item of scenarios) counts[item.state] = (counts[item.state] ?? 0) + 1;
-	const chips = create('div', 'qx-chips');
-	for (const [key, text] of Object.entries(SCENARIO_LABEL)) if (counts[key]) { const chip = create('span', `qx-chip qx-${key}`, `${counts[key]} ${text}`); chips.append(chip); }
-	card.append(chips);
+	const linked = new Set(completed ? [...completed.passes, ...completed.failedChecks, ...completed.observations].map(check => check.scenarioId) : []);
 	const list = create('ol', 'qx-list');
 	const order = { running: 0, failed: 1, blocked: 2, inconclusive: 3, pending: 4, passed: 5, not_executed: 6, not_applicable: 7, unsupported: 8 };
 	for (const item of [...scenarios].sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9)).slice(0, 40)) {
@@ -506,7 +622,9 @@ function scenarioCard(create, session, { live } = {}) {
 		dot.setAttribute('aria-hidden', 'true');
 		const body = create('div', 'qx-row-body');
 		body.append(create('span', 'qx-row-title', item.title));
-		if (item.reason && item.state !== 'passed') body.append(create('span', 'qx-row-reason', item.reason));
+		if (item.viewports?.length) body.append(create('span', 'qx-row-reason', 'Browser viewport · ' + item.viewports.join(', ')));
+		if (item.required === false) body.append(create('span', 'qx-row-reason', 'Outside required coverage'));
+		if (item.reason && item.state !== 'passed' && !linked.has(item.id)) body.append(create('span', 'qx-row-reason', item.reason));
 		const tag = create('span', 'qx-row-state', SCENARIO_LABEL[item.state] ?? item.state);
 		if (item.revision > 1) body.append(create('span', 'qx-row-new', `added in revision ${item.revision}`));
 		row.append(dot, body, tag);
@@ -518,31 +636,36 @@ function scenarioCard(create, session, { live } = {}) {
 }
 
 /** Every category as one stacked bar, plus the completion gate. */
-function coverageCard(create, session) {
+function coverageCard(create, session, completed = completedQaCoverage(session)) {
 	const state = session.hybrid ?? {};
-	const summary = state.capabilities ?? state.capabilitySummary ?? session.report?.qaEngine?.capabilitySummary;
+	const summary = session.report?.qaEngine?.capabilitySummary ?? state.capabilities ?? state.capabilitySummary;
 	if (!summary?.total) return undefined;
 	const gate = state.gate ?? session.report?.qaEngine?.completion;
 	const card = create('section', 'qp-card qx-coverage');
 	const head = create('div', 'qp-card-head');
-	head.append(create('h3', '', 'Coverage'), create('span', `qx-gate qx-gate-${gate?.status ?? 'partial'}`, gate ? `Gate: ${gate.status}` : ''));
+	head.append(create('h3', '', 'Capability categories'));
+	if (!completed && gate) head.append(create('span', `qx-gate qx-gate-${gate.status}`, `Gate: ${gate.status}`));
 	card.append(head);
 	const bar = create('div', 'qx-bar');
 	bar.setAttribute('role', 'img');
-	bar.setAttribute('aria-label', COVERAGE_ORDER.map(([key, text]) => `${summary[key] ?? 0} ${text}`).join(', '));
+	// Individual verified checks are counted and linked in completed Results.
+	// A persisted category aggregate cannot substantiate an individual pass.
+	const categories = COVERAGE_ORDER.map(([key, text]) => key === 'passed'
+		? [key, completed?.passCountVerified ? 'With verified evidence' : 'Unverified'] : [key, text]);
+	bar.setAttribute('aria-label', categories.map(([key, text]) => `${summary[key] ?? 0} ${text}`).join(', '));
 	const legend = create('ul', 'qx-legend');
-	for (const [key, text] of COVERAGE_ORDER) {
+	for (const [key, text] of categories) {
 		const value = summary[key] ?? 0;
 		if (!value) continue;
 		const segment = create('span', `qx-seg qx-${key}`);
 		segment.style.flexGrow = String(value);
 		segment.title = `${value} ${text}`;
 		bar.append(segment);
-		const item = create('li', `qx-key qx-${key}`);
+		const item = create('li', `qx-key qx-${key === 'passed' && !completed?.passCountVerified ? 'inconclusive' : key}`);
 		item.append(create('strong', '', String(value)), create('span', '', text));
 		legend.append(item);
 	}
-	card.append(create('p', 'qx-total', `${summary.total} test categories`), bar, legend);
+	card.append(create('p', 'qx-total', `${summary.total} categories in the capability registry`), bar, legend);
 	if (gate?.failed?.length) card.append(create('p', 'qp-card-note', `Open gate checks: ${gate.failed.join(', ').replace(/_/g, ' ')}`));
 	return card;
 }
@@ -554,7 +677,7 @@ export function createQaEvidenceWorkspace({ api, plan, report, ...actions }) {
 	function render() {
 		if (!session) return;
 		const snapshot = JSON.stringify([session.id, session.status, session.statusDetail, session.report?.ts, session.findings?.length, session.hybrid?.phases, session.hybrid?.coverage, session.hybrid?.pageReview, session.hybrid?.formOutcomes, session.hybrid?.plan?.summary, (session.hybrid?.plan?.scenarios ?? []).map(item => item.state[0]).join(''), session.hybrid?.capabilities, session.hybrid?.gate, session.hybrid?.limitations, session.hybrid?.signedIn, session.hybrid?.candidates, evidence?.dismissed?.length, error]);
-		const nextSignature = snapshot + JSON.stringify([session.report?.verdict, session.report?.notCovered, session.report?.qaEngine?.fieldInspections, session.report?.qaEngine?.completion, session.report?.qaEngine?.formSaveGaps, (session.report?.qaEngine?.plan?.scenarios ?? session.hybrid?.plan?.scenarios ?? []).map(s => [s.id, s.title, s.state, s.reason])]);
+		const nextSignature = snapshot + JSON.stringify([qaBrowserSummary(session), evidence?.browserComparison, session.report?.verdict, session.report?.notCovered, session.report?.qaEngine?.fieldInspections, session.report?.qaEngine?.completion, session.report?.qaEngine?.formSaveGaps, (session.report?.qaEngine?.plan?.scenarios ?? session.hybrid?.plan?.scenarios ?? []).map(s => [s.id, s.title, s.state, s.reason])]);
 		if (nextSignature === signature) return;
 		signature = nextSignature;
 		const options = { ...actions, error, retry: () => schedule(0) };

@@ -10,7 +10,7 @@ export const QA_SCOPE_OPTIONS = [
 	{ value: 'mobile-layout', label: 'mobile layout using an emulated phone viewport', friendly: 'Mobile layout', group: 'uiux' },
 	{ value: 'ui-consistency', label: 'UI consistency: buttons, fonts, colors, spacing, forms, cards and navigation rendered consistently across pages', friendly: 'UI consistency', group: 'uiux' },
 	{ value: 'content-validation', label: 'content and text validation: displayed text, labels, headings, messages and placeholders correct, readable, properly presented', friendly: 'Content & text validation', group: 'uiux' },
-	{ value: 'browser-compatibility', label: 'cross-browser behaviour on the selected browser engines', friendly: 'Browser compatibility', group: 'uiux' },
+	{ value: 'browser-compatibility', label: 'behaviour on the selected browser', friendly: 'Selected browser', group: 'uiux' },
 	{ value: 'forms', label: 'forms and input validation (required fields, invalid input handling, submission feedback)', friendly: 'Functional Testing (forms & input validation)', group: 'other' },
 	{ value: 'console-errors', label: 'console errors and failed network requests while browsing', friendly: 'Console & Network Health', group: 'other' },
 	{ value: 'navigation', label: 'navigation and internal links (broken links, dead ends, back-navigation)', friendly: 'Navigation & Links', group: 'other' },
@@ -20,6 +20,14 @@ export const QA_SCOPE_OPTIONS = [
 
 /** Scope values that are UI-level aliases for other controls, never sent to the agent. */
 export const BROWSER_ONLY_SCOPE_VALUES = ['browser-compatibility'];
+
+export function describeQaLaunchChecks(checks, scopeSelection) {
+	const selected = new Set(checks.map(check => check.id));
+	const titles = checks.map(check => check.title).join(', ') || 'None selected';
+	const additional = QA_SCOPE_OPTIONS.filter(option => scopeSelection?.includes(option.value)
+		&& !selected.has(option.value) && !BROWSER_ONLY_SCOPE_VALUES.includes(option.value));
+	return additional.length ? titles + ' · Additional coverage: ' + additional.map(option => option.friendly).join(', ') : titles;
+}
 
 /**
  * Builds the kickoff instruction from the checked scope options.

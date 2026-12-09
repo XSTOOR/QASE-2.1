@@ -59,7 +59,7 @@ export function createQaJourney({ document, getState, changed, onBlocked }) {
 		$('journey-back').hidden = step === 0;
 		$('qa-cancel').hidden = step !== 0;
 		nextButton.hidden = step === 2;
-		nextButton.className = step === 1 ? 'btn btn-primary' : 'btn btn-ghost';
+		nextButton.className = 'btn btn-ghost';
 		nextButton.textContent = step === 0 ? 'Customize checks' : 'Review test run';
 		$('qa-start').querySelector('.modal-body').scrollTop = 0;
 		sync(); changed();
@@ -70,16 +70,19 @@ export function createQaJourney({ document, getState, changed, onBlocked }) {
 		const ready = Boolean(state.config?.ready);
 		const blocked = state.coverageBlocked || state.blocked;
 		const normalized = normalizeWebsite(target.value);
-		submit.hidden = step === 1;
+		submit.hidden = false;
 		submit.disabled = Boolean(state.busy || !ready || blocked || !normalized);
 		$('journey-review-url').textContent = normalized || 'Add a website';
-		$('journey-review-checks').textContent = `${state.checks} selected`;
+		$('journey-review-checks').textContent = state.checkTitles || `${state.checks} selected`;
 		$('journey-review-devices').textContent = state.environmentLabel || state.browserLabel || 'Choose one browser and one device';
 		$('journey-review-model').textContent = state.config?.model || 'Provided by Qase';
 		const writes = $('qa-allow-test-writes');
-		if ($('journey-review-access')) $('journey-review-access').textContent = writes?.checked ? 'Reads, local input checks and marked test records (up to 10 submissions)' : 'Reads and local input checks; no test-record submissions';
+		const access = $('qa-access-mode')?.selectedOptions?.[0]?.textContent;
+		if ($('journey-review-access')) $('journey-review-access').textContent = [
+			access, writes?.checked ? 'Reads, local input checks and marked test records (up to 10 submissions)' : 'Reads and local input checks only'
+		].filter(Boolean).join(' · ');
 		const goal = $('qa-goal').value.trim();
-		$('journey-review-goal-row').hidden = !goal;
+		$('journey-review-goal-row').hidden = !goal || state.categoryInstruction;
 		$('journey-review-goal').textContent = goal;
 		const reason = state.busy ? 'Creating your run…'
 			: blocked || (!ready ? 'Qase’s model service is unavailable. Your test setup is preserved.'
@@ -100,13 +103,8 @@ export function createQaJourney({ document, getState, changed, onBlocked }) {
 	target.addEventListener('input', () => target.setCustomValidity(''));
 	$('qa-goal').addEventListener('input', sync);
 	$('qa-allow-test-writes')?.addEventListener('change', sync);
+	$('qa-access-mode')?.addEventListener('change', sync);
 	form.addEventListener('submit', event => {
-		if (step === 1) {
-			event.preventDefault();
-			event.stopImmediatePropagation();
-			go(2);
-			return;
-		}
 		const valid = normalize();
 		if (!valid || submit.disabled) {
 			event.preventDefault();

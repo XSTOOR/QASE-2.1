@@ -12,6 +12,8 @@
  * application graph the engine builds while exploring.
  */
 
+import { matchesPassEvidence } from '../../public/qaPassEvidence.js';
+
 const GROUPS = {
 	functional: { tools: ['Playwright browser', 'crawler', 'DOM observation'], evidence: ['page URL', 'HTTP status', 'screenshot', 'console/network log'], recovery: 'Reload the page once; a second failure is recorded as a finding or as inconclusive.' },
 	auth: { tools: ['Playwright browser', 'credential vault', 'signed-out context'], evidence: ['sign-in steps (never the password)', 'final URL', 'session indicators', 'HTTP status of protected routes'], recovery: 'Re-authenticate once on session expiry; MFA/CAPTCHA pause for a person.' },
@@ -95,7 +97,7 @@ const TABLE = [
 	['loading_states', 'Loading states', 'layout', ['page_audit', 'slow_network'], ['network.stuck_loading'], { pass: 'Loading indicators resolve to content or an error message.', fail: 'A loading indicator never resolves.' }],
 	['visual_review', 'AI visual review', 'layout', ['visual'], ['visual.review'], { pass: 'The reasoning model found no visual defect in the screenshots.', fail: 'A visual defect was confirmed.' }],
 	['dark_mode', 'Dark colour scheme', 'layout', ['dark_mode'], ['scheme.'], { pass: 'With a dark colour-scheme preference, text stays readable.', fail: 'Text becomes unreadable in dark mode.' }],
-	['cross_browser', 'Other browser engines', 'layout', [], [], { support: 'unsupported', prerequisite: 'Firefox/WebKit browsers installed for QASE (QASE_QA_ENGINES); this run used one engine.' }],
+	['cross_browser', 'Other browser engines', 'layout', [], [], { support: 'unsupported', prerequisite: 'Comparison evidence is assessed per check across linked matrix runs.' }],
 
 	// Motion and interaction (57–68)
 	['menus', 'Menus and toggles', 'motion', ['interactions'], ['motion.dead_control', 'motion.aria_expanded_stale', 'motion.expanded_without_content'], { applies: 'menus', pass: 'Every toggle opens and closes its content and updates aria-expanded.', fail: 'A toggle does nothing or misreports its state.' }],
@@ -259,24 +261,50 @@ const matches = (detector, patterns) => patterns.some(pattern => pattern.endsWit
  * verified findings. Never "passed" unless an executor for it actually ran.
  *   units: Map unitKind → { executed, errored, notExecuted, reasons[] }
  */
-export function capabilityCoverage({ graph, units, diagnostics, findings = [], dismissed = [], signedIn = false, viewportsTested = [] }) {
+export function capabilityCoverage({ graph, units, diagnostics, contractInScope = true, findings = [], dismissed = [], signedIn = false, viewportsTested = [], runId, scenarios = [] }) {
 	return CAPABILITIES.map(capability => {
 		const row = { number: capability.number, id: capability.id, name: capability.name, group: capability.group, support: capability.support, safety: capability.safety };
 		const fail = findings.filter(item => matches(item.detector, capability.detectors) && unitMatchesViewport(capability, item, viewportsTested));
 		// Applicability first: "unsupported" means the app has it and QASE cannot run it here.
 		const applies = applicability(capability, graph);
-		if (!applies.applicable) return { ...row, state: 'not_applicable', reason: applies.reason };
+		if (capability.id === 'create_records') {
+			const planned = scenarios.filter(s => s.saveTarget && s.unit === 'explore');
+			if (planned.length) {
+				const evidence = planned.filter(s => s.state === 'passed' && s.tested > 0).flatMap(s =>
+					(s.passEvidence ?? []).filter(record => matchesPassEvidence(record, runId, s.id, row.id)));
+				return {...row, support:'partial', state:evidence.length ? 'passed' : 'inconclusive', evidence,
+					reason:evidence.length ? 'A planned submission has a matching visible receipt.' : 'A receipt for the planned save was not verified.'};
+			}
+		}
+		// Discovery may have inspected a different entry page from a scoped retry.
+		const inspectedSearch = row.id === 'search' && runId && scenarios.find(s => s.unit === 'search' && s.lastStep?.runId === runId && s.lastStep.scenarioId === s.id);
+		if (!applies.applicable && !inspectedSearch) return { ...row, state: 'not_applicable', reason: applies.reason };
+		if (inspectedSearch && !fail.length && !scenarios.some(s => s.unit === 'search' && s.state === 'passed')) {
+			return {...row, state:inspectedSearch.state === 'blocked' ? 'blocked' : 'inconclusive', reason:inspectedSearch.reason || inspectedSearch.lastStep.actual};
+		}
 		if (capability.id === 'api_contracts' && diagnostics?.responseContractIds?.length) {
+			if (!contractInScope) return { ...row, state:'not_executed', reason:'Network responses were observed outside the selected checks.' };
 			const violations = findings.filter(item => item.detector === 'runtime.api_response_defect');
 			if (violations.length) return { ...row, support: 'partial', state: 'failed', findings: violations.length, findingIds: violations.map(item => item.id), reason: 'A response violated an approved endpoint contract.' };
-			const complete = diagnostics.status === 'Completed' && diagnostics.responseContractIds.every(id => diagnostics.checkedResponses.includes(id));
-			return { ...row, support: 'partial', state: complete ? 'passed' : 'inconclusive', reason: complete ? 'Observed responses met the configured endpoint expectations.' : 'Some approved response checks lack complete evidence.' };
+			const events = (diagnostics.events ?? []).filter(event => event.id && event.contractVerifiedFor === runId && diagnostics.responseContractIds.includes(event.contract));
+			const complete = runId && diagnostics.status === 'Completed' && diagnostics.responseContractIds.every(id => events.some(event => event.contract === id));
+			const evidence = complete ? events.map(event => ({ id: event.id, runId, scenarioId: 'api_contracts', capabilityId: row.id,
+				expected: 'Response matches the approved contract ' + event.contract,
+				actual: `${event.method} ${event.url} · HTTP ${event.status} · contract verified` })) : [];
+			return { ...row, support: 'partial', state: complete ? 'passed' : 'inconclusive', evidence, reason: complete ? 'Observed responses met the configured endpoint expectations.' : 'Some approved response checks lack complete evidence.' };
 		}
 		if (capability.support === 'unsupported') return { ...row, state: 'unsupported', reason: capability.prerequisite };
 		if (capability.access === 'signed_in' && !signedIn) return { ...row, state: 'blocked', reason: graph?.auth?.blockedReason ?? 'Needs a signed-in session; no verified session was available.' };
 		const outcomes = capability.units.map(kind => units.get(kind)).filter(Boolean);
 		const executed = outcomes.some(item => item.executed > 0);
-		if (fail.length) return { ...row, state: 'failed', findings: fail.length, findingIds: fail.slice(0, 10).map(item => item.id), reason: capability.fail, note: capability.note };
+		const evidence = scenarios.filter(item => item.state === 'passed' && item.tested > 0 && capability.units.includes(item.unit) && item.capabilities?.includes(row.id))
+			.flatMap(item => (item.passEvidence ?? []).filter(record => matchesPassEvidence(record, runId, item.id, row.id)));
+		if (fail.length) {
+			// A failed category can contain a verified check on a different target.
+			const otherChecks = evidence.filter(record => fail.every(finding => finding.scenarioIds?.length && !finding.scenarioIds.includes(record.scenarioId)));
+			return { ...row, state: 'failed', findings: fail.length, findingIds: fail.slice(0, 10).map(item => item.id), reason: capability.fail,
+				note: capability.note, ...(otherChecks.length ? { evidence: otherChecks } : {}) };
+		}
 		if (diagnostics && ['failed_requests','api_errors'].includes(capability.id)) {
 			const events = diagnostics.events.filter(e => e.type === 'network' && (capability.id === 'failed_requests' || ['fetch','xhr'].includes(e.resourceType)));
 			if (diagnostics.status !== 'Completed' || events.some(e => e.classification === 'Inconclusive' || e.state === 'pending'))
@@ -292,7 +320,8 @@ export function capabilityCoverage({ graph, units, diagnostics, findings = [], d
 		const doubted = dismissed.filter(item => matches(item.detector, capability.detectors)).length;
 		const unresolved = dismissed.find(item => item.reviewReason && matches(item.detector, capability.detectors));
 		if (unresolved) return {...row, state:'inconclusive', reason:unresolved.reviewReason};
-		return { ...row, state: 'passed', reason: capability.pass, note: capability.note, ...(doubted ? { dismissed: doubted } : {}) };
+		if (!evidence.length) return { ...row, state: 'inconclusive', reason: 'No check-specific evidence verifies this outcome.' };
+		return { ...row, state: 'passed', evidence, reason: capability.pass, note: capability.note, ...(doubted ? { dismissed: doubted } : {}) };
 	});
 }
 

@@ -118,7 +118,9 @@ function originAllowed(url, origins) {
 /** The session's own device/environment becomes the "primary" profile. */
 export function primaryProfile(session) {
 	const environment = session.environmentSnapshot;
-	const emulation = environment ? environmentEmulationOptions(environment) : contextOptionsFor(session.device ?? 'desktop', { landscape: session.deviceLandscape === true });
+	const emulation = environment
+		? environmentEmulationOptions(environment)
+		: contextOptionsFor(session.device ?? 'desktop', { landscape: session.deviceLandscape === true });
 	if (!emulation?.viewport) return { ...VIEWPORTS.desktop };
 	let viewport = { ...emulation.viewport };
 	// Landscape applies to an environment's device as it does to a legacy device profile.
@@ -132,6 +134,7 @@ export function primaryProfile(session) {
 		: emulation.userAgent;
 	return {
 		name: emulation.isMobile || emulation.hasTouch ? 'device' : 'desktop',
+		deviceType: environment?.deviceType ?? (emulation.isMobile ? 'mobile' : 'desktop'),
 		label: `${environment?.device ?? session.device ?? 'Device'} ${viewport.width}×${viewport.height}`,
 		viewport,
 		deviceScaleFactor: emulation.deviceScaleFactor ?? 1,
@@ -141,12 +144,35 @@ export function primaryProfile(session) {
 	};
 }
 
+/** Resolve QA coverage once. The existing tablet preset supplies the narrower
+ * layout width, and the mobile layout selection supplies the phone preset. */
+export function interactionViewports([primary, ...secondary]) {
+	return [primary, ...secondary.filter(profile => profile.isMobile).slice(0, 1)];
+}
+
+export function plannedViewports(session, responsive, scopes, retry) {
+	const inherited = retry?.viewports;
+	const primary = inherited?.[0] ?? primaryProfile(session);
+	if (inherited && retry.scenario.unit === 'interactions') return interactionViewports(inherited);
+	if (!responsive) return [primary];
+	if (inherited) return inherited;
+	const profiles = [primary];
+	if (primary.isMobile || primary.deviceType === 'tablet') {
+		if (!scopes || scopes.includes('desktop-layout')) profiles.push(VIEWPORTS.desktop);
+		if (primary.deviceType === 'tablet' && scopes?.includes('mobile-layout')) profiles.push(VIEWPORTS.mobile);
+	} else {
+		if (!scopes || scopes.includes('mobile-layout')) profiles.push(VIEWPORTS.mobile);
+		if (!scopes || scopes.includes('desktop-layout')) profiles.push(VIEWPORTS.tablet);
+	}
+	return profiles;
+}
+
 /** The run's runtime plan; old runs without an environment keep their stored engine. */
 export function runtimePlan(session, dependencies) {
 	return resolveRunRuntime({ environment: session.environmentSnapshot, engine: session.engine ?? 'chromium', permissionScenario: session.permissionScenario }, dependencies);
 }
 
-export async function createQaBrowser({ session, allowWrites = false, publishFrame, onBlocked, diagnostics = createRuntimeDiagnostics({ session }), runId, logger, env = process.env, headless = env.QASE_HEADLESS !== 'false' } = {}) {	// One plan for every mode: the engine follows the selected browser, an
+export async function createQaBrowser({ session, allowWrites = false, publishFrame, onBlocked, viewportPlan, onContext, onViewport, diagnostics = createRuntimeDiagnostics({ session }), runId, logger, env = process.env, headless = env.QASE_HEADLESS !== 'false' } = {}) {	// One plan for every mode: the engine follows the selected browser, an
 	// unrunnable selection is refused, a branded binary or device farm is used
 	// when available (server/runRuntime.js).
 	const plan = await runtimePlan(session);
@@ -164,6 +190,22 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 			browser = await engine.type.launch({ headless, ...engine.launch });
 		}
 	} else browser = await engine.type.launch({ headless, ...engine.launch });
+	const runtimeEngine = browser.browserType().name();
+	const runtimeVersion = browser.version() || null;
+	// Local contexts below apply the selected viewport, DPR and input settings.
+	// A remote connection alone cannot establish whether the provider used hardware.
+	const launchIdentity = {
+		engine: runtimeEngine,
+		version: runtimeVersion,
+		browserBrand: null,
+		emulationMode: plan.remote ? null : 'emulated',
+		sources: {
+			engine: 'playwright.browserType().name()',
+			version: runtimeVersion ? 'playwright.browser.version()' : null,
+			browserBrand: null,
+			emulationMode: plan.remote ? null : 'local browser context configuration'
+		}
+	};
 	let closing = false;
 	browser.once('disconnected', () => { if (!closing) diagnostics.issue('Browser disconnected'); });	// DOM Engine (Phase 2): one CDP connection manager per run-browser, attached
 	// to the existing Chromium pages. Non-Chromium engines and remote
@@ -226,6 +268,11 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	// anonymous: never carries the signed-in state (authorization checks).
 	// isolated: a private context the caller owns (offline/network emulation).
 	async function context(profile, { reducedMotion, colorScheme, anonymous = false, isolated = false } = {}) {
+		if (viewportPlan) {
+			const allowed = viewportPlan.find(p => p.name === profile.name && p.viewport.width === profile.viewport.width && p.viewport.height === profile.viewport.height);
+			if (!allowed || (plan.remote && allowed !== viewportPlan[0])) throw new Error('Viewport unavailable for this run');
+			profile = allowed;
+		}
 		const key = `${profile.name}:${reducedMotion ?? 'no-preference'}:${colorScheme ?? 'light'}:${anonymous ? 'anon' : 'user'}`;
 		if (!isolated && contexts.has(key)) return contexts.get(key);
 		// A device-farm browser is the real device: no emulation on top of it.
@@ -241,7 +288,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 			hasTouch: profile.hasTouch,
 			// Headless Chromium announces itself as "HeadlessChrome", which some sign-in
 			// pages and firewalls reject; desktop profiles use the regular Chrome string.
-			...(profile.userAgent ? { userAgent: profile.userAgent } : engine.id === 'chromium' ? { userAgent: `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${String(browser.version()).split('.')[0]}.0.0.0 Safari/537.36` } : {}),
+			userAgent: contextUserAgent(profile),
 			reducedMotion: reducedMotion ?? 'no-preference',
 			colorScheme: colorScheme ?? 'light',
 			...(storageState && !anonymous ? { storageState } : {}),
@@ -252,6 +299,12 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		if (plan.permissions.length) await created.grantPermissions(plan.permissions).catch(() => {});
 		if (profile.hasTouch && !plan.remote) touchContexts.add(created);
 		contextKeys.set(created, key);
+		onContext?.(profile);
+		if (env.NODE_ENV === 'test' && env.QASE_TEST_VIEWPORT_TRACE === 'true' && new URL(session.targetUrl).hostname === '127.0.0.1') {
+			await created.addInitScript(identity => {
+				if (location.origin === identity.origin) window.__qaViewportTrace = { ...identity, documentId: crypto.randomUUID() };
+			}, { origin: new URL(session.targetUrl).origin, runId: session.id, contextId: crypto.randomUUID(), configured: profile.viewport, configuredDpr: profile.deviceScaleFactor });
+		}
 		// Every context this run creates becomes CDP-ownable (session isolation).
 		cdp.registerContext(created);
 		await created.addInitScript(OBSERVER_SCRIPT);
@@ -317,6 +370,8 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		delete options.onLogClose;
 		const ctx = await context(profile, options);
 		const page = await ctx.newPage();
+		const size = page.viewportSize();
+		if (size) onViewport?.(profile.name, size);
 		const log = { console: [], pageErrors: [], failedRequests: [], responses: [], dialogs: [], websockets: [], mainResponse: undefined, url: undefined };
 		// Requests in flight, for settle(): an action is done when what it started has finished.
 		const inflight = new Map();
@@ -587,19 +642,29 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 
 	function startFrames(intervalMs = Number(env.QASE_FRAME_INTERVAL_MS) || 700) {
 		stopFrames();
-		frameTimer = setInterval(async () => {
+		let capturing = false;
+		const timer = setInterval(async () => {
 			const page = activePage;
-			if (!page || page.isClosed() || marking) return;
+			if (!page || page.isClosed() || marking || capturing) return;
+			capturing = true;
 			try {
-				const bytes = await page.screenshot({ type: 'jpeg', quality: Number(env.QASE_FRAME_QUALITY) || 55, timeout: 1500, animations: 'allow' });
-				const base64 = bytes.toString('base64');
+				const quality = Number(env.QASE_FRAME_QUALITY) || 55;
+				// A clipped Chromium screenshot can resize a high-DPI document as its target closes.
+				// Capture the current compositor surface directly for asynchronous live frames.
+				const base64 = engine.id === 'chromium' && !plan.remote
+					? (await (await chromeSession(page)).send('Page.captureScreenshot', { format: 'jpeg', quality, fromSurface: true, captureBeyondViewport: false })).data
+					: (await page.screenshot({ type: 'jpeg', quality, timeout: 1500, animations: 'allow' })).toString('base64');
 				const key = `${base64.length}:${base64.slice(-64)}`;
 				if (key === lastFrameKey) return;
+				const title = await page.title().catch(() => '');
+				if (timer !== frameTimer || page !== activePage || page.isClosed()) return;
 				lastFrameKey = key;
-				lastFrame = { base64, mimeType: 'image/jpeg', url: page.url(), title: await page.title().catch(() => ''), viewport: page.viewportSize(), ts: Date.now() };
+				lastFrame = { base64, mimeType: 'image/jpeg', url: page.url(), title, viewport: page.viewportSize(), ts: Date.now() };
 				publishFrame?.(lastFrame);
 			} catch { /* frames across navigations fail; the next tick recovers */ }
+			finally { capturing = false; }
 		}, intervalMs);
+		frameTimer = timer;
 		frameTimer.unref?.();
 	}
 
@@ -619,11 +684,15 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		await browser.close().catch(() => {});
 	}
 
-	/**
-	 * What the browser really is, read from a page: user agent, viewport,
-	 * pixel ratio and touch points, plus how it ran. Stored as runtime facts and
-	 * compared with the selection.
-	 */
+	function contextUserAgent(profile) {
+		if (plan.remote) return undefined;
+		if (profile.userAgent) return profile.userAgent;
+		if (engine.id === 'chromium' && runtimeVersion) {
+			return `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${runtimeVersion.split('.')[0]}.0.0.0 Safari/537.36`;
+		}
+	}
+
+	/** Read the page's user agent, viewport, pixel ratio and touch settings. */
 	async function observeRuntime(profile) {
 		let facts = {};
 		try {
@@ -662,7 +731,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		return {
 			...facts,
 			launchedEngineId: engine.id,
-			browserVersion: browser.version(),
+			browserVersion: runtimeVersion,
 			executionLevel: plan.executionLevel,
 			provider: plan.remote ? 'environment' : 'local',
 			engineEquivalent: plan.engineEquivalent,
@@ -675,10 +744,12 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		pointAt,
 		hideCursor,
 		observeRuntime,
+		launchIdentity,
+		contextUserAgent,
 		plan,
 		engine: engine.id,
 		pendingRequests: page => pageRequests.get(page)?.size,
-		version: browser.version(),
+		version: runtimeVersion,
 		origins,
 		inScope: url => originAllowed(url, origins),
 		armPlannedPost(page, url) {

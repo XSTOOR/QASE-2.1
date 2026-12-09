@@ -25,7 +25,7 @@
  * A user stop, budget end or unexpected error still publishes a partial
  * report with every unexecuted scenario marked "not executed" and why.
  */
-import { checkRuntimeIdentity, runtimeName } from '../runRuntime.js';
+import { runtimeName } from '../runRuntime.js';
 import { randomUUID } from 'node:crypto';
 import { createArtifactStore } from '../artifactStore.js';
 import { redact } from '../secrets.js';
@@ -34,12 +34,12 @@ import { checkMobileMenu } from './detectors/mobileMenu.js';
 import { createTenantContext } from '../tenancy.js';
 import { createRuntimeDiagnostics } from './runtimeDiagnostics.js';
 import { assignEvidenceIds, correlate as correlateEvidence } from './correlation.js';
-import { createQaBrowser, primaryProfile, VIEWPORTS } from './browser.js';
+import { createQaBrowser, interactionViewports, plannedViewports } from './browser.js';
 import { createQaModels, qaModelSettings } from './models.js';
 import { candidate, severityRank } from './findings.js';
 import { classifyFinding, severityFloor } from './classify.js';
 import { matchFinding, linkFinding } from './dedupe.js';
-import { auditPage } from './detectors/page.js';
+import { auditPage, checkExpectedContent } from './detectors/page.js';
 import { testInteractions, testHoverMenus, testReducedMotion } from './detectors/interactions.js';
 import { testIdle } from './detectors/dom.js';
 import { testForms } from './detectors/forms.js';
@@ -54,8 +54,11 @@ import { accountQuestion, waitForAccount } from './accountQuestion.js';
 import { buildReport, refineWithReasoner, recordedJourneyActions } from './report.js';
 import { buildDomSummary } from './dom/summary.js';
 import { createAppGraph, observeFeatures } from './appGraph.js';
-import { scenarioInScope, createPlan, scenariosFromGraph, proposeJourneys, authorizedSaveJourney, fallbackJourney, ownerJourneyFocus, revisePlan, nextScenario, recoverInterrupted, closeOutPlan, unitOutcomes, planSummary, journeyCallBudget } from './planner.js';
-import { plannedSaveGap } from './formOutcome.js';
+import { executionScope, scenarioInScope, createPlan, scenariosFromGraph, proposeJourneys, authorizedSaveJourney, fallbackJourney, ownerJourneyFocus, revisePlan, nextScenario, recoverInterrupted, closeOutPlan, unitOutcomes, planSummary, journeyCallBudget } from './planner.js';
+import { bindPassEvidence } from '../../public/qaPassEvidence.js';
+import { isRequiredCheck } from '../../public/qaRequiredCoverage.js';
+
+import { plannedSaveGap, savedFormStep } from './formOutcome.js';
 import { replayDomCase } from './domCaseReplay.js';
 import { capabilityCoverage, summarizeCoverage, CAPABILITY_COUNT } from './capabilities.js';
 import { createRouter, ESCALATION_BAND } from './router.js';
@@ -169,6 +172,7 @@ export function publicQaState(session) {
 		candidates: state.candidates?.length ?? 0, startedAt: state.startedAt, updatedAt: state.updatedAt,
 		signedIn: Boolean(state.signedIn), awaitingCredentials: Boolean(state.awaitingCredentials), loginWall: Boolean(state.loginWall || state.coverage?.loginForm || state.graph?.auth?.detected),
 		plan: {
+			launch: plan.launch,
 			summary: planSummary(plan),
 			revisions: (plan.revisions ?? []).slice(-12).map(item => ({ revision: item.revision, trigger: item.trigger, added: item.added.length, ts: item.ts })),
 			scenarios: (plan.scenarios ?? []).slice(0, 120).map(item => ({ id: item.id, unit: item.unit, title: item.title, state: item.state, reason: item.reason, ...(item.saveTarget ? { saveTarget: item.saveTarget, sideEffects: true } : {}), priority: item.priority, origin: item.origin, revision: item.revision, findings: item.findings ?? 0, candidates: item.candidates ?? 0 }))
@@ -218,13 +222,20 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	};
 	const ownerFocus = ownerJourneyFocus(session);
 	const planningFocus = ownerFocus || session.messages?.find(message => message.role === 'user')?.text?.slice(0, 500);
-	options.scopeSelection = session.scopeSelection;
-	options.selectedTests = session.selectedTests;
-	options.securityAuthorization = session.securityAuthorization;
+	Object.assign(options, executionScope(session));
+	const actionScope = options.selectedTests || options.scopeSelection ? {
+		navigation: scenarioInScope('history', options) || scenarioInScope('links', options),
+		forms: scenarioInScope('forms', options), search: scenarioInScope('search', options),
+		interactions: scenarioInScope('interactions', options)
+	} : undefined;
 	const followUp = session.hybrid?.followUp;
-	if (followUp) options.maxScenarios = 1;
-	const navigationOnly = Boolean(followUp) || options.scopeSelection?.includes('navigation') &&
-		options.scopeSelection.every(scope => scope === 'navigation' || scope === 'browser-compatibility');
+	if (followUp) {
+		options.maxScenarios = 1;
+		options.retryScenarioId = followUp.scenario.id;
+	}
+	const navigationOnly = Boolean(followUp) || (options.scopeSelection
+		? options.scopeSelection.includes('navigation') && options.scopeSelection.every(scope => scope === 'navigation' || scope === 'browser-compatibility')
+		: options.selectedTests?.every(id => id === 'navigation' || id === 'broken_links'));
 	options.priorFindings = priorFindings ?? undefined;
 	options.priorBugs = priorBugs ?? undefined;
 	options.fileDomFindings = fileDomFindings ?? undefined;
@@ -241,7 +252,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	// DOM modules run; session.domEngine === true is an explicit override.
 	// Without matching coverage the planner never creates a dom_engine
 	// scenario and the run is byte-identical to pre-Phase-12.
-	const domCoverage = deriveDomEngineCoverage(session.scopeSelection, { override: session.domEngine === true });
+	const domCoverage = deriveDomEngineCoverage(options.scopeSelection, { override: session.domEngine === true });
 	options.domEngine = domCoverage.enabled;
 	session.qaExecutionMode = 'hybrid';
 	if (session.hybrid?.version !== ENGINE_VERSION || session.hybrid?.architecture !== ENGINE_ARCHITECTURE) session.hybrid = { ...initialState(), launchProfile: session.hybrid?.launchProfile, accessMode: session.hybrid?.accessMode, allowWrites: session.hybrid?.allowWrites, auth: session.hybrid?.auth };
@@ -271,7 +282,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 
 	const model = createAppGraph(state.graph);
 	state.graph = model.graph;
-	const plan = createPlan(state.plan);
+	const plan = createPlan(state.plan, session);
 	state.plan = plan;
 	const recovered = recoverInterrupted(plan);
 
@@ -374,6 +385,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		onCandidate: item => { if (state.candidates.length < 1500) state.candidates.push(redact(session.id, item)); }
 	});
 	state.runtimeDiagnostics = diagnostics.state;
+	options.pageExpectations = diagnostics.pageExpectations;
 	state.domCaseEvidence ??= { pages: [], gaps: [], projectId:createTenantContext(env).projectId };
 	const casePaths = String(env.QASE_AUTOGEN_PUBLIC_PATHS ?? '').split(',').map(p => p.trim()).filter(p => /^\/[\w./-]+$/.test(p));
 	async function inspectFeatures(page) {
@@ -445,8 +457,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		await persist({ checkpoint: true });
 	}
 
-	const primary = primaryProfile(session);
-	const secondary = primary.isMobile ? [VIEWPORTS.desktop] : [VIEWPORTS.mobile, VIEWPORTS.tablet];
+	const viewportSelection = plan.launch ?? plan;
+	viewportSelection.viewports ??= plannedViewports(session, scenarioInScope('viewports', options), options.scopeSelection, followUp);
+	const [primary, ...secondary] = viewportSelection.viewports;
+	const menuProfile = primary.isMobile || primary.deviceType === 'tablet' ? primary : secondary.find(p => p.name === 'mobile');
 	const pages = new Map(state.pages ? Object.entries(state.pages) : []);
 	const shots = [];
 	let filmstrips = [];
@@ -742,14 +756,13 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			if (outcome === 'ok') audited++;
 			await persist();
 		}
-		noteViewport(primary);
 		if (frontier.size > pages.size && pages.size >= maxPages) limitation('discover', `Mapped the first ${pages.size} pages (limit QASE_QA_MAX_PAGES=${options.maxPages}); ${frontier.size - pages.size} more discovered pages were not audited.`, true);
 		return audited;
 	}
 
 	/** Re-derive the plan from the graph; records a revision when anything new is planned. */
 	const replan = async trigger => {
-		if (plan.scenarios.length >= options.maxScenarios) return undefined;
+		if (followUp || plan.scenarios.length >= options.maxScenarios) return undefined;
 		const derived = scenariosFromGraph({ graph: model, start: session.targetUrl, signedInUrl: state.signedInUrl, signedIn: Boolean(state.signedIn), options }).slice(0, options.maxScenarios - plan.scenarios.length);
 		const revision = revisePlan(plan, derived, { trigger });
 		if (revision) router.record({ task: 'planning', model: 'deterministic', reason: `Plan revision ${revision.revision}: ${trigger}`, outcome: `+${revision.added.length} scenario(s)` });
@@ -823,6 +836,18 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	}
 
 	const units = {
+		async page_content(scenario, deadline) {
+			const url = scenario.targets[0];
+			const { page, log } = await openPage(url);
+			try {
+				if (log.mainResponse?.status >= 400) return { tested: 0, inconclusive: 'The expected page failed to load (HTTP ' + log.mainResponse.status + ').' };
+				const timeoutMs = Math.min(scenario.expectation.timeoutMs ?? 3000, deadline - Date.now());
+				if (timeoutMs <= 0) return { tested: 0, inconclusive: 'The time budget ended before the target could be inspected.' };
+				const result = await checkExpectedContent(page, scenario.expectation, { viewport: primary.name, timeoutMs });
+				addCandidates(result.candidates);
+				return result;
+			} finally { await page.close(); }
+		},
 		async page_audit(scenario) {
 			let tested = 0;
 			for (const url of scenario.targets) {
@@ -835,7 +860,8 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		},
 		async viewports(scenario, deadline) {
 			let tested = 0;
-			for (const profile of secondary) {
+			const evidence = [];
+			for (const profile of viewportSelection.viewports) {
 				for (const url of scenario.targets) {
 					if (Date.now() >= deadline || stopped()) break;
 					await progress(`Checking ${pathOf(url)} on ${profile.label}`);
@@ -843,6 +869,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					try {
 						addCandidates((await auditPage(page, { url, viewport: profile.name, touch: profile.hasTouch, log, save })).candidates);
 						tested++;
+						evidence.push(pathOf(url) + ' audited on ' + profile.label);
 						await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
 			await browser.hideCursor(page);
 						const shot = await page.screenshot({ type: 'jpeg', quality: 60 }).catch(() => undefined);
@@ -850,14 +877,13 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					} catch { /* one page failing is recorded by its own candidates */ }
 					finally { await page.close().catch(() => {}); }
 				}
-				noteViewport(profile);
 			}
-			return { tested, evidence: [`${scenario.targets.length} key page(s) audited on ${secondary.map(profile => profile.label).join(' and ')}.`] };
+			return { tested, evidence, inconclusive: tested < scenario.targets.length * viewportSelection.viewports.length ? 'Some planned viewport audits did not finish.' : undefined };
 		},
 		async interactions(scenario, deadline) {
 			let tested = 0;
 			const evidence = [];
-			const profiles = [primary, ...secondary.filter(profile => profile.isMobile).slice(0, 1)];
+			const profiles = interactionViewports(viewportSelection.viewports);
 			for (const profile of profiles) {
 				for (const url of scenario.targets) {
 					if (Date.now() >= deadline || stopped()) break;
@@ -941,7 +967,11 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				} finally { await page.close().catch(() => {}); }
 			}
 			const gaps = required.filter(check => check.status === 'inconclusive').length;
-			return { tested, evidence: [`Checked ${tested} form(s) on ${scenario.targets.map(pathOf).join(', ')}.`, ...required.map(check => `${check.path} · Form ${check.form} · ${check.status}: ${check.detail}`)],
+			const assertions = required.filter(check => check.status === 'passed' && check.detail).map(check => ({
+				capabilityId: 'required_fields', expected: 'An empty required field shows validation feedback',
+				actual: `${check.path} · Form ${check.form} · ${check.detail}`, artifactId: check.artifactId
+			}));
+			return { tested, assertions, evidence: [`Checked ${tested} form(s) on ${scenario.targets.map(pathOf).join(', ')}.`, ...required.map(check => `${check.path} · Form ${check.form} · ${check.status}: ${check.detail}`)],
 				inconclusive: gaps ? `Required-field feedback could not be verified for ${gaps} form(s).` : undefined, notApplicable: tested ? undefined : 'No testable form fields.' };
 		},
 		async security_origin(scenario, deadline) {
@@ -971,10 +1001,22 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		},
 		async links(scenario, deadline) {
 			await progress(`Checking ${plural(links.size, 'link')}`);
-			const result = await checkLinks({ links, origin, fetchImpl, deadline });
+			// Read the active session's URL-scoped cookies only for requests to the signed-in origin.
+			// checkLinks follows redirects one hop at a time, so each hop gets its own policy and cookie check.
+			const context = state.signedIn ? await browser.context(primary) : null;
+			const signedInFetch = context && (async (url, init) => {
+				const cookies = await context.cookies(url);
+				const cookie = cookies.map(item => item.name + '=' + item.value).join('; ');
+				return fetchImpl(url, cookie ? {...init, headers:{...init.headers, cookie}} : init);
+			});
+			const result = await checkLinks({links, origin, fetchImpl, signedInFetch, isLoginUrl, deadline});
 			addCandidates(result.candidates);
 			state.coverage.linksChecked = result.checked;
-			return { tested: result.checked, evidence: [`${result.checked} distinct links requested.`] };
+			scenario.linkObservations = redact(session.id, result.observations);
+			const unresolved = result.observations.find(item => item.outcome === 'unverified');
+			return {tested:result.checked, evidence:result.observations.map(item => item.actual),
+				lastStep:unresolved && {action:unresolved.method + ' link check', expected:unresolved.expected, actual:unresolved.actual},
+				assertions:result.assertions, inconclusive:result.inconclusive};
 		},
 		async explore(scenario, deadline) {
 			// Keep enough reasoning calls for visual review, verification and the report.
@@ -990,10 +1032,13 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				limitation('execute', baseModels.state.reasoner.enabled ? `AI journey "${scenario.goal}" was not run (reasoning model error: ${baseModels.state.reasoner.lastError ?? 'unknown'}).` : 'AI journeys were skipped: no reasoning model is configured.');
 				return { tested: 0, inconclusive: 'The reasoning model was unavailable for this journey.' };
 			}
-			const startUrl = scenario.start ? new URL(scenario.start, state.signedInUrl ?? session.targetUrl).href : state.signedInUrl ?? session.targetUrl;
+			const entry = state.signedInUrl ?? session.targetUrl;
+			const proposed = scenario.start ? new URL(scenario.start, entry).href : entry;
+			const knownStart = proposed === entry || proposed === session.targetUrl || model.page(proposed);
+			const startUrl = (!actionScope || knownStart) && browser.inScope(proposed) ? proposed : entry;
 			const callLimit = baseModels.state.reasoner.calls + allocation;
 			const result = await explore({ browser, profile: primary, startUrl: browser.inScope(startUrl) ? startUrl : session.targetUrl, models, knownIssues: state.candidates.map(item => item.title).slice(0, 40), maxSteps: options.exploreSteps, callLimit, observeForms: state.allowWrites === true, deadline, signal,
-				blockedWrites: () => blocked.writes, save, saveTarget: state.allowWrites === true ? scenario.saveTarget : undefined, signedIn: Boolean(state.signedIn), pages: pageList().map(pathOf), goal: scenario.goal,
+				actionScope, blockedWrites: () => blocked.writes, save, saveTarget: state.allowWrites === true && actionScope?.forms !== false ? scenario.saveTarget : undefined, signedIn: Boolean(state.signedIn), pages: pageList().map(pathOf), goal: scenario.goal,
 				exercised, untested: untestedAreas(),
 				focus: planningFocus,
 				onStep: step => {
@@ -1015,11 +1060,18 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			exploreSummaries.push(result.summary.summary);
 			// The step-by-step trail is kept so a run can be reviewed (and the agent improved) afterwards.
 			scenario.trail = (result.summary.trail ?? []).slice(-60).map(step => redact(session.id, step));
+			if (result.summary.skippedActions?.length) scenario.skippedActions = result.summary.skippedActions;
 			if (result.summary.fieldInspections?.length) {
 				scenario.fieldInspections = redact(session.id, result.summary.fieldInspections);
 				if (result.summary.initialViewVerified !== undefined) scenario.initialViewVerified = result.summary.initialViewVerified;
 			}
 			if (result.summary.formOutcomes?.length) scenario.formOutcomes = redact(session.id, result.summary.formOutcomes);
+			const lastStep = savedFormStep(scenario);
+			if (lastStep) {
+				const gap = plannedSaveGap(scenario);
+				return {tested:result.summary.steps, lastStep, evidence:[lastStep.actual], inconclusive:gap,
+					assertions:gap ? [] : [{capabilityId:'create_records', ...lastStep}]};
+			}
 			state.exercised = [...exercised].filter(Boolean).slice(-300);
 			state.coverage.explorationSummary = exploreSummaries.filter(Boolean).join(' ').slice(0, 1500);
 			const evidence = [`${result.summary.steps} step(s); ${result.summary.saveAttempted ? result.summary.summary : result.summary.finished ? 'the model finished the journey' : 'stopped by its step/time limit'}${result.summary.loopWarnings ? `; ${result.summary.loopWarnings} loop warning(s)${result.summary.loopStopped ? ', ended for looping' : ''}` : ''}.`];
@@ -1056,6 +1108,9 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	/** Runs one scenario and records its outcome. */
 	async function runScenario(scenario, deadline) {
 		scenario.state = 'running';
+		delete scenario.passEvidence;
+		delete scenario.lastStep;
+		delete scenario.linkObservations;
 		scenario.startedAt = Date.now();
 		currentScenario = scenario.id;
 		const activityId = await activityLog.start(scenario.title, { scenarioId: scenario.id, category: scenario.unit, toolName: `qa_${scenario.unit}` });
@@ -1067,17 +1122,24 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			if (followUp && (state.loginWall || state.accessMode === 'signed-in') && !state.signedIn) {
 				scenario.state = 'blocked';
 				scenario.reason = 'The selected route requires sign-in. The follow-up has no verified session.';
+				if (scenario.unit === 'search') scenario.lastStep = {runId:session.id, scenarioId:scenario.id, id:activityId,
+					action:'Checked access before searching', actual:scenario.reason};
 				return;
 			}
 			const unit = units[scenario.unit];
 			if (!unit) { scenario.state = 'unsupported'; scenario.reason = `No executor for "${scenario.unit}".`; return; }
 			const result = await unit(scenario, deadline) ?? {};
+			if (result.lastStep) scenario.lastStep = {...redact(session.id, result.lastStep), runId:session.id, scenarioId:scenario.id, id:activityId};
 			scenario.tested = result.tested ?? 0;
+			if (result.assertions?.length && !stopped() && !result.inconclusive) {
+				scenario.passEvidence = bindPassEvidence(session.id, scenario, redact(session.id, result.assertions));
+			}
 			scenario.evidence = (result.evidence ?? []).slice(0, 12).map(text => redact(session.id, String(text).slice(0, 400)));
 			const added = state.candidates.length - before;
 			scenario.candidates = added;
 			scenario.evidenceGap = result.inconclusive || undefined;
 			if (stopped()) { scenario.state = added || scenario.tested ? (added ? 'failed' : 'passed') : 'not_executed'; scenario.reason = scenario.state === 'not_executed' ? 'Stopped by the owner.' : undefined; }
+			else if (result.blocked && !added) { scenario.state = 'blocked'; scenario.reason = result.blocked; }
 			else if (result.notApplicable && !added) { scenario.state = 'not_applicable'; scenario.reason = result.notApplicable; }
 			else if (result.inconclusive && !added) { scenario.state = 'inconclusive'; scenario.reason = result.inconclusive; }
 			else if (!scenario.tested && !added) { scenario.state = Date.now() >= deadline ? 'not_executed' : 'inconclusive'; scenario.reason = Date.now() >= deadline ? 'Its time slice ended before anything was tested.' : 'The executor ran but had nothing it could test.'; }
@@ -1094,7 +1156,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			scenario.endedAt = Date.now();
 			const crashed = scenario.state === 'inconclusive' && /executor failed/.test(scenario.reason ?? '');
 			await activityLog.end(scenario.activityId, crashed ? 'failed' : ACTIVITY_STATUS[scenario.state] ?? 'done',
-				scenario.state === 'passed' ? `Passed · ${scenario.tested ?? 0} checked` : scenario.state === 'failed' ? `${plural(scenario.candidates ?? 0, 'possible issue')} → verification` : `${scenario.state.replace(/_/g, ' ')}${scenario.reason ? ` · ${scenario.reason}` : ''}`,
+				scenario.state === 'passed' ? `Executed · ${scenario.tested ?? 0} checked` : scenario.state === 'failed' ? `${plural(scenario.candidates ?? 0, 'possible issue')} → verification` : `${scenario.state.replace(/_/g, ' ')}${scenario.reason ? ` · ${scenario.reason}` : ''}`,
 				{ outcome: scenario.state });
 			state.coverage.scenarios = plan.scenarios.filter(item => !['pending', 'running'].includes(item.state)).length;
 		}
@@ -1133,10 +1195,40 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	const writeOrigins = String(env.QASE_DOM_CASE_WRITE_ORIGINS ?? '').split(',').map(s => s.trim());
 	const reviewedCase = session.testCaseSnapshot?.generation ? session.testCaseSnapshot : undefined;
 	const allowWrites = state.allowWrites === true && (!reviewedCase || !reviewedCase.generation.requiresWrite || writeOrigins.includes(new URL(reviewedCase.sourceUrl).origin));
+	const environment = session.environmentSnapshot;
+	const selectedProfile = {
+		environmentId: session.environmentId ?? environment?.envId ?? null,
+		device: environment?.device ?? session.device ?? null,
+		deviceType: environment?.deviceType ?? primary.deviceType ?? null,
+		os: environment?.os ?? null,
+		osVersion: environment?.osVersion ?? null,
+		browser: environment?.browser ?? null,
+		browserCode: environment?.browserCode ?? null,
+		browserVersion: environment?.browserVersion ?? null,
+		executionLevelRequested: environment?.executionLevelRequested ?? null
+	};
+	let startingBrowser = false;
 	try {
 		await runStore.setStatus(session, 'running', 'Testing the site');
+		startingBrowser = true;
 		browser = await createQaBrowser({
 			session, allowWrites, env,
+			viewportPlan: viewportSelection.viewports,
+			onContext(profile) {
+				const counts = state.coverage.viewportContexts ??= {};
+				counts[profile.label] = (counts[profile.label] ?? 0) + 1;
+			},
+			onViewport(name, size) {
+				const profile = viewportSelection.viewports.find(p => p.name === name);
+				noteViewport(profile);
+				const scenario = currentScenario && plan.scenarios.find(s => s.id === currentScenario);
+				if (scenario) {
+					const labels = scenario.viewports ??= [];
+					const label = size.width === profile.viewport.width && size.height === profile.viewport.height
+						? profile.label : name + ' ' + size.width + '×' + size.height;
+					if (!labels.includes(label)) labels.push(label);
+				}
+			},
 			diagnostics,			runId: session.id,
 			// DOM Engine (Phase 2, #21554): CDP events land in the ops console with
 			// run/session correlation; the run feed stays for real work only.
@@ -1148,6 +1240,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				if (blocked.samples.length < 20) blocked.samples.push(event);
 			}
 		});
+		startingBrowser = false;
+		session.runtimeFacts = {
+			identity: { status: 'launched', selectedProfile, ...browser.launchIdentity }
+		};
 		if (record) {
 			record.bridge = { getLastFrame: () => browser?.getLastFrame(), stopFrames: () => browser?.stopFrames() };
 			// DOM Intelligence Phase 10: the live record exposes the browser
@@ -1175,6 +1271,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		});
 		layoutBridge = attachLayoutMonitor({
 			enabled: layoutEnabled(env, 'qa') && scenarioInScope('viewports', options),
+			options: { viewports: viewportSelection.viewports.map(p => ({ ...p, ...p.viewport })) },
 			session, runStore, browser, env, artifactStore,
 		});
 		runtimeBridge = attachRuntimeMonitor({
@@ -1188,11 +1285,17 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		if (!await browser.policyAllows(session.targetUrl, true)) throw Object.assign(new Error('The target is blocked by the browser safety policy (private or reserved network address). Allow it with QASE_BROWSER_ALLOWED_PRIVATE_HOSTS for an authorized internal target.'), { policyBlocked: true });
 		browser.startFrames();
 		session.runtimeFacts = { ...(session.runtimeFacts ?? {}), ...await browser.observeRuntime(primary) };
-		// The browser that ran must be the one selected; any gap is reported, never hidden.
-		const runtimeIdentity = checkRuntimeIdentity(session.environmentSnapshot, session.runtimeFacts);
-		if (!runtimeIdentity.ok) limitation('observe', runtimeIdentity.note);
+		const identity = session.runtimeFacts.identity;
+		identity.observedUserAgent = session.runtimeFacts.userAgent ?? null;
+		identity.userAgentOverride = browser.contextUserAgent(primary) ?? null;
+		identity.sources.observedUserAgent = identity.observedUserAgent ? 'navigator.userAgent' : null;
+		const selectedMajor = String(selectedProfile.browserVersion ?? '').split('.')[0];
+		if (selectedMajor && identity.version && selectedMajor !== identity.version.split('.')[0]) {
+			limitation('observe', `Selected browser profile: ${selectedProfile.browser} ${selectedProfile.browserVersion}. Launched runtime: ${identity.engine} ${identity.version}.`);
+		}
 		if (session.runtimeFacts.brandedBinary?.fallbackUsed) limitation('observe', `The installed ${session.environmentSnapshot?.browser ?? 'browser'} failed to start (${session.runtimeFacts.brandedBinary.error}); the run used the bundled ${browser.engine} engine instead.`);
 		state.coverage.engine = `${browser.engine} ${browser.version}`;
+		await persist({ checkpoint: true });
 		if (reviewedCase) {
 			const g = reviewedCase.generation;
 			let result = state.domCaseExecution;
@@ -1201,7 +1304,9 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				state.domCaseExecution = {status:'running',caseNumber:reviewedCase.caseNumber,version:g.version};
 				await persist({checkpoint:true, required:true});
 				try {
-					if (new URL(session.targetUrl).href !== reviewedCase.sourceUrl) {
+					if (actionScope && !(g.objective === 'Repeat verified navigation' || g.objective === 'Check link destination' ? actionScope.navigation : actionScope.forms)) {
+						result = {status:'inconclusive',detail:'The reviewed check is outside the saved check selection.'};
+					} else if (new URL(session.targetUrl).href !== reviewedCase.sourceUrl) {
 						result = {status:'inconclusive',detail:'The run target differs from the reviewed source URL.'};
 					} else {
 						const {page, log} = await browser.openPage(primary);
@@ -1226,6 +1331,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			const complete = ['passed','failed'].includes(result.status);
 			const report = {ts:Date.now(),verdict:failed ? 'fail' : complete ? 'pass' : 'partial',summary,targetUrl:reviewedCase.sourceUrl,
 				covered:complete ? [reviewedCase.title] : [],notCovered:complete ? [] : [result.detail],recommendations:[],findings:session.findings?.length ?? 0,
+				runtimeIdentity: session.runtimeFacts.identity,
 				qaEngine:{version:2,domCaseExecution:state.domCaseExecution,runtimeDiagnostics:diagnostics.snapshot()}};
 			session.report = report;
 			state.status = 'done';
@@ -1310,15 +1416,15 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			await reviewFirstPages({
 				state, browser, observation: state.observation, entryPage, save, stopped,
 				reopen: async () => (await openPage(session.targetUrl, { anonymous: true, noReauth: true })).page,
-				allowNext: options.maxPages > 1 && !state.loginWall && !session.qaAuth?.authorized && Date.now() < stageDeadline('discover'),
+				allowNext: actionScope?.navigation !== false && options.maxPages > 1 && !state.loginWall && !session.qaAuth?.authorized && Date.now() < stageDeadline('discover'),
 				checkpoint: () => persist({ checkpoint: true, required: true })
 			});
 			const review = state.pageReview;
 			if (review.mobileMenu?.status === 'running') {
 				Object.assign(review.mobileMenu, { status: 'inconclusive', detail: 'Run interrupted during the menu check. The action was not replayed.' });
 				await persist({ checkpoint: true, required: true });
-			} else if (!review.mobileMenu && !stopped() && !state.loginWall && !session.qaAuth?.authorized && browser.inScope(state.observation.url) && state.observation.status >= 200 && state.observation.status < 400 && Date.now() < budgetEnd()) {
-				const profile = primary.isMobile ? primary : VIEWPORTS.mobile;
+			} else if (menuProfile && actionScope?.navigation !== false && !review.mobileMenu && !stopped() && !state.loginWall && !session.qaAuth?.authorized && browser.inScope(state.observation.url) && state.observation.status >= 200 && state.observation.status < 400 && Date.now() < budgetEnd()) {
+				const profile = menuProfile;
 				review.mobileMenu = { name: 'Mobile navigation menu', status: 'running', viewport: profile.label };
 				await persist({ checkpoint: true, required: true });
 				let menuPage;
@@ -1376,7 +1482,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				const starts = model.ranked(session.targetUrl, state.signedInUrl).filter(url => !model.page(url)?.login && (state.signedIn ? model.page(url)?.auth !== 'public' || url === state.signedInUrl : true)).slice(0, 4);
 				const discovered = await discoverViews({
 					browser, open: url => openPage(url), prepare: page => dismissOverlays(page, { includeToasts: true, cursor: (target, text) => browser.pointAt(page, target, text) }).catch(() => []), starts: starts.length ? starts : [state.signedInUrl ?? session.targetUrl], inScope: browser.inScope, deadline, maxScreens: options.uiScreens,
-					knownTemplates: new Set(model.pages().map(routeTemplate)), progress, stats: (state.uiWalk ??= {}), knownPopupTexts: state.overlaysDismissed ?? [],
+					actionScope, knownTemplates: new Set(model.pages().map(routeTemplate)), progress, stats: (state.uiWalk ??= {}), knownPopupTexts: state.overlaysDismissed ?? [],
 					onView: async view => {
 						await activityLog.note(`Found ${view.kind} · ${view.label}`, view.appeared?.length ? `shows ${view.appeared.slice(0, 6).join(', ')}` : view.heading, { type: 'discovery', toolName: 'qa_discover' });
 						if (view.kind === 'route') {
@@ -1465,9 +1571,12 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			const choice = router.decide('planning');
 			let journeys = [];
 			const allowJourney = scenarioInScope('explore', options);
-			const saveJourney = allowJourney && authorizedSaveJourney(model, state.allowWrites);
+			const navigationJourney = allowJourney && actionScope?.navigation && !actionScope.forms && !actionScope.search && !actionScope.interactions;
+			const saveJourney = allowJourney && actionScope?.forms !== false && authorizedSaveJourney(model, state.allowWrites);
 			if (saveJourney) journeys.push(saveJourney);
-			if (allowJourney && choice.model === 'reasoner' && journeys.length < options.journeys) {
+			if (navigationJourney && choice.model === 'reasoner' && options.journeys > 0) {
+				journeys.push({ goal:'Open a navigation menu and follow an internal link. Verify its destination.', origin:'deterministic' });
+			} else if (allowJourney && choice.model === 'reasoner' && journeys.length < options.journeys) {
 				const proposal = await proposeJourneys({ models, model, focus: planningFocus, signal, max: options.journeys - journeys.length, reservedSave: saveJourney?.saveTarget });
 				journeys.push(...proposal.journeys.map(item => ({ ...item, origin: 'reasoner' })));
 			}
@@ -1512,7 +1621,15 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			return `I ran ${plural(summary.passed + summary.failed + summary.inconclusive + summary.not_applicable, 'scenario')}: ${summary.passed} clean, ${summary.failed} with ${describeCandidates(added)}${summary.inconclusive ? `, ${summary.inconclusive} inconclusive` : ''}${summary.pending ? `, ${summary.pending} not reached` : ''}. Verifying everything before it goes in the report.`;
 		});
 	} catch (error) {
-		if (error?.policyBlocked) {
+		if (startingBrowser) {
+			const reason = redact(session.id, String(error?.message ?? error).split('\n')[0].slice(0, 400));
+			session.runtimeFacts = { identity: {
+				status: 'unavailable', selectedProfile, reason,
+				engine: null, version: null, browserBrand: null, emulationMode: null, observedUserAgent: null,
+				sources: { engine: null, version: null, browserBrand: null, emulationMode: null, observedUserAgent: null }
+			} };
+			limitation('observe', reason, true);
+		} else if (error?.policyBlocked) {
 			limitation('observe', error.message, true);
 		} else if (!error?.expected && !stopped()) {
 			console.error('[qa-engine] unexpected failure; publishing what was collected:', error);
@@ -1619,12 +1736,12 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	closeOutPlan(plan, stopped() ? 'Stopped by the owner before this scenario ran.' : !loaded ? 'The target could not be loaded.' : 'The run time budget ended before this scenario ran.');
 	for (const scenario of plan.scenarios) {
 		const gap = plannedSaveGap(scenario);
-		if (!gap) continue;
+		if (!gap || !isRequiredCheck(scenario)) continue;
 		scenario.evidenceGap = gap;
 		if (scenario.state === 'passed') { scenario.state = 'inconclusive'; scenario.reason = gap; }
 		limitation('forms', gap, true);
 	}
-	const notRun = plan.scenarios.filter(item => item.state === 'not_executed');
+	const notRun = plan.scenarios.filter(item => item.state === 'not_executed' && isRequiredCheck(item));
 	if (notRun.length && loaded) limitation('execute', `${plural(notRun.length, 'planned scenario')} did not run (${notRun.slice(0, 4).map(item => item.title).join('; ')}${notRun.length > 4 ? '…' : ''}).`, true);
 	for (const [id] of STAGES) if ((!state.phases[id] || ['pending', 'running'].includes(state.phases[id].status)) && !['triage', 'publish'].includes(id)) state.phases[id] = { status: 'skipped', detail: stopped() ? 'Stopped by user' : 'Not reached' };
 	if (stopped() && session.status === 'awaiting_input') await runStore.setStatus(session, 'running', 'Publishing the results');
@@ -1784,12 +1901,12 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		}
 		// Capability coverage (152 categories) and the completion gate, both deterministic.
 		const unitRan = { observe: Boolean(state.observation), page_audit: pages.size > 0, signin: Boolean(state.signedIn) };
-		const coverageRows = capabilityCoverage({ graph: model.graph, diagnostics: state.runtimeDiagnostics, units: unitOutcomes(plan, unitRan), findings: published, dismissed: result.dismissed, signedIn: Boolean(state.signedIn), viewportsTested: state.coverage.viewportNames });
+		const coverageRows = capabilityCoverage({ runId: session.id, scenarios: plan.scenarios, graph: model.graph, diagnostics: state.runtimeDiagnostics, contractInScope: scenarioInScope('websocket', options), units: unitOutcomes(plan, unitRan), findings: published, dismissed: result.dismissed, signedIn: Boolean(state.signedIn), viewportsTested: state.coverage.viewportNames });
 		state.capabilitySummary = { total: CAPABILITY_COUNT, ...summarizeCoverage(coverageRows) };
-		const gate = evaluateCompletion({ state, plan, graph: model.graph, coverageRows, findings: published, triaged, stopped: stopped() });
+		const gate = evaluateCompletion({ runId: session.id, state, plan, graph: model.graph, coverageRows, findings: published, triaged, stopped: stopped() });
 		state.gate = gate;
 		const report = redact(session.id, buildReport({ session, findings: published, dismissed: result.dismissed, coverage: state.coverage, limitations: state.limitations, models: baseModels, triageStats: result.stats, loaded, refined,
-			runtime: { engine: session.runtimeFacts?.launchedEngineId, version: session.runtimeFacts?.browserVersion },
+			runtime: session.runtimeFacts?.identity,
 			// Phase 12 T9/T10: ONE summary built from the STORED dom-engine
 			// audit records — null (key omitted) when the DOM Engine did not
 			// run, so reports without DOM coverage stay byte-identical.
@@ -1806,7 +1923,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		for (const finding of ordered.slice(0, 15)) await say(`**${finding.severity.toUpperCase()}** · ${finding.title}`, { kind: 'qa-finding', id: `qaf-${finding.id}` });
 		if (ordered.length > 15) await say(`…and ${plural(ordered.length - 15, 'more finding')} in the Findings tab and the report.`, { id: `qa-more-${report.ts}` });
 		const cov = state.capabilitySummary;
-		await say(`Completion gate: **${gate.status}**${gate.failed.length ? ` (open: ${gate.failed.join(', ')})` : ''}. Coverage of ${cov.total} test categories: ${cov.passed} passed, ${cov.failed} failed, ${cov.blocked} blocked, ${cov.inconclusive} inconclusive, ${cov.not_applicable} not applicable, ${cov.unsupported} unsupported, ${cov.not_executed} not executed.`, { id: `qa-gate-${report.ts}` });
+		await say(`Completion gate: **${gate.status}**${gate.failed.length ? ` (open: ${gate.failed.join(', ')})` : ''}. ${report.qaEngine.passedCheckCount} verified checks passed. Coverage of ${cov.total} test categories: ${cov.passed} with verified evidence, ${cov.failed} failed, ${cov.blocked} blocked, ${cov.inconclusive} inconclusive, ${cov.not_applicable} not applicable, ${cov.unsupported} unsupported, ${cov.not_executed} not executed.`, { id: `qa-gate-${report.ts}` });
 		await say(`${report.summary}`, { kind: 'qa-report', id: `qa-report-${report.ts}` });
 		await runStore.setStatus(session, 'done');
 	} catch (error) {

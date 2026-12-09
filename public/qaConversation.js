@@ -151,9 +151,19 @@ export function renderQaMessageBody(message, session, actions = {}, { markdown, 
 	body.innerHTML = markdown ? markdown(message.text ?? '') : '';
 	if (!markdown) body.textContent = message.text ?? '';
 	if (message.kind === 'qa-step' && /^[a-f0-9-]{36}$/i.test(message.qaLinkedRunId ?? '')) {
-		const link = el(doc, 'a', 'qe-link', 'Open linked QA run');
-		link.href = '#/runs/' + message.qaLinkedRunId;
+		const retry = Boolean(message.qaScenarioId);
+		const link = el(doc, 'a', 'qe-link', retry ? 'Open previous retry · ' + message.qaLinkedRunId : 'Open linked QA run');
+		link.href = '#/runs/' + message.qaLinkedRunId + (retry ? '/results' : '');
 		body.append(link);
+		if (retry && actions.onRunAgain && session.status === 'done') {
+			const again = button(doc, 'Run again', async () => {
+				if (again.disabled) return;
+				again.disabled = true;
+				try { await actions.onRunAgain(message.qaScenarioId); }
+				finally { again.disabled = false; }
+			});
+			body.append(again);
+		}
 	}
 	return body;
 }

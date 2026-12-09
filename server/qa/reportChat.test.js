@@ -30,3 +30,27 @@ test('search check selects the dedicated scenario when a broad journey mentions 
  const result = reportReply({...session,report:{...session.report,qaEngine:{plan:{scenarios:items}}}},'Why was the search check inconclusive?');
  assert.equal(result.scenarioId,'search');
 });
+
+test('a saved navigation journey inherits its only check on retry without a coverage list', () => {
+	const plan = {launch:{checks:[{id:'navigation'}]}, scenarios:[{...scenarios[0], unit:'explore'}, scenarios[1]]};
+	const source = {...session, selectedTests:['forms'], hybrid:{plan}};
+	assert.deepEqual(retrySpec(source, '0').scopes, ['navigation']);
+	assert.deepEqual(retrySpec(source, '0').selectedTests, ['navigation']);
+	assert.equal(retrySpec(source, '1'), null);
+});
+
+test('run again can select a passed read-only check without renumbering older choices', () => {
+	const passed = {...scenarios[0], id:'passed', state:'passed', unit:'history', title:'Back navigation'};
+	const plan = {scenarios:[passed, ...scenarios]};
+	const run = {...session, report:{qaEngine:{plan}}, hybrid:{accessMode:'public', plan}};
+	assert.equal(reportReply(run, 'Retry 1').scenarioId, '0');
+	assert.equal(reportReply(run, 'Run again', 'passed').scenarioId, 'passed');
+	assert.equal(reportReply(run, 'Run again', 'unknown').scenarioId, undefined);
+	assert.equal(reportReply(run, 'Open previous retry 4').openPrevious, true);
+	assert.equal(reportReply(run, 'Open previous retry 4').retry, false);
+	assert.equal(retrySpec(run, 'passed').accessMode, 'public');
+	run.hybrid.graph = {pages:{[passed.targets[0]]:{auth:'protected'}}};
+	assert.equal(retrySpec(run, 'passed'), null);
+	run.hybrid.accessMode = 'signed-in';
+	assert.equal(retrySpec(run, 'passed').accessMode, 'signed-in');
+});

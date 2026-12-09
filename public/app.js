@@ -11,7 +11,8 @@ import { createFounderActionController } from './founderActions.js';
 import { followUpSuggestions, buildFollowUpMessage } from './followUp.js';
 import { createBugsView } from './bugsView.js';
 import { createFindingReviewView } from './findingReviewView.js';
-import { QA_SCOPE_OPTIONS, buildQaKickoffMessage } from './qaKickoff.js';
+import { QA_SCOPE_OPTIONS, buildQaKickoffMessage, describeQaLaunchChecks, instructionChecks } from './qaKickoff.js';
+import { BROWSER_ONLY_SCOPE_VALUES } from './qaScopeCatalog.js';
 import {
 	sanitizeSelection,
 	isSelectable,
@@ -56,8 +57,9 @@ import { runCompletedAtOf, finishedRunMs } from './runTiming.js';
 import { formatTokens, hostOf, list, markdown, miniSummaryText, paragraph, relativeTime, section, tokenSummaryText, truncate } from './uiPrimitives.js';
 import { createPageRouter, routeHash } from './pageRouter.js';
 import { blockedRunReason, preferredResultTab, runPresentationLabel, runPresentationStatus } from './runPresentation.js';
+import { completedQaCoverage } from './qaResultCoverage.js';
 import { createQaJourney, normalizeWebsite } from './qaJourney.js';
-import { createQaEvidenceWorkspace, isQaEvidenceRun } from './qaEvidenceView.js';
+import { createQaEvidenceWorkspace, isQaEvidenceRun, renderQaRuntimeDetails } from './qaEvidenceView.js';
 import { isQaConversationMessage, renderQaMessageBody } from './qaConversation.js';
 import { complianceBadge, isSqaComplianceRun, renderComplianceView } from './sqaComplianceView.js';
 import { workflowStatus } from './workflowStatus.js';
@@ -1505,7 +1507,7 @@ async function startRun() { openQaStart(); }
 
 async function createQaRun({
 	targetUrl, device, deviceLandscape, selectedTests, securityAuthorization,
-	kickoffText, engine = 'chromium', coreFlowsOnly = false, environmentId, scopeSelection, qaExecutionMode, testCaseId, allowTestWrites = false, testAccount, launchProfile, accessMode
+	kickoffText, engine = 'chromium', environmentId, scopeSelection, qaExecutionMode, testCaseId, allowTestWrites = false, testAccount, launchProfile, accessMode
 }) {
 	void markOnboarded();
 	const session = await api('/sessions', {
@@ -1527,9 +1529,7 @@ async function createQaRun({
 	});
 	await selectSession(session.id);
 	if (targetUrl) {
-		const text = coreFlowsOnly && engine !== 'chromium'
-			? `${targetUrl}\nFocus: core flows and cross-browser comparison on ${engine}; full sweep runs separately on Chromium.`
-			: (kickoffText ?? targetUrl);
+		const text = kickoffText ?? targetUrl;
 		await api(`/sessions/${session.id}/message`, { method: 'POST', body: JSON.stringify({ text }) }).catch(fail);
 	}
 	if (isQaEvidenceRun(state.session) && document.body.dataset.workspaceView === 'results') focusPageHeading(el.chatTitle);
@@ -2825,6 +2825,7 @@ function renderQaMessage(message) {
 	role.textContent = 'Qase';
 	const body = renderQaMessageBody(message, state.session, {
 		onOpen: openFindingDetail,
+		onRunAgain: scenarioId => sendRunMessage(state.sessionId, 'Run again', scenarioId),
 		onOpenReport: () => activateDetailTab(state.session?.mode === 'founder' ? el.founderTab : $('tab-report'), true),
 		onDownloadPdf: async () => { try { await downloadReportPdf(state.session?.mode === 'founder' ? 'qase-founder-review.pdf' : 'qase-qa-report.pdf'); } catch (error) { exportError(error, 'The PDF export failed.'); } },
 		onCopyAll: async (target, label) => {
@@ -4102,18 +4103,18 @@ async function renderEvidenceSection(sessionId) {
  * Legacy runs without scopeSelection render nothing.
  */
 function renderCoverageSelection(session) {
-	const selected = Array.isArray(session?.scopeSelection) ? session.scopeSelection : null;
+	const selected = Array.isArray(session.scopeSelection) ? session.scopeSelection.filter(value => !BROWSER_ONLY_SCOPE_VALUES.includes(value)) : null;
 	if (!selected || selected.length === 0) return document.createComment('no scope selection');
 	const wrap = document.createElement('div');
 	wrap.className = 'report-section coverage-selection';
 	const title = document.createElement('h3');
-	title.textContent = 'What was tested — selected coverage';
+	title.textContent = 'Requested coverage';
 	const sub = document.createElement('p');
 	sub.className = 'muted';
 	sub.textContent = 'Coverage selected for this run. “Covered” below lists what the agent executed.';
 	wrap.append(title, sub);
 	for (const group of [{ key: 'uiux', label: 'UI & User Experience' }, { key: 'other', label: 'Other supported coverage' }]) {
-		const options = QA_SCOPE_OPTIONS.filter(option => option.group === group.key);
+		const options = QA_SCOPE_OPTIONS.filter(option => option.group === group.key && !BROWSER_ONLY_SCOPE_VALUES.includes(option.value));
 		if (options.length === 0) continue;
 		const inGroup = options.some(option => selected.includes(option.value));
 		if (!inGroup) continue;
@@ -4155,15 +4156,18 @@ function renderReport() {
 	const session = state.session;
 	const report = session.report;
 	const hybrid = renderHybridQa(session, document);
+	const runtimeDetails = renderQaRuntimeDetails(session, document);
 	let details;
-	if (hybrid) {
+	if (hybrid || runtimeDetails) {
 		details = document.createElement('details');
 		details.className = 'qe-technical';
 		details.dataset.runId = session.id;
 		details.open = Boolean(keepDetailsOpen);
 		const title = document.createElement('summary');
-		title.textContent = report ? 'Full report and execution details' : 'Execution details';
-		details.append(title, hybrid);
+		title.textContent = report && hybrid ? 'Full report and execution details' : 'Execution details';
+		details.append(title);
+		if (runtimeDetails) details.append(runtimeDetails);
+		if (hybrid) details.append(hybrid);
 		el.reportView.append(details);
 		if (restoreSummaryFocus) title.focus({ preventScroll: true });
 	}
@@ -4171,8 +4175,10 @@ function renderReport() {
 		if (!hybrid) el.reportView.innerHTML = '<div class="feed-empty">No report available — it is published when a run finishes.</div>';
 		return;
 	}
-	const reportContent = details || el.reportView;
-	if (!hybrid) el.reportView.append(renderResultsOverview(state.session, {
+	const reportContent = hybrid ? details : el.reportView;
+	const assessment = isQaEvidenceRun(session) && completedQaCoverage(session);
+	const assessedSession = assessment ? { ...session, report: { ...report, verdict: assessment.verdictKey } } : session;
+	if (!hybrid) el.reportView.append(renderResultsOverview(assessedSession, {
 		document,
 		onFindings: () => activateDetailTab($('tab-findings'), true),
 		onWorkspace: () => { void pageRouter.navigate({ name: 'run', runId: state.sessionId }); }
@@ -4216,7 +4222,8 @@ function renderReport() {
 	};
 	exportBar.append(exportBtn);
 
-	const verdict = VERDICTS[report.verdict] ?? { mark: '•', label: report.verdict, tone: 'dim' };
+	const verdictKey = assessment?.verdictKey ?? report.verdict;
+	const verdict = VERDICTS[verdictKey] ?? { mark: '•', label: verdictKey, tone: 'dim' };
 	const banner = document.createElement('div');
 	banner.className = 'verdict';
 	const mark = document.createElement('span');
@@ -4225,7 +4232,7 @@ function renderReport() {
 	const text = document.createElement('div');
 	const label = document.createElement('div');
 	label.className = 'verdict-label';
-	label.textContent = verdict.label;
+	label.textContent = assessment?.verdict ?? verdict.label;
 	const sub = document.createElement('div');
 	sub.className = 'verdict-sub';
 	const reportFindingCount = Number.isFinite(report.findings) ? report.findings : state.session?.findings?.length ?? 0;
@@ -4234,7 +4241,7 @@ function renderReport() {
 		+ (reportTime ? ` · ${new Date(reportTime).toLocaleString()}` : '');
 	text.append(label, sub);
 	banner.append(mark, text);
-	reportContent.append(banner);
+	if (!assessment) reportContent.append(banner);
 
 	const stats = document.createElement('div');
 	stats.className = 'sev-grid';
@@ -4251,7 +4258,7 @@ function renderReport() {
 	}
 	const summarySection = section('Summary', paragraph(report.summary));
 	summarySection.classList.add('report-summary-detail');
-	reportContent.append(summarySection);
+	if (!assessment) reportContent.append(summarySection);
 	const executionView = renderJevExecution(report.executionEvidence, document);
 	if (executionView) reportContent.append(executionView);
 	if (report.recommendations?.length) {
@@ -4259,7 +4266,8 @@ function renderReport() {
 		nextSection.classList.add('report-next-detail');
 		reportContent.append(nextSection);
 	}
-	reportContent.append(stats, renderCoverageSelection(state.session));
+	if (!assessment) reportContent.append(stats);
+	reportContent.append(renderCoverageSelection(state.session));
 	const interactionChecks = report.qaEngine?.interactionChecks;
 	if (interactionChecks?.length) {
 		const details = document.createElement('details');
@@ -4274,8 +4282,8 @@ function renderReport() {
 		`${check.status} · ${check.animations} animation events · ${check.samples} elements sampled · ${check.findings} defect candidates during the observation window.`,
 		...(check.observations ?? [])
 	]))));
-	if (report.covered?.length) reportContent.append(section('Covered', list(report.covered)));
-	if (report.notCovered?.length) reportContent.append(section('Not covered', list(report.notCovered)));
+	if (!assessment && report.covered?.length) reportContent.append(section('Covered', list(report.covered)));
+	if (!assessment && report.notCovered?.length) reportContent.append(section('Not covered', list(report.notCovered)));
 	el.reportView.append(exportBar);
 	void renderEvidenceSection(state.sessionId);
 
@@ -4821,6 +4829,17 @@ function connect(id) {
 	return ready;
 }
 
+function appendSessionMessage(message) {
+	// The completed chat POST also reads back saved replies in case the stream
+	// was reconnecting. Merge by ID so either delivery can arrive first.
+	if (message.role === 'thinking' || state.session.messages.some(item => item.id === message.id)) return;
+	state.session.messages.push(message);
+	el.chatEmpty.hidden = true;
+	el.transcript.append(renderMessage(message));
+	if (message.role === 'agent') resetThinking();
+	scrollTranscript();
+}
+
 function handleEvent(event) {
 	const session = state.session;
 	switch (event.type) {
@@ -4833,17 +4852,7 @@ function handleEvent(event) {
 			break;
 
 		case 'message':
-			// Thinking is live state, not transcript: it never becomes a bubble.
-			if (event.message.role === 'thinking') {
-				break;
-			}
-			session.messages.push(event.message);
-			el.chatEmpty.hidden = true;
-			el.transcript.append(renderMessage(event.message));
-			if (event.message.role === 'agent') {
-				resetThinking();
-			}
-			scrollTranscript();
+			appendSessionMessage(event.message);
 			break;
 
 		case 'message_delta':
@@ -5153,6 +5162,39 @@ let qaJourneySelectionMode = (() => {
 	catch { return 'quick'; }
 })();
 let qaJourneyCustomSelection;
+let scopeBeforeInstruction;
+
+function qaScopeBoxes() {
+	return [...qaUi.scopeOptions.querySelectorAll('.qa-scope')];
+}
+const responsiveScopes = ['desktop-layout', 'mobile-layout'];
+
+function syncUiuxParent() {
+	const boxes = [...$('qa-scope-group-uiux').querySelectorAll('.qa-scope')];
+	const parent = $('qa-uiux-parent');
+	parent.checked = boxes.every(box => box.checked);
+	parent.indeterminate = !parent.checked && boxes.some(box => box.checked);
+}
+
+function qaCheckTitles() {
+	const checks = (state.qaTestCatalog?.tests ?? []).filter(test => qaUi.selectedTests.has(test.id));
+	return describeQaLaunchChecks(checks, selectedQaScopeValues());
+}
+
+function applyInstructionChecks() {
+	if (!state.qaTestCatalog || qaUi.testsFieldset.disabled) return;
+	const tests = qaSelectableInputs();
+	const boxes = qaScopeBoxes();
+	const supported = boxes.map(box => box.value).filter(value => tests.some(input => input.value === value));
+	if (tests.some(input => input.value === 'responsive')) supported.push('responsive');
+	const requested = instructionChecks($('qa-goal').value, supported);
+	if (!requested && !scopeBeforeInstruction) return;
+	scopeBeforeInstruction ??= { tests: qaCheckedTests(), scope: boxes.filter(box => box.checked).map(box => box.value) };
+	for (const input of tests) input.checked = (requested ?? scopeBeforeInstruction.tests).includes(input.value);
+	const scopes = requested?.includes('responsive') ? [...requested, ...responsiveScopes] : requested;
+	for (const box of boxes) box.checked = (scopes ?? scopeBeforeInstruction.scope).includes(box.value);
+	if (!requested) scopeBeforeInstruction = undefined;
+}
 
 function qaFocusedSelection() {
 	const hybrid = qaUi.executionMode?.value === 'hybrid';
@@ -5174,16 +5216,9 @@ function syncJourneyPreset() {
 
 function selectedQaScopeValues() {
 	if (!qaUi.scopeOptions) return undefined;
-	const values = [...qaUi.scopeOptions.querySelectorAll('.qa-scope')]
+	return qaScopeBoxes()
 		.filter(box => box.checked)
 		.map(box => box.value);
-	// Browser compatibility is a UI alias for the configuration matrix: reflect
-	// it in the persisted selection when at least one configuration is chosen.
-	if (qaMatrixState.selectedEnvIds.length > 0 && !values.includes('browser-compatibility')) {
-		values.push('browser-compatibility');
-	}
-	syncQaSelectionSummary();
-	return values;
 }
 
 /* ── QA configuration matrix (Phase 2 #15013) ────────────────────── */
@@ -5454,6 +5489,8 @@ function qaLaunchBlockedReason() {
 /** Keep the compact launcher honest when availability or selection changes. */
 let qaQualificationChecking = false;
 function syncQaSelectionSummary() {
+	const browserScope = qaUi.scopeOptions?.querySelector('.qa-browser-inline');
+	if (browserScope) browserScope.checked = qaMatrixState.selectedEnvIds.length > 0;
 	const browser = qaBrowserStatus({ fetchState: qaMatrixState.fetchState, configurations: qaMatrixState.index,
 		envIds: qaMatrixState.selectedEnvIds, mode: qaUi.executionMode?.value, config: state.config, qualificationChecking: qaQualificationChecking });
 	renderQaBrowserStatus(browser, document);
@@ -5476,6 +5513,8 @@ function syncQaSelectionSummary() {
 		|| $('qa-allow-test-writes').checked;
 	const summary = $('qa-selection-summary');
 	if (!summary) return;
+	const titles = state.qaTestCatalog ? qaCheckTitles() : 'Loading available checks…';
+	$('qa-launch-checks').textContent = titles;
 	const blockedReason = qaLaunchBlockedReason();
 	if (!state.qaTestCatalog) {
 		summary.textContent = 'Loading available checks…';
@@ -5483,7 +5522,7 @@ function syncQaSelectionSummary() {
 	}
 	const checks = qaUi.selectedTests.size;
 	if (qaJourneySelectionMode === 'quick') {
-		summary.textContent = `${checks} checks selected · One browser configuration per run`;
+		summary.textContent = titles;
 		return;
 	}
 	const configurations = qaMatrixState.selectedEnvIds.length;
@@ -5493,7 +5532,7 @@ function syncQaSelectionSummary() {
 		: selected ? `${selected.browser || selected.browserCode} · ${selected.device} · One test run` : 'Choose one browser and one device.';
 	summary.textContent = blockedReason
 		? `${checks} check${checks === 1 ? '' : 's'} selected · ${blockedReason}`
-		: `${checks} check${checks === 1 ? '' : 's'} selected · ${detail}`;
+		: `${titles} · ${detail}`;
 	if (!loading && configurations === 0) $('qa-customize').open = true;
 }
 
@@ -5534,6 +5573,7 @@ function qaTestOption(test) {
 
 /** Groups the catalog by category into its section grid. */
 function paintQaTestCatalog(catalog) {
+	const scopedDraft = scopeBeforeInstruction && qaCheckedTests();
 	const tests = catalog?.tests ?? [];
 	const byCategory = new Map([
 		['standard', []],
@@ -5548,16 +5588,29 @@ function paintQaTestCatalog(catalog) {
 		qaUi.securityOptions.replaceChildren(...byCategory.get('security').map(qaTestOption));
 		qaUi.securityCategory.hidden = byCategory.get('security').length === 0;
 	}
-	qaUi.selectedTests = new Set(qaSelectableInputs().filter(input => input.checked).map(input => input.value));
-	qaUi.selectedTests.catalogSize = qaCatalogSize();
 	qaUi.testsState.hidden = true;
 	qaUi.testsFieldset.disabled = false;
-	syncQaSecurityGate();
-	syncQaSubmitState();
+	if (scopedDraft) {
+		for (const input of qaSelectableInputs()) input.checked = scopedDraft.includes(input.value);
+	} else {
+		applyInstructionChecks();
+	}
+	refreshQaSelection();
 }
 
 function refreshQaSelection() {
 	qaUi.selectedTests = new Set(qaCheckedTests());
+	const layouts = qaScopeBoxes().filter(box => responsiveScopes.includes(box.value));
+	const responsive = qaUi.selectedTests.has('responsive');
+	if (!responsive || !layouts.some(box => box.checked)) for (const box of layouts) box.checked = responsive;
+	if (scopeBeforeInstruction) {
+		const tests = qaSelectableInputs();
+		for (const box of qaScopeBoxes()) {
+			const test = tests.find(input => input.value === box.value);
+			if (test) box.checked = test.checked;
+		}
+	}
+	syncUiuxParent();
 	qaUi.selectedTests.catalogSize = qaCatalogSize();
 	syncQaSecurityGate();
 	syncQaSubmitState();
@@ -5759,6 +5812,8 @@ function showQaStartPage() {
 	}, getState: () => ({
 		config: { ...state.config, model: qaLauncherModeLabel(qaUi.executionMode?.value, state.config) },
 		checks: qaUi.selectedTests.size,
+		checkTitles: qaCheckTitles(),
+		categoryInstruction: Boolean(scopeBeforeInstruction),
 		environmentLabel: (() => {
 			const row = qaMatrixState.index.find(r => qaMatrixState.selectedEnvIds.includes(r.envId));
 			return row ? [[row.browser || row.browserCode, row.browserVersion].filter(Boolean).join(' '), row.device, '1 run'].filter(Boolean).join(' · ') : null;
@@ -5778,6 +5833,8 @@ function showQaStartPage() {
 	}) });
 	setQaFormError();
 	const draft = { url: qaUi.targetUrl.value, goal: $('qa-goal').value };
+	const draftScope = draft.goal && scopeBeforeInstruction && qaScopeBoxes().filter(box => box.checked).map(box => box.value);
+	if (!draft.goal) scopeBeforeInstruction = undefined;
 	// #17933: form.reset() would silently wipe the user's check selection
 	// (the checkboxes live inside this form) — snapshot and restore them so
 	// coverage configuration persists across dialog re-opens and steps.
@@ -5786,6 +5843,7 @@ function showQaStartPage() {
 	const selectedMode = $('qa-selected-agent'); if (selectedMode) selectedMode.textContent = qaLauncherModeLabel(qaUi.executionMode?.value, state.config);
 	if (draft.url) qaUi.targetUrl.value = draft.url;
 	if (draft.goal) $('qa-goal').value = draft.goal;
+	if (draftScope) for (const box of qaScopeBoxes()) box.checked = draftScope.includes(box.value);
 	for (const input of qaSelectableInputs()) input.checked = draftChecks.includes(input.value);
 	refreshQaSelection();
 	// Studio context prefill first, then the matrix top bar's target URL wins
@@ -5917,7 +5975,7 @@ if (qaUi.dialog) {
 		qaMatrixRender();
 		$('qa-customize').open = false;
 	});
-	for (const control of [qaUi.deviceSelect, qaUi.engineOptions, qaUi.scopeOptions]) {
+	for (const control of [qaUi.deviceSelect, qaUi.engineOptions]) {
 		control?.addEventListener('change', syncQaSelectionSummary);
 	}
 	qaUi.form.addEventListener('invalid', event => {
@@ -5925,6 +5983,10 @@ if (qaUi.dialog) {
 	}, true);
 	// URL typing re-evaluates Start gating live (#15013).
 	qaUi.targetUrl?.addEventListener('input', () => syncQaSubmitState());
+	$('qa-goal').addEventListener('input', () => {
+		applyInstructionChecks();
+		refreshQaSelection();
+	});
 	$('qa-launch-profile')?.addEventListener('change', syncQaSubmitState);
 	$('qa-allow-test-writes')?.addEventListener('change', syncQaSelectionSummary);
 	qaUi.close.onclick = () => closeQaStart();
@@ -5937,7 +5999,7 @@ if (qaUi.dialog) {
 		if (qaUi.targetUrl) {
 			qaUi.targetUrl.value = demoSiteUrl();
 			syncQaSubmitState();
-			setQaFormError('Demo site loaded — it plants real bugs on purpose (login demo@qase.dev / demo1234).');
+			setQaFormError('');
 			qaUi.targetUrl.focus();
 		}
 	});
@@ -5947,45 +6009,39 @@ if (qaUi.dialog) {
 	// The UI & User Experience parent reflects (and drives) its child options;
 	// browser compatibility tracks the engine checkboxes instead.
 	if (qaUi.scopeOptions) {
-		const scopeBoxes = () => [...qaUi.scopeOptions.querySelectorAll('.qa-scope')];
+		const syncScopeEdits = () => {
+			const responsive = qaSelectableInputs().find(input => input.value === 'responsive');
+			if (responsive) responsive.checked = qaScopeBoxes().some(box => responsiveScopes.includes(box.value) && box.checked);
+			if (scopeBeforeInstruction) {
+				const boxes = qaScopeBoxes();
+				for (const input of qaSelectableInputs()) {
+					const box = boxes.find(box => box.value === input.value);
+					if (box) input.checked = box.checked;
+				}
+			}
+			refreshQaSelection();
+		};
+		qaUi.scopeOptions.addEventListener('change', syncScopeEdits);
 		$('qa-public-smoke').addEventListener('click', () => {
-			$('qa-access-mode').value = 'public';
 			for (const input of qaSelectableInputs()) input.checked = publicSmokeTests.has(input.value);
-			for (const box of scopeBoxes()) box.checked = publicSmokeScope.has(box.value);
+			for (const box of qaScopeBoxes()) box.checked = publicSmokeScope.has(box.value);
 			$('qa-allow-test-writes').checked = false;
-			syncUiuxParent();
 			refreshQaSelection();
 		});
 		qaUi.scopeSelectAll?.addEventListener('click', () => {
-			for (const box of scopeBoxes()) box.checked = true;
-			syncUiuxParent();
-			syncQaSelectionSummary();
+			for (const box of qaScopeBoxes()) box.checked = true;
+			syncScopeEdits();
 		});
 		qaUi.scopeDeselectAll?.addEventListener('click', () => {
-			for (const box of scopeBoxes()) box.checked = false;
-			syncUiuxParent();
-			syncQaSelectionSummary();
+			for (const box of qaScopeBoxes()) box.checked = false;
+			syncScopeEdits();
 		});
 		const uiuxParent = document.getElementById('qa-uiux-parent');
 		const uiuxGroup = document.getElementById('qa-scope-group-uiux');
 		const uiuxChildren = () => [...(uiuxGroup?.querySelectorAll('.qa-scope') ?? [])];
-		const browserInline = document.getElementById('qa-scope-options')?.querySelector('.qa-browser-inline');
-		const syncUiuxParent = () => {
-			if (!uiuxParent || uiuxChildren().length === 0) return;
-			const boxes = uiuxChildren();
-			uiuxParent.checked = boxes.length > 0 && boxes.every(box => box.checked);
-			uiuxParent.indeterminate = !uiuxParent.checked && uiuxParent.checked !== undefined && boxes.some(box => box.checked);
-			// Browser compatibility rides the configuration matrix (≥1 selected).
-			if (browserInline) {
-				browserInline.checked = qaMatrixState.selectedEnvIds.length > 0;
-			}
-		};
 		uiuxParent?.addEventListener('change', () => {
 			for (const box of uiuxChildren()) box.checked = uiuxParent.checked;
 		});
-		for (const box of uiuxChildren()) {
-			box.addEventListener('change', syncUiuxParent);
-		}
 		syncUiuxParent();
 	}
 
@@ -6042,7 +6098,7 @@ if (qaUi.dialog) {
 		}
 		const device = activeTestEnvStore?.get?.()?.device || pendingDeviceId();
 		const deviceLandscape = (qaUi.deviceLandscape?.checked) === true;
-		const goal = $('qa-goal')?.value.trim();
+		const goal = scopeBeforeInstruction ? '' : $('qa-goal')?.value.trim();
 		const kickoffText = [targetUrl, scopeMessage, goal ? `User focus for this run: ${goal}` : ''].filter(Boolean).join('\n');
 		// QA matrix (#15013): the run set is the selected device–OS–browser–version
 		// configurations. At least one configuration must be selected and validated.
@@ -6677,7 +6733,13 @@ function renderResultsPageHeader() {
 		? 'Blocked'
 		: displayStatus === 'partial' ? 'Completed with gaps' : session.status === 'done' ? 'Complete' : 'Results available';
 	$('results-page-status').dataset.status = displayStatus;
-	if (isQaEvidenceRun(session)) $('results-page-status').textContent = runPresentationLabel(session);
+	const hasQaAssessment = Boolean(isQaEvidenceRun(session) && completedQaCoverage(session));
+	$('results-page-status').hidden = hasQaAssessment;
+	$('results-page-findings').hidden = hasQaAssessment;
+	if (isQaEvidenceRun(session)) {
+		const assessment = completedQaCoverage(session);
+		$('results-page-status').textContent = assessment?.verdict ?? runPresentationLabel(session);
+	}
 	$('results-page-findings').textContent = `${findings} finding${findings === 1 ? '' : 's'}`;
 	if (isSqaComplianceRun(session) && session.report) {
 		const verdict = session.report.verdict;
@@ -8098,6 +8160,16 @@ cfg.saveBtn.onclick = async () => {
 
 /* ── Wiring ──────────────────────────────────────────────────────── */
 
+async function sendRunMessage(source, text, scenarioId) {
+	const completedQa = state.session?.mode === 'qa' && state.session.status === 'done' && state.session.report;
+	const result = await api(`/sessions/${source}/message`, {
+		method:'POST', body:JSON.stringify({text, ...(completedQa ? {requestId:crypto.randomUUID(), scenarioId} : {})})
+	}).catch(fail);
+	if (!completedQa || !result?.ok || state.sessionId !== source) return;
+	const saved = await api(`/sessions/${source}`).catch(() => undefined);
+	if (state.sessionId === source) for (const message of saved?.messages ?? []) appendSessionMessage(message);
+}
+
 el.composer.onsubmit = async event => {
 	event.preventDefault();
 	const text = el.composerInput.value.trim();
@@ -8121,11 +8193,7 @@ el.composer.onsubmit = async event => {
 	el.composerInput.style.height = 'auto';
 	el.composerInput.style.overflowY = 'hidden';
 	el.questionSlot.replaceChildren();
-	const source = state.sessionId;
-	const result = await api(`/sessions/${source}/message`, {
-		method: 'POST', body: JSON.stringify({ text })
-	}).catch(fail);
-	if (result?.followUpId && state.sessionId === source) await selectSession(result.followUpId);
+	await sendRunMessage(state.sessionId, text);
 };
 
 el.composerInput.addEventListener('input', () => {

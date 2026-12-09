@@ -25,8 +25,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { request } from 'playwright';
-import { generateEnvironments } from '../server/environmentCatalog.js';
-import { environmentEmulationOptions } from '../server/browserstackProvider.js';
+import { generateEnvironments, getDevice } from '../server/environmentCatalog.js';
 import { resolveEngine } from '../server/browserEngines.js';
 import { createQaBrowser, primaryProfile } from '../server/qa/browser.js';
 import { engineForEnvironment, checkRuntimeIdentity, RuntimeUnavailableError } from '../server/runRuntime.js';
@@ -109,6 +108,10 @@ try {
 				row.refused = body.error;
 			} else if (response.status() !== 201) fail(combo, `launch ${mode}`, `expected 201, got ${response.status()} ${body.error ?? ''}`);
 			else if (body.engine !== expected) fail(combo, `launch ${mode}`, `run engine ${body.engine}, expected ${expected}`);
+			if (response.status() === 201) {
+				row.savedProfile = body.environmentSnapshot?.envId ?? body.environmentId;
+				if (row.savedProfile !== combo.envId) fail(combo, `launch ${mode}`, `saved profile ${row.savedProfile}, expected ${combo.envId}`);
+			}
 			if (body.id) await api.delete(`/api/sessions/${body.id}`, { headers });
 		}
 	}
@@ -129,7 +132,7 @@ for (const combo of combos) {
 		continue;
 	}
 	if (!wanted.has(expected) || !installed[expected]) { notRun.add(expected); results.push({ layer: 'browser', combo: label(combo), engine: expected, notRun: true }); continue; }
-	const emulation = environmentEmulationOptions(combo);
+	const emulation = getDevice(combo.device).emulation;
 	const profile = primaryProfile(session);
 	let browser;
 	const row = { layer: 'browser', combo: label(combo), envId: combo.envId, engine: expected };
@@ -137,11 +140,16 @@ for (const combo of combos) {
 		browser = await createQaBrowser({ session, env });
 		const facts = await browser.observeRuntime(profile);
 		row.userAgent = facts.userAgent;
+		row.runtime = {engine: facts.launchedEngineId, version: facts.browserVersion};
+		row.viewport = facts.viewport;
+		row.devicePixelRatio = facts.devicePixelRatio;
 		if (facts.launchedEngineId !== expected) fail(combo, 'browser', `launched ${facts.launchedEngineId}, expected ${expected}`);
 		const identity = checkRuntimeIdentity(combo, facts);
 		if (!identity.ok) fail(combo, 'browser', identity.note);
 		if (facts.viewport?.width !== emulation.viewport.width) fail(combo, 'browser', `viewport width ${facts.viewport?.width}, expected ${emulation.viewport.width}`);
-		if (Math.abs((facts.devicePixelRatio ?? 0) - (emulation.deviceScaleFactor ?? 1)) > 0.01) fail(combo, 'browser', `pixel ratio ${facts.devicePixelRatio}, expected ${emulation.deviceScaleFactor ?? 1}`);
+		if (combo.deviceType === 'desktop' && facts.viewport?.height !== emulation.viewport.height) fail(combo, 'browser', `viewport height ${facts.viewport?.height}, expected ${emulation.viewport.height}`);
+		const dprTolerance = combo.deviceType === 'desktop' ? 0 : 0.01;
+		if (Math.abs((facts.devicePixelRatio ?? 0) - emulation.deviceScaleFactor) > dprTolerance) fail(combo, 'browser', `pixel ratio ${facts.devicePixelRatio}, expected ${emulation.deviceScaleFactor}`);
 		// Touch: navigator.maxTouchPoints is 0 under Playwright emulation on WebKit
 		// and Firefox whatever hasTouch says, so the engine-honest cross-engine
 		// signals are the pointer media features (verified 2026-11-27).

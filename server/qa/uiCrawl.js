@@ -1,3 +1,4 @@
+import { controlCheck } from './actionScope.js';
 import { openOverlays } from './overlays.js';
 /**
  * Interactive feature discovery for single-page apps. Many apps navigate with
@@ -134,7 +135,23 @@ export function toggled(before, after) {
  * open(url) → { page, log } handles sign-in and pop-ups; prepare(page) clears
  * pop-ups; onView(view) receives { kind, url, from, label, heading, appeared }.
  */
-export async function discoverViews({ browser, open, prepare = async () => [], starts, inScope, deadline, maxScreens = 12, maxControls = 24, maxSubControls = 8, knownTemplates = new Set(), knownPopupTexts = [], onView = () => {}, progress = () => {}, stats = {} }) {
+export async function discoverViews({ browser, open, prepare = async () => [], starts, inScope, deadline, maxScreens = 12, maxControls = 24, maxSubControls = 8, knownTemplates = new Set(), knownPopupTexts = [], actionScope, onView = () => {}, progress = () => {}, stats = {} }) {
+	async function activate(locator, page, timeout) {
+		const handle = await locator.elementHandle({ timeout }).catch(() => null);
+		if (!handle) return false;
+		try {
+			const kind = await handle.evaluate(controlCheck);
+			if (kind === 'forms' || kind === 'search' || actionScope && !actionScope[kind]) {
+				const reason = 'Skipped discovery click: ' + kind + ' control is outside navigation discovery.';
+				const skipped = stats.skipped ??= [];
+				if (!skipped.includes(reason)) skipped.push(reason);
+				return false;
+			}
+			await browser.interact(() => browser.activate ? browser.activate(handle, {timeout}, page) : handle.click({timeout}));
+			return true;
+		} catch { return false; }
+		finally { await handle.dispose(); }
+	}
 	const queue = starts.map(url => ({ url, depth: 0 }));
 	const templates = new Set(knownTemplates);
 	for (const item of starts) templates.add(routeTemplate(item));
@@ -199,9 +216,9 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 				const target = page.locator(`[data-qase-nav="${control.index}"]`).first();
 				if (!before || !await target.count().catch(() => 0)) continue;
 				await browser.pointAt?.(page, target, control.label);
-				stats.clicks++;
-				const clicked = await browser.interact(() => (browser.activate ? browser.activate(target, { timeout: 4000 }) : target.click({ timeout: 4000 }))).then(() => true).catch(() => false);
+				const clicked = await activate(target, page, 4000);
 				if (!clicked) continue;
+				stats.clicks++;
 				await browser.settle(page, { quietMs: 900 }).catch(() => {});
 				// After a navigation the new screen may open with a tour; known pop-ups are cleared anywhere.
 				if (!sameScreen(page.url(), before.url) || (await openOverlays(page)).some(item => knownPopups.has(item.text.slice(0, 50)))) await clear(page);
@@ -244,7 +261,7 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 						let tagged = await page.evaluate(tagPanelControls, [sub.label]).catch(() => []);
 						if (!tagged.length) {
 							const again = (await page.evaluate(tagNavControls, maxControls).catch(() => [])).find(item => item.label === parent);
-							if (again) { await page.locator(`[data-qase-nav="${again.index}"]`).first().click({ timeout: 3000 }).catch(() => {}); await browser.settle(page, { quietMs: 600 }).catch(() => {}); }
+							if (again) { await activate(page.locator(`[data-qase-nav="${again.index}"]`).first(), page, 3000); await browser.settle(page, { quietMs: 600 }).catch(() => {}); }
 							tagged = await page.evaluate(tagPanelControls, [sub.label]).catch(() => []);
 						}
 						if (!tagged.length) continue;
@@ -252,8 +269,8 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 						const subBefore = await page.evaluate(screenSignature).catch(() => undefined);
 						const subTarget = page.locator('[data-qase-sub="0"]').first();
 						await browser.pointAt?.(page, subTarget, `${parent} › ${sub.label}`);
+						if (!await activate(subTarget, page, 4000)) continue;
 						stats.clicks++;
-						if (!await browser.interact(() => (browser.activate ? browser.activate(subTarget, { timeout: 4000 }) : subTarget.click({ timeout: 4000 }))).then(() => true).catch(() => false)) continue;
 						await browser.settle(page, { quietMs: 900 }).catch(() => {});
 						const subAfter = await page.evaluate(screenSignature).catch(() => undefined);
 						if (!subBefore || !subAfter) continue;
@@ -289,7 +306,7 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 					await page.waitForTimeout(250);
 					if (await stillOpen()) {
 						const again = (await page.evaluate(tagNavControls, maxControls).catch(() => [])).find(item => item.label === control.label);
-						if (again) { await page.locator(`[data-qase-nav="${again.index}"]`).first().click({ timeout: 1500 }).catch(() => {}); await page.waitForTimeout(300); }
+						if (again) { await activate(page.locator(`[data-qase-nav="${again.index}"]`).first(), page, 1500); await page.waitForTimeout(300); }
 					}
 				}
 			}

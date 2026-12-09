@@ -17,6 +17,8 @@ export function runPresentationStatus(session) {
 }
 
 function hasCoverageGaps(session) {
+	const gate = session?.mode === 'qa' && session.report?.qaEngine?.completion;
+	if (gate?.requiredCoverage) return gate.status !== 'complete' || session.report.verdict === 'partial';
 	return session?.coverageIncomplete || (session?.qaExecutionMode === 'hybrid' && session.report?.notCovered?.length > 0);
 }
 

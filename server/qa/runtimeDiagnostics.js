@@ -220,7 +220,10 @@ export function createRuntimeDiagnostics({ session, projectId = createTenantCont
 				if (rule?.statuses?.includes(event.status) && event.status >= 400) {
 					event.classification = 'Expected Behavior';
 					event.reason = 'Received expected negative status; body transfer did not finish';
-					if (!rule.fields && !rule.values && !rule.contentType && !state.checkedResponses.includes(rule.id)) state.checkedResponses.push(rule.id);
+					if (!rule.fields && !rule.values && !rule.contentType) {
+						event.contractVerifiedFor = session.id;
+						if (!state.checkedResponses.includes(rule.id)) state.checkedResponses.push(rule.id);
+					}
 				}
 				if (event.classification === 'Inconclusive') remember(log.failedRequests, { url: event.url, method: event.method, resourceType: event.resourceType, failure: event.error, ts: event.endAt });
 				return;
@@ -238,6 +241,7 @@ export function createRuntimeDiagnostics({ session, projectId = createTenantCont
 				if (!rule || !response) return;
 				const check = await checkResponse(response, rule);
 				if (!check.gap && responseContractIds.includes(rule.id) && !state.checkedResponses.includes(rule.id)) state.checkedResponses.push(rule.id);
+				if (!check.violation && !check.gap && responseContractIds.includes(rule.id)) event.contractVerifiedFor = session.id;
 				if (check.violation) finding(event, 'API Response Defect', check.violation, rule);
 				if (check.gap) { event.validationGap = check.gap; issue(check.gap); }
 			})().catch(() => issue('Response validation unavailable')).finally(() => tasks.delete(task));
@@ -354,6 +358,7 @@ export function createRuntimeDiagnostics({ session, projectId = createTenantCont
 	}
 	return {
 		attach, policy, state, issue, enabled,
+		pageExpectations: (config.pageExpectations ?? []).filter(rule => rule.origin === policy.origin),
 		markBlocked(request) { blocked.add(request); const action = activeRequests.get(request); if (action) action.blocked = true; },
 		action(page, options) { return sessions.get(page)?.action(options) ?? options.run(); },
 		async flush() { await Promise.allSettled([...tasks]); },

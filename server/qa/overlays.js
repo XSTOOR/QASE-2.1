@@ -43,7 +43,8 @@ function scanOverlays({ dismiss, never, includeToasts = false }) {
 	for (const overlay of candidates) {
 		if ([...candidates].some(other => other !== overlay && other.contains(overlay) && candidates.has(other))) continue;
 		const controls = [...overlay.querySelectorAll('button, [role=button], a, input[type=button], input[type=submit]')].filter(el => { const r = el.getBoundingClientRect(); return r.width > 4 && r.height > 4; });
-		const named = controls.map(el => ({ el, text: label(el) }));
+		const named = controls.filter(el => !el.form || !['submit','image','reset'].includes(el.type))
+			.map(el => ({ el, text: label(el) }));
 		const close = named.find(item => dismissRe.test(item.text) && !neverRe.test(item.text))
 			?? named.find(item => /close|dismiss/i.test(item.el.getAttribute('aria-label') ?? '') || /close|dismiss/i.test(item.el.className?.toString?.() ?? ''));
 		const r = overlay.getBoundingClientRect();

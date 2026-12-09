@@ -79,6 +79,26 @@ const CHILD_TABLE_NAMES = [
 	'qa_messages', 'qa_activities', 'qa_plan_items', 'qa_findings', 'qa_reports'
 ];
 
+test('a completed QA chat retry link survives a normalized message read', async () => {
+	const childId = '057c7692-6861-4ee4-9190-223e3b8e03a5';
+	let checkpoint, storedMessage;
+	const fake = scriptedPool(({text, params}) => {
+		if (text.startsWith('INSERT INTO qa_runs')) {
+			checkpoint = JSON.parse(params.at(-1));
+			return {rows:[{lock_version:0, updated_at:NOW}]};
+		}
+		if (text.startsWith('INSERT INTO qa_messages')) {
+			storedMessage = {run_id:params[2], id:params[3], role:params[5], kind:params[6], content:params[7], created_at:params[9]};
+		}
+		if (text.includes('FROM qa_runs')) return {rows:[{id:RUN_ID, run_mode:'qa', status:'done', hybrid_qa:checkpoint, created_at:NOW, updated_at:NOW}]};
+		if (text.includes('FROM qa_messages')) return {rows:[storedMessage]};
+	});
+	const repository = createPostgresRunRepository({pool:fake.pool, tenantContext:TENANT, now:() => NOW});
+	const message = {id:MESSAGE_ID, ts:NOW, role:'agent', kind:'qa-step', text:'Retry for Reload', qaLinkedRunId:childId, qaScenarioId:'persistence:/'};
+	await repository.create(session({mode:'qa', qaExecutionMode:'hybrid', hybrid:{version:2}, messages:[message]}));
+	assert.deepEqual((await repository.get(RUN_ID)).session.messages, [message]);
+});
+
 function sqlText(value) {
 	return String(value).replace(/\s+/g, ' ').trim();
 }

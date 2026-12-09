@@ -82,7 +82,7 @@ test('page checkpoints, dashboard refresh and recovery', async t => {
 		const panel = tab.locator(selector);
 		assert.equal(await panel.getByText('Observed · No tappable links appeared.').count(), 1);
 		assert.equal(await panel.getByRole('link', { name: 'After opening' }).getAttribute('href'), '/api/sessions/test/artifacts/menu-open');
-		const validation = selector === '#report' ? 'Required-field check: passed' : 'passed';
+		const validation = selector === '#report' ? 'Required-field check: observed' : 'observed';
 		assert.equal(await panel.getByText('/contact · Form 1 · ' + validation + ' · Name', { exact: false }).count(), 1);
 		assert.equal(await panel.getByRole('link', { name: 'View validation screenshot' }).getAttribute('href'), '/api/sessions/test/artifacts/inline-error');
 		assert.equal(await panel.getByText(/Name · The form blocked the action and showed “Enter your name.”/).count(), 1);
@@ -98,7 +98,7 @@ test('page checkpoints, dashboard refresh and recovery', async t => {
 	const outcome = tab.locator('#report section.qe-details').filter({ hasText: 'Validation observed · submission unverified' });
 	await outcome.getByText('Empty required field (Note title): “' + validation + '”').waitFor();
 	assert.equal(await outcome.getByRole('link', { name: 'View validation screenshot' }).getAttribute('href'), '/api/sessions/test/artifacts/title-error');
-	const otherField = tab.locator('#report p').filter({ hasText: 'Required-field check: passed · Description' });
+	const otherField = tab.locator('#report p').filter({ hasText: 'Required-field check: observed · Description' });
 	assert.equal(await otherField.getByRole('link').getAttribute('href'), '/api/sessions/test/artifacts/description-error');
 
 	for (const [snapshot, expected] of [[last, 'passed'], [pending, 'inconclusive']]) {

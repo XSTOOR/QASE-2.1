@@ -8,8 +8,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateEnvironments } from './environmentCatalog.js';
-import { environmentEmulationOptions } from './browserstackProvider.js';
+import { generateEnvironments, getDevice } from './environmentCatalog.js';
 import { resolveEngine } from './browserEngines.js';
 import { engineForEnvironment } from './runRuntime.js';
 import { startQaLab } from './qa/fixtureSite.js';
@@ -56,11 +55,15 @@ function harness(mode, targetUrl, environment) {
 
 function assertDeviceRun(session, environment) {
 	const facts = session.runtimeFacts ?? {};
-	const emulation = environmentEmulationOptions(environment);
+	const emulation = getDevice(environment.device).emulation;
 	assert.equal(session.status, 'done', `${session.mode} on ${environment.envId} finished (${session.statusDetail ?? ''})`);
 	assert.equal(facts.launchedEngineId, engineForEnvironment(environment), 'the engine of the selected browser ran');
 	assert.match(facts.userAgent ?? '', UA_PLATFORM[environment.platform], 'the site saw the device\'s own user agent');
 	assert.equal(facts.viewport?.width, emulation.viewport.width, 'the device viewport was applied');
+	if (environment.deviceType === 'desktop') {
+		assert.equal(facts.viewport.height, emulation.viewport.height, 'the desktop CSS viewport height was applied');
+		assert.equal(facts.devicePixelRatio, emulation.deviceScaleFactor, 'the desktop device pixel ratio was applied');
+	}
 	// Touch: navigator.maxTouchPoints is 0 under Playwright emulation on WebKit
 	// and Firefox whatever hasTouch says, so the engine-honest cross-engine
 	// signals are the pointer media features, which follow hasTouch on all

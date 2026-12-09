@@ -1,5 +1,5 @@
 import { getDeviceProfile } from './deviceProfiles.js';
-import { QA_SCOPE_OPTIONS } from '../public/qaScopeCatalog.js';
+import { BROWSER_ONLY_SCOPE_VALUES, QA_SCOPE_OPTIONS } from '../public/qaScopeCatalog.js';
 import { formatFeedbackTimestamp } from './displayTime.js';
 import { sanitizeEvidenceText } from './qa/accessibility/htmlSanitize.js';
 
@@ -77,11 +77,11 @@ export function buildQaChatReport(session) {
 /** Renders the session as a QA report a human can file or paste into a ticket. */
 /** Selected-coverage block for the QA report: what the user asked to test. */
 function coverageSelectionLines(session) {
-	const selected = Array.isArray(session?.scopeSelection) ? session.scopeSelection : null;
+	const selected = Array.isArray(session?.scopeSelection) ? session.scopeSelection.filter(value => !BROWSER_ONLY_SCOPE_VALUES.includes(value)) : null;
 	if (!selected || selected.length === 0) return [];
-	const lines = ['', '## What was tested — selected coverage', ''];
+	const lines = ['', '## Requested coverage', ''];
 	for (const group of [{ key: 'uiux', label: 'UI & User Experience' }, { key: 'other', label: 'Other supported coverage' }]) {
-		const options = QA_SCOPE_OPTIONS.filter(option => option.group === group.key);
+		const options = QA_SCOPE_OPTIONS.filter(option => option.group === group.key && !BROWSER_ONLY_SCOPE_VALUES.includes(option.value));
 		if (options.length === 0 || !options.some(option => selected.includes(option.value))) continue;
 		lines.push(`**${group.label}**`, '');
 		for (const option of options) {

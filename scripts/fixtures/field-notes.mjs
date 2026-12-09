@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 
 // A second disposable QA target. Evidence stays in the caller, outside the
 // application served to the agent. Saving a note never replaces the document.
-export async function startFieldNotes() {
+export async function startFieldNotes({showReference = true} = {}) {
 	const records = [];
 	const observations = [];
 	const routes = new Map([
@@ -29,8 +29,8 @@ export async function startFieldNotes() {
 				const note = await response.json();
 				const row = document.createElement('li'); row.textContent = note.title;
 				document.querySelector('#saved').append(row);
-				status.textContent = 'Note saved. Reference ' + note.id;
-				observe('receipt displayed', {id:note.id}); form.reset();
+				status.textContent = ${showReference ? "'Note saved. Reference ' + note.id" : "'Note saved.'"};
+				observe('receipt displayed', {id:${showReference ? 'note.id' : "''"}}); form.reset();
 			});
 			</script>`]]
 	]);

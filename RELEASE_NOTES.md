@@ -1,5 +1,12 @@
 # QASE release notes
 
+## qase-2026-12-09-field-qa-rc1 (UI 20261209-1)
+
+- QA Results show the overall assessment, required coverage, and check outcomes with links to observed evidence.
+- QA runs honor the saved scope and viewport selection. Results distinguish the requested browser profile from the runtime that executed the run.
+- A retry records its own evidence. Signed-in persistence, link responses, and verified form receipts retain their check-level evidence.
+- The local device matrix verifies catalog viewport and pixel ratio across the supported browser engines.
+
 ## qase-2026-11-21-field-manual-r6 (UI 20261121-4)
 
 Right panel, the same in all three modes:

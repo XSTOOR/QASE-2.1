@@ -35,11 +35,12 @@ test('markdown report renders the selected coverage block', () => {
 		createdAt: Date.now(),
 		findings: [],
 		todos: [],
-		scopeSelection: ['desktop-layout', 'ui-consistency'],
+		scopeSelection: ['desktop-layout', 'ui-consistency', 'browser-compatibility'],
 		report: { verdict: 'pass', summary: 'Fine.', covered: ['Homepage'], notCovered: [], recommendations: [] }
 	};
 	const markdown = buildReportMarkdown(session);
-	assert.match(markdown, /## What was tested — selected coverage/);
+	assert.match(markdown, /## Requested coverage/);
+	assert.doesNotMatch(markdown, /Browser compatibility|Selected browser/);
 	assert.match(markdown, /\*\*UI & User Experience\*\*/);
 	assert.match(markdown, /- ✓ Desktop layout & responsive behaviour/);
 	assert.match(markdown, /- ✓ UI consistency/);
@@ -55,5 +56,5 @@ test('markdown report omits the block for legacy runs without scopeSelection', (
 		todos: [],
 		report: { verdict: 'pass', summary: 'Fine.', covered: ['Homepage'], notCovered: [], recommendations: [] }
 	};
-	assert.doesNotMatch(buildReportMarkdown(session), /What was tested/);
+	assert.doesNotMatch(buildReportMarkdown(session), /Requested coverage/);
 });

@@ -28,7 +28,8 @@ test('a finished run distinguishes site failures, untested checks, and out-of-sc
 });
 
 test('a failed check can have complete coverage, including a documented read-only boundary', () => {
-	const session = run([{ state: 'failed' }, { state: 'not_applicable' }], 'fail', 'complete');
+	const session = run([{ id: 'nav', state: 'failed' }, { state: 'not_applicable', reason: 'No search on this page.' }], 'fail', 'complete');
+	session.findings = [{ id: 'F-nav', scenarioIds: ['nav'], actual: 'Opened the wrong route', steps: ['Press Back'] }];
 	session.hybrid = { limitations: [{ message: 'Read-only test.', affectsCoverage: false }] };
 	assert.equal(completedQaCoverage(session).coverage, 'Planned coverage complete');
 	assert.deepEqual(completedQaCoverage(session).gaps, []);

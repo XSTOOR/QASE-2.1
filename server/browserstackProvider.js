@@ -56,19 +56,13 @@ export function browserstackConnectOptions(environment, credentials) {
 
 /**
  * Local-emulation context options derived from an environment snapshot.
- * Mobile/tablet environments carry emulation hints in the catalog; macOS
- * environments (and environments without hints) fall back to a desktop
- * viewport, matching the pre-environment default behavior.
+ * Saved hints take precedence over the current device catalog. Older records
+ * without either source use the legacy desktop viewport.
  */
 export function environmentEmulationOptions(environment) {
 	if (!environment) return undefined;
-	if (environment.deviceType === 'desktop') {
-		return { viewport: { width: 1440, height: 900 }, acceptDownloads: true };
-	}
-	// Generated environment records do not inline the hints — resolve them from
-	// the frozen device catalog by name (macOS devices have no emulation).
 	const hints = environment.emulation ?? getDevice(environment.device)?.emulation;
-	if (!hints) return { viewport: { width: 1440, height: 900 }, acceptDownloads: true };
+	if (!hints?.viewport) return { viewport: { width: 1440, height: 900 }, acceptDownloads: true };
 	return {
 		viewport: { ...hints.viewport },
 		deviceScaleFactor: hints.deviceScaleFactor,

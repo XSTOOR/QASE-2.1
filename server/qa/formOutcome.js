@@ -43,12 +43,18 @@ async function recordSubmission(page, pending, responses, action, before, correc
 		const id = record?.id ?? record?.reference;
 		if (!['number','string'].includes(typeof id) || !/^[\w-]{1,100}$/.test(String(id)) ||
 			(record[pending.field] !== undefined && record[pending.field] !== corrected)) return;
+		outcome.serverReference = String(id);
 		const receipt = await page.waitForFunction(visibleReceipts, { id: String(id), before: before.receipts }, {timeout: 1800}).catch(() => undefined);
-		if (!receipt) return;
+		if (!receipt) {
+			outcome.visibleReceiptState = await page.locator('[role=status],output,[aria-live]').evaluateAll(nodes => nodes
+				.filter(node => node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))
+				.map(node => node.innerText.trim()).filter(Boolean).join(' · ').slice(0,160)).catch(() => undefined);
+			return;
+		}
 		const heading = await receipt.jsonValue();
 		await receipt.dispose();
 		if (!await page.evaluate(form => form.ownerDocument === document, pending.form).catch(() => false)) return;
-		outcome.receipt = { path: new URL(action).pathname, heading, status: response.status(), reference: String(id), kind: 'in-page' };
+		outcome.receipt = { path: new URL(page.url()).pathname, heading, status: response.status(), reference: String(id), kind: 'in-page' };
 	} else {
 		let last = posted;
 		while (last.redirectedTo()) {
@@ -72,6 +78,18 @@ export function plannedSaveGap(scenario) {
 	const target = scenario.saveTarget;
 	if (!target || scenario.formOutcomes?.some(o => o.form === target.form && o.path === target.path && o.validation && o.submitted && o.receipt)) return undefined;
 	return `Planned save on ${target.path} (form ${target.form}): a corrected submission with a matching visible receipt was not verified.`;
+}
+
+export function savedFormStep(scenario) {
+	const target = scenario.saveTarget;
+	const outcome = target && scenario.formOutcomes?.find(o => o.path === target.path && o.form === target.form && o.attempted);
+	if (!outcome) return;
+	const action = 'Submitted form ' + target.form + ' on ' + target.path;
+	const expected = 'A visible receipt for this submission' + (outcome.serverReference ? ' with reference ' + outcome.serverReference : '');
+	const response = outcome.submitted ? 'HTTP ' + outcome.postStatus + (outcome.serverReference ? ' returned reference ' + outcome.serverReference : '') : 'No matching POST response was recorded';
+	const observed = outcome.receipt ? 'Visible receipt “' + outcome.receipt.heading + '” at ' + outcome.receipt.path
+		: 'No matching visible receipt was verified.' + (outcome.visibleReceiptState ? ' The page showed “' + outcome.visibleReceiptState + '”.' : '');
+	return {action, expected, actual:response + '. ' + observed, artifactId:outcome.artifactId};
 }
 
 // Observe the browser action already chosen by the explorer. Only associate a

@@ -109,11 +109,27 @@ test('resolveExecution: no environment keeps the legacy default mode', async () 
 	assert.equal(resolved.label, 'local browser (no environment)');
 });
 
-test('environmentEmulationOptions: desktop uses the default viewport; mobile uses catalog hints', () => {
-	const environments = generateEnvironments();
-	const mac = environments.find(env => env.platform === 'macos');
-	assert.deepEqual(environmentEmulationOptions(mac), { viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+test('desktop context options preserve the catalog CSS viewport and device scale factor', () => {
+	for (const [device, width, height, deviceScaleFactor] of [
+		['Windows Laptop', 1536, 864, 1.25],
+		['MacBook Air (M1)', 1440, 900, 2],
+		['Surface Laptop 7', 2304, 1536, 1.25]
+	]) {
+		const options = environmentEmulationOptions({device, deviceType:'desktop'});
+		assert.deepEqual(options.viewport, {width, height}, device);
+		assert.equal(options.deviceScaleFactor, deviceScaleFactor, device);
+	}
+});
 
+test('saved desktop geometry takes precedence and unknown devices retain the legacy fallback', () => {
+	const emulation = {viewport:{width:1280, height:800}, deviceScaleFactor:1.5, hasTouch:true, isMobile:false};
+	const options = environmentEmulationOptions({device:'Windows Laptop', deviceType:'desktop', emulation});
+	assert.deepEqual(options, {...emulation, acceptDownloads:true});
+	assert.deepEqual(environmentEmulationOptions({device:'Unknown'}), {viewport:{width:1440, height:900}, acceptDownloads:true});
+});
+
+test('mobile context options use catalog hints and a missing environment has no options', () => {
+	const environments = generateEnvironments();
 	const iPad = environments.find(env => env.platform === 'ipados');
 	const options = environmentEmulationOptions(iPad);
 	assert.equal(options.hasTouch, true);

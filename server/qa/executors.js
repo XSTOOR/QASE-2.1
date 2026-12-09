@@ -9,6 +9,7 @@
  *        save, model (app graph), signedIn, isSignInPage(page), origin }
  */
 import { candidate } from './findings.js';
+import { checkExpectedContent } from './detectors/page.js';
 import { reviewUrl } from './pageReview.js';
 import { DOM_MODULE_STATUSES } from './dom/orchestrator.js';
 
@@ -107,6 +108,7 @@ async function history(ctx, scenario) {
 		const moves = visited.slice(0, -1).reverse().map(expected => ({ direction: 'Back', expected }));
 		for (const expected of visited.slice(1)) moves.push({ direction: 'Forward', expected });
 		const wrong = [];
+		const assertions = [];
 		for (const { direction, expected } of moves) {
 			if (!timeLeft(ctx)) return gap('Time expired before the history walk finished.');
 			await page[`go${direction}`]({ waitUntil: 'domcontentloaded', timeout: 15000 });
@@ -116,10 +118,11 @@ async function history(ctx, scenario) {
 			const observation = `${direction}: expected ${route(expected)}, reached ${route(actual)}.`;
 			evidence.push(observation);
 			if (actual !== expected) wrong.push(observation);
+			else assertions.push({ capabilityId: 'back_forward', expected: direction + ' restores ' + route(expected), actual: observation });
 		}
 		if (wrong.length) candidates.push(candidate({ detector: 'state.history_mismatch', category: 'navigation', severity: 'medium', confidence: 0.7, url: urls[0], viewport: ctx.profile.name, title: 'Back/forward lands on the wrong page', actual: wrong.join(' '), expected: 'The browser history restores each visited page.', steps: [...urls.map(url => `Open ${url}`), ...moves.map(move => `Press ${move.direction}`)], data: { key: urls.join('|') } }));
 		if (log.pageErrors.length) evidence.push(`${log.pageErrors.length} JavaScript error(s) during history navigation (reported by the page audit).`);
-		return { candidates, tested: 1, evidence };
+		return { candidates, tested: 1, evidence, assertions: wrong.length ? [] : assertions };
 	});
 }
 
@@ -128,18 +131,33 @@ async function persistence(ctx, scenario) {
 	const url = scenario.targets[0];
 	const candidates = [];
 	const evidence = [];
-	await withPage(ctx, url, {}, async page => {
+	return withPage(ctx, url, {}, async page => {
+		const expectedRoute = reviewUrl(url);
+		const onTarget = tab => expectedRoute && reviewUrl(tab.url()) === expectedRoute;
+		const atSignIn = async tab => ctx.signedIn && (ctx.isLoginUrl?.(tab.url()) || await ctx.isSignInPage(tab));
 		const before = await heading(page);
-		await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+		if (!before || !onTarget(page) || await atSignIn(page)) {
+			return { candidates, evidence, tested: 0, inconclusive: 'The intended page and its initial heading could not be verified.' };
+		}
+		let pageError = false;
+		const onPageError = () => { pageError = true; };
+		page.on('pageerror', onPageError);
+		const reload = await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => null);
 		await ctx.browser.settle(page, { quietMs: 600 });
 		const afterReload = await heading(page);
-		let lostOnReload = ctx.signedIn && await ctx.isSignInPage(page);
+		const reloadMatched = onTarget(page) && reload?.ok();
+		let lostOnReload = await atSignIn(page);
 		const second = await page.context().newPage();
-		await second.goto(url, { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
-		await ctx.browser.settle(second, { quietMs: 600 });
-		const inTab = await heading(second);
-		let lostInTab = ctx.signedIn && await ctx.isSignInPage(second);
-		await second.close().catch(() => {});
+		let inTab, tabMatched, lostInTab;
+		second.on('pageerror', onPageError);
+		try {
+			const response = await second.goto(url, { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => null);
+			await ctx.browser.settle(second, { quietMs: 600 });
+			inTab = await heading(second);
+			tabMatched = onTarget(second) && response?.ok();
+			lostInTab = await atSignIn(second);
+		} finally { await second.close().catch(() => {}); }
+		const sessionLost = lostOnReload || lostInTab;
 		// The session may simply have expired during the run: sign in again and repeat once
 		// immediately; only a loss that repeats right after a fresh sign-in is reported.
 		if ((lostOnReload || lostInTab) && ctx.reauthenticate && await ctx.reauthenticate(url)) {
@@ -148,15 +166,20 @@ async function persistence(ctx, scenario) {
 			try {
 				await retry.page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
 				await ctx.browser.settle(retry.page, { quietMs: 600 });
-				lostOnReload = await ctx.isSignInPage(retry.page);
+				lostOnReload = await atSignIn(retry.page);
 				lostInTab = false;
 			} finally { await retry.page.close().catch(() => {}); }
 		}
-		evidence.push(`${pathOf(url)}: "${before}" → after reload "${afterReload}" → in a new tab "${inTab}"${ctx.signedIn ? `; session kept: ${!lostOnReload && !lostInTab}` : ''}.`);
+		evidence.push(`${new URL(url).pathname}: "${before}" → after reload "${afterReload}" → in a new tab "${inTab}"${ctx.signedIn ? `; session kept: ${!sessionLost}` : ''}.`);
 		if (lostOnReload || lostInTab) candidates.push(candidate({ detector: 'state.session_lost', category: 'functional', severity: 'high', confidence: 0.6, url, viewport: ctx.profile.name, title: `Signed-in session is lost on ${lostOnReload ? 'reload' : 'a new tab'}`, actual: `After ${lostOnReload ? 'reloading' : 'opening a new tab'}, the sign-in page was shown instead of "${before}".`, expected: 'A signed-in user stays signed in across reloads and tabs.', steps: [`Sign in`, `Open ${url}`, lostOnReload ? 'Reload the page' : 'Open the same URL in a new tab'], data: { key: url, harness: 'If the session also expired by time during testing, this may be expiry rather than a persistence bug.' } }));
 		else if (before && afterReload && before !== afterReload) candidates.push(candidate({ detector: 'state.reload_changed', category: 'functional', severity: 'low', confidence: 0.45, url, viewport: ctx.profile.name, title: 'Reloading shows a different page', actual: `Heading "${before}" became "${afterReload}" after reload.`, expected: 'Reload shows the same page.', steps: [`Open ${url}`, 'Reload'], data: { key: url } }));
+		const verified = !pageError && !sessionLost && reloadMatched && tabMatched && before === afterReload && before === inTab;
+		const expected = ctx.signedIn ? 'The signed-in session and page survive reload and opening the same URL in a new tab.' : 'The same page is shown after reload and in a new tab.';
+		const lastStep = {action:'Reloaded the page and opened it in a new tab', expected, actual:evidence.at(-1) + (pageError ? ' A page error was observed.' : '')};
+		return {candidates, tested:1, evidence, lastStep,
+			assertions:verified ? [{...lastStep, capabilityId:ctx.signedIn ? 'session_persistence' : 'reload_state'}] : [],
+			inconclusive:!verified && !candidates.length ? 'Could not verify the same page and session across both navigations.' : undefined};
 	});
-	return { candidates, tested: 1, evidence };
 }
 
 /** Offline navigation and third-party failure, in a private context. */
@@ -514,47 +537,139 @@ async function roles(ctx, scenario) {
 	return { candidates, tested: scenario.targets.length, evidence };
 }
 
-/** Search, filters, sorting and pagination through their own GET URLs. */
+/** Runs inside the settled page. A blocked inspection cannot establish absence. */
+function inspectSearchControls(selector) {
+	const visible = node => node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}) && node.getClientRects().length;
+	if (document.readyState !== 'complete' || [...document.querySelectorAll('[aria-busy=true]')].some(visible)) return {blocker:'The intended page was still loading'};
+	const inputs = [...document.querySelectorAll(selector)];
+	const input = inputs.find(visible);
+	const modal = [...document.querySelectorAll('dialog:modal,[aria-modal=true]')].find(visible);
+	if (modal && !modal.contains(input)) return {blocker:'A modal blocked the search area: ' + (modal.getAttribute('aria-label') || modal.innerText.slice(0,100) || 'visible dialog')};
+	if (!input && inputs.length) return {blocker:'The matching search control was hidden'};
+	if (input && (!input.name || !input.form || input.disabled || input.readOnly)) return {blocker:'The matching search control could not be used for a form search'};
+	const owner = input?.form ?? document.querySelector('form[role=search], form');
+	const action = owner ? new URL(owner.getAttribute('action') || location.href, location.href).href : location.href;
+	const method = (owner?.getAttribute('method') || 'get').toLowerCase();
+	const selects = owner ? [...owner.querySelectorAll('select[name]')].map(s => ({name:s.name, values:[...s.options].map(o => o.value).filter(Boolean).slice(0,4)})) : [];
+	const links = sel => [...document.querySelectorAll(sel)].map(a => a.href).filter((href,i,all) => all.indexOf(href) === i).slice(0,6);
+	return {input:input?.name, action, method, selects, sorts:links('a[href*="sort="], th a[href]'), pages:links('[aria-label*=pagination i] a, .pagination a, .pager a, a[rel=next]')};
+}
+
+/** Exercise the search control and follow the page's GET filter and pagination URLs. */
 async function search(ctx, scenario) {
 	const url = scenario.targets[0];
 	const candidates = [];
 	const evidence = [];
 	const visits = [];
+	const searchAssertions = [];
+	let lastStep, searchGap;
+	const selector = 'input[type=search], [role=search] input, input[name=q], input[name*=search i]';
 	const base = { viewport: ctx.profile.name };
-	const form = await withPage(ctx, url, {}, async page => page.evaluate(() => {
-		const input = document.querySelector('input[type=search], [role=search] input, input[name=q], input[name*=search i]');
-		const owner = input?.form ?? document.querySelector('form[role=search], form');
-		const action = owner ? new URL(owner.getAttribute('action') || location.href, location.href).href : location.href;
-		const method = (owner?.getAttribute('method') || 'get').toLowerCase();
-		const selects = owner ? [...owner.querySelectorAll('select[name]')].map(s => ({ name: s.name, values: [...s.options].map(o => o.value).filter(Boolean).slice(0, 4) })) : [];
-		const links = sel => [...document.querySelectorAll(sel)].map(a => a.href).filter((href, i, all) => all.indexOf(href) === i).slice(0, 6);
-		return { input: input?.name, action, method, selects, sorts: links('a[href*="sort="], th a[href]'), pages: links('[aria-label*=pagination i] a, .pagination a, .pager a, a[rel=next]') };
-	}).catch(() => undefined));
-	if (!form) return { candidates, tested: 0, evidence: ['The page could not be read.'], inconclusive: 'The page could not be read.' };
-	const check = async (target, label, detector) => {
+	const form = await withPage(ctx, url, {}, async (page, log) => {
+		const status = log.mainResponse?.status;
+		const path = new URL(page.url()).pathname;
+		const blocked = await ctx.isSignInPage(page) ? 'Sign-in is required at ' + path
+			: !status || status >= 400 ? 'The page request returned ' + (status ? 'HTTP ' + status : 'no HTTP response')
+			: page.url() !== url ? 'The browser reached ' + path + ' instead of the intended page' : '';
+		if (blocked) return {blocker:blocked};
+		return page.evaluate(inspectSearchControls, selector);
+	}).catch(error => ({blocker:'The browser could not inspect the page: ' + String(error.message).split('\n')[0].slice(0,140)}));
+	const inspect = 'Inspected ' + pathOf(url) + ' for a search control';
+	if (form.blocker) {
+		const actual = form.blocker + '.';
+		return { candidates, tested:0, evidence:[actual], blocked:actual, lastStep:{action:'Attempted to inspect ' + pathOf(url), actual} };
+	}
+	if (!form.input) lastStep = {action:inspect, actual:'The intended page was ready. No matching search control was visible.'};
+	if (form.input && form.method !== 'get') lastStep = {action:inspect, actual:'The search form requires a POST. This read-only check did not submit it.'};
+	const check = async (target, label, detector, expectedResult) => {
 		if (!timeLeft(ctx)) return;
-		await withPage(ctx, target, {}, async (page, log) => {
-			const status = log.mainResponse?.status ?? 0;
+		await withPage(ctx, expectedResult ? url : target, {}, async (page, log) => {
+			let status = log.mainResponse?.status ?? 0;
+			let action, expected, before;
+			if (expectedResult) {
+				const query = new URL(target).searchParams.get(form.input);
+				expected = 'Search for “' + query + '”' + (expectedResult === 'matches' ? ': visible matching results' : expectedResult === 'empty' ? ': visible empty state' : ': visible results or an empty state');
+				const input = page.locator(selector).filter({visible:true}).first();
+				if (!await input.count() || !await input.evaluate(el => el.form?.method === 'get' && new URL(el.form.action).origin === location.origin)) {
+					searchGap = 'The search form could not be used on this visit.';
+					lastStep = {action:inspect, expected, actual:searchGap};
+					return;
+				}
+				before = await visibleText(page);
+				await ctx.browser.interact(async () => {
+					await input.fill(query, {timeout:2000});
+					lastStep = {action:'Entered “' + query + '” on ' + pathOf(url), expected, actual:'The search field accepted the query.'};
+					const response = page.waitForResponse(r => r.request().isNavigationRequest() && r.frame() === page.mainFrame(), {timeout:2200}).catch(() => undefined);
+					await input.press('Enter', {timeout:2000});
+					action = 'Entered “' + query + '” and pressed Enter on ' + pathOf(url);
+					lastStep = {action, expected, actual:'The outcome has not been verified.'};
+					status = (await response)?.status() ?? 0;
+				});
+				await ctx.browser.settle(page, {quietMs:350});
+			}
 			const text = await visibleText(page);
 			visits.push(`${label} → HTTP ${status}`);
+			// A loaded URL is only evidence of navigation. Require a visible
+			// result for the submitted query, and a distinct no-match response.
+			if (expectedResult) {
+				const destination = new URL(page.url());
+				const intended = new URL(target);
+				const reached = destination.origin === intended.origin && destination.pathname === intended.pathname && destination.searchParams.get(form.input) === intended.searchParams.get(form.input);
+				const resultText = await page.evaluate(() => {
+					const region = document.querySelector('main, [role=main]') || document.body;
+					return region?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ? region.innerText : '';
+				}).catch(() => '');
+				const count = resultText.match(/^\s*[1-9]\d*\s+(?:search\s+)?results?\b/im);
+				const empty = resultText.match(/^\s*(?:no (?:search )?(?:results|matches)(?: found)?|0 (?:results|matches)|nothing found)\b/im);
+				const observed = expectedResult === 'matches' ? count : expectedResult === 'empty' ? empty : count || empty;
+				const responseMatches = reached && status >= 200 && status < 300;
+				const rule = scenario.searchExpectation;
+				let verified = responseMatches && observed && !(count && empty) && !before.split('\n').some(line => line.trim().startsWith(observed[0].trim()));
+				let observation = verified ? observed[0].trim() : resultText.trim().slice(0,160) || 'No visible result text';
+				if (rule?.expectedText && expectedResult === 'matches') {
+					expected = 'Search for “' + rule.query + '” and display “' + rule.expectedText + '” in ' + (rule.visible || 'main');
+					verified = false;
+					if (responseMatches && !before.includes(rule.expectedText)) {
+						const content = await checkExpectedContent(page, {id:scenario.id, page:page.url(), origin:destination.origin,
+							expectedText:rule.expectedText, visible:rule.visible || 'main'}, {viewport:ctx.profile.name});
+						verified = Boolean(content.assertions?.length);
+						observation = content.assertions?.[0]?.actual ?? content.evidence.join(' ');
+					}
+				}
+				const actual = destination.pathname + ' · ' + (status ? 'HTTP ' + status : 'no navigation response observed') + ' · ' +
+					observation;
+				lastStep = {action, expected, actual};
+				if (verified) searchAssertions.push({capabilityId:'search', ...lastStep});
+				else searchGap = 'The search action ran, but its expected result could not be verified. ' + actual;
+			}
 			if (status >= 500) candidates.push(candidate({ ...base, url: target, detector, category: 'functional', severity: 'high', confidence: 0.9, title: `${label[0].toUpperCase()}${label.slice(1)} fails with HTTP ${status}`, actual: `${pathOf(target)} answered HTTP ${status}${/error|wrong/i.test(text) ? ` ("${text.slice(0, 80).replace(/\s+/g, ' ')}")` : ''}.`, expected: 'Every reachable results view loads.', steps: [`Open ${url}`, `Use ${label}`, `Observe ${pathOf(target)}`], fix: 'Fix the server error for this query and return an empty page of results when it is past the end.', data: { key: `${detector}|${new URL(target).pathname}` } }));
-			if (label.startsWith('search for a term with no matches') && status < 400 && !/no (results|matches)|nothing (found|matches)|0 (results|found|items|matches)|not find|no \w+ match/i.test(text)) candidates.push(candidate({ ...base, url: target, detector: 'search.empty_state', category: 'functional', severity: 'low', confidence: 0.45, title: 'Searching with no matches gives no feedback', actual: 'A search that matches nothing showed no "no results" message.', expected: 'An empty state explains that nothing matched.', steps: [`Open ${url}`, 'Search for a nonsense term'], data: { key: url } }));
+			if (label.startsWith('search for a term with no matches') && status >= 200 && status < 400 && page.url() === target && !await ctx.isSignInPage(page) && !/no (results|matches)|nothing (found|matches)|0 (results|found|items|matches)|not find|no \w+ match/i.test(text)) candidates.push(candidate({ ...base, url: target, detector: 'search.empty_state', category: 'functional', severity: 'low', confidence: 0.45, title: 'Searching with no matches gives no feedback', actual: 'A search that matches nothing showed no "no results" message.', expected: 'An empty state explains that nothing matched.', steps: [`Open ${url}`, 'Search for a nonsense term'], data: { key: url } }));
 			return text;
 		});
 	};
 	const withParam = (base, name, value) => { const u = new URL(base); u.searchParams.set(name, value); return u.href; };
+	const queries = scenario.searchExpectation ? [[scenario.searchExpectation.query, 'search for the planned term', scenario.searchExpectation.outcome]] : [
+		['a', 'search for a common letter', 'matches'],
+		['zzqxqxnomatch', 'search for a term with no matches', 'empty'],
+		['QASE tea & coffee', 'search with special characters', 'either']
+	];
 	if (form.input && form.method === 'get') {
-		await check(withParam(form.action, form.input, 'a'), 'search for a common letter', 'search.server_error');
-		await check(withParam(form.action, form.input, 'zzqxqxnomatch'), 'search for a term with no matches', 'search.server_error');
-		await check(withParam(form.action, form.input, '%" \' ; -- 😀'), 'search with special characters', 'search.server_error');
-		// Harmless markup probe: an <i> element carrying a unique token must never be rendered as markup.
-		const token = `qase${Math.random().toString(36).slice(2, 8)}`;
-		const probe = withParam(form.action, form.input, `"><i class="${token}">${token}</i>`);
-		if (timeLeft(ctx)) await withPage(ctx, probe, {}, async page => {
-			const rendered = await page.evaluate(name => Boolean(document.querySelector(`i.${name}`)), token).catch(() => false);
-			visits.push(`markup probe → ${rendered ? 'rendered as HTML ✗' : 'escaped ✓'}`);
-			if (rendered) candidates.push(candidate({ ...base, url: probe, detector: 'security.reflected_xss', category: 'security', severity: 'high', confidence: 0.9, title: `Search reflects input as HTML (${pathOf(form.action).split('?')[0]})`, actual: `Searching for a harmless <i> tag rendered it as a real element: the search term is inserted into the page without escaping.`, expected: 'The search term is HTML-escaped wherever it is shown.', steps: [`Open ${url}`, `Search for "><i>test</i>`, 'The text appears in italics'], fix: 'HTML-escape the search term in the results heading (and everywhere it is echoed).', data: { key: `xss|${new URL(form.action).pathname}|${form.input}` } }));
-		});
+		for (const [query,label,outcome] of queries) {
+			if (typeof query !== 'string' || !query || !['matches','empty','either'].includes(outcome)) {
+				searchGap = 'The saved search expectation does not specify a supported query and result.';
+				lastStep = {action:inspect, actual:searchGap};
+				break;
+			}
+			if (!timeLeft(ctx)) { searchGap = 'The search time limit expired before all planned queries ran.'; break; }
+			try {
+				await check(withParam(form.action, form.input, query), label, 'search.server_error', outcome);
+			} catch (error) {
+				searchGap = 'The browser could not finish the search: ' + String(error.message).split('\n')[0].slice(0,160);
+				lastStep ??= {action:inspect, actual:'A search control was found.'};
+				lastStep = {...lastStep, actual:lastStep.actual + ' ' + searchGap};
+			}
+			if (searchGap) break;
+		}
 	} else if (form.input) evidence.push('The search form posts its data; QASE only tests GET search without write authorization.');
 	for (const select of form.selects) for (const value of select.values) await check(withParam(form.action, select.name, value), `filter ${select.name}=${value}`, 'search.filter_error');
 	for (const href of form.sorts) await check(href, `sort link ${pathOf(href)}`, 'search.sort_error');
@@ -570,7 +685,9 @@ async function search(ctx, scenario) {
 		});
 	}
 	evidence.push(`${pathOf(url)}: ${visits.length} result views — ${visits.slice(0, 12).join('; ')}${visits.length > 12 ? '…' : ''}.`);
-	return { candidates, tested: visits.length, evidence };
+	const assertions = searchAssertions.length === queries.length ? searchAssertions : [];
+	return { candidates, tested: visits.length, evidence, assertions, lastStep,
+		inconclusive: searchGap || (!assertions.length && lastStep ? lastStep.actual : undefined) };
 }
 
 /** Dark colour-scheme preference: readable text when the site adapts. */

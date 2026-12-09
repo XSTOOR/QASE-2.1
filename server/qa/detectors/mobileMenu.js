@@ -4,7 +4,7 @@ const controls = 'button, [role="button"], summary';
 async function findTrigger(page) {
 	const buttons = page.locator(controls);
 	const index = await buttons.evaluateAll(nodes => nodes.findIndex(button => {
-		if (button.closest('form') || button.matches('[disabled], [aria-disabled=true]') || !button.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+		if (button.form || button.closest('form') || button.matches('[disabled], [aria-disabled=true]') || !button.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
 		const name = [button.getAttribute('aria-label'), button.title, button.innerText, button.className, button.id].join(' ');
 		const ownsNav = (button.getAttribute('aria-controls') || '').split(/\s+/).some(id => id && document.getElementById(id)?.matches('nav, [role=navigation]'));
 		return /hamburger|burger|navigation|\bmenu\b|☰/i.test(name) && !/account|profile|user.menu|context.menu|more.options/i.test(name)

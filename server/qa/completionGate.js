@@ -10,22 +10,27 @@
  */
 import { TERMINAL } from './planner.js';
 import { plannedSaveGap } from './formOutcome.js';
+import { verifiedChecks } from '../../public/qaPassEvidence.js';
+import { assessRequiredChecks, isRequiredCheck } from '../../public/qaRequiredCoverage.js';
 
-export function evaluateCompletion({ state, plan, graph, coverageRows = [], findings = [], triaged = false, stopped = false }) {
+export function evaluateCompletion({ runId, state, plan, graph, coverageRows = [], findings = [], triaged = false, stopped = false }) {
 	const checks = [];
 	const check = (id, ok, detail, severity = 'required') => checks.push({ id, ok: Boolean(ok), detail, severity });
 	const scenarios = plan?.scenarios ?? [];
+	const required = scenarios.filter(isRequiredCheck);
+	const requiredCoverage = assessRequiredChecks(runId, scenarios, verifiedChecks(runId, coverageRows, scenarios), findings);
 	const pages = Object.keys(graph?.pages ?? {}).length;
 
 	check('target_loaded', state.loaded, state.loaded ? `Start page answered HTTP ${state.mainResponse?.status ?? '2xx'}.` : 'The start page did not load.');
 	check('observed_before_planning', Boolean(state.observation?.at) && (!plan?.createdAt || state.observation.at <= plan.createdAt), state.observation?.at ? 'The application was observed before the plan was generated.' : 'No observation was recorded.');
 	check('graph_built', pages > 0, `${pages} page${pages === 1 ? '' : 's'} in the application graph.`);
 	check('plan_generated', scenarios.length > 0, `${scenarios.length} scenarios in ${plan?.revisions?.length ?? 0} plan revision(s).`);
-	const open = scenarios.filter(item => !TERMINAL.has(item.state));
+	const open = required.filter(item => !TERMINAL.has(item.state));
 	check('every_scenario_terminal', open.length === 0, open.length ? `${open.length} scenario(s) still pending or running.` : 'Every scenario reached a recorded outcome.');
-	const notRun = scenarios.filter(item => ['not_executed', 'inconclusive'].includes(item.state));
-	check('every_scenario_executed', notRun.length === 0, notRun.length ? `${notRun.length} scenario(s) not executed or inconclusive: ${notRun.slice(0, 4).map(item => `${item.title} (${item.reason ?? item.state})`).join('; ')}.` : 'Every planned scenario was executed.');
-	const unexplained = scenarios.filter(item => ['blocked', 'not_executed', 'inconclusive', 'unsupported', 'not_applicable'].includes(item.state) && !item.reason);
+	check('every_scenario_executed', requiredCoverage.status === 'complete', requiredCoverage.gaps.length
+		? requiredCoverage.gaps.map(item => item.title + ' — ' + item.reason).join('; ')
+		: required.length ? 'Every required check has a verified outcome.' : 'No required checks could be established from the plan.');
+	const unexplained = required.filter(item => ['blocked', 'not_executed', 'inconclusive', 'unsupported', 'not_applicable'].includes(item.state) && !item.reason);
 	check('non_pass_states_explained', unexplained.length === 0, unexplained.length ? `${unexplained.length} non-passing scenario(s) have no reason.` : 'Every non-passing scenario records why.');
 	const auth = graph?.auth ?? {};
 	const authResolved = !auth.detected || auth.signedIn || Boolean(auth.blockedReason);
@@ -38,7 +43,7 @@ export function evaluateCompletion({ state, plan, graph, coverageRows = [], find
 	check('triage_ran', triaged, triaged ? 'Candidates were merged, verified and graded.' : 'Triage did not run.');
 	check('not_stopped', !stopped, stopped ? 'The owner stopped the run.' : 'The run was not stopped.', 'advisory');
 
-	const saves = scenarios.filter(scenario => scenario.saveTarget);
+	const saves = required.filter(scenario => scenario.saveTarget);
 	if (saves.length) {
 		const gaps = saves.map(plannedSaveGap).filter(Boolean);
 		check('planned_saves_verified', !gaps.length, gaps.join(' ') || 'Every planned save has a verified receipt.');
@@ -47,5 +52,5 @@ export function evaluateCompletion({ state, plan, graph, coverageRows = [], find
 	let status = failed.length ? 'partial' : 'complete';
 	if (!state.loaded || (!pages && !state.loaded)) status = 'blocked';
 	else if (stopped) status = 'partial';
-	return { status, checks, failed: failed.map(item => item.id), evaluatedAt: Date.now() };
+	return { status, requiredCoverage, checks, failed: failed.map(item => item.id), evaluatedAt: Date.now() };
 }

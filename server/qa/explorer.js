@@ -12,6 +12,7 @@
 import { isJourneyAction, selectJourneyAction } from './journeyAction.js';
 import { UNTRUSTED_CONTENT_RULE } from '../untrustedContent.js';
 import { candidate } from './findings.js';
+import { controlCheck, actionScopeReason } from './actionScope.js';
 import { formOutcomeObserver } from './formOutcome.js';
 import { dismissOverlays, openOverlays } from './overlays.js';
 import { screenSignature, appeared, toggled } from './uiCrawl.js';
@@ -269,7 +270,7 @@ export async function observe(page, log, inspectLabels = false, textOnly = false
 	return `URL: ${snapshot.url}\nTitle: ${snapshot.title}\nScroll: ${snapshot.scroll}\n${overlays.length ? `Open pop-up(s): ${overlays.map(item => `"${item.text.slice(0, 80)}"${item.close ? ` (close with "${item.close}")` : ''}`).join('; ')}\n` : ''}${errors.length ? `Recent errors:\n${errors.join('\n')}\n` : ''}Interactive elements:\n${snapshot.items.join('\n')}\n\nVisible text:\n${snapshot.text}`;
 }
 
-export async function explore({ browser, profile, startUrl, models, knownIssues = [], maxSteps = 30, callLimit = Infinity, observeForms = false, saveTarget, deadline, signal, blockedWrites, save, onStep = () => {}, focus, goal, signedIn = false, pages = [], untested = [], exercised = new Set() }) {
+export async function explore({ browser, profile, startUrl, models, actionScope, knownIssues = [], maxSteps = 30, callLimit = Infinity, observeForms = false, saveTarget, deadline, signal, blockedWrites, save, onStep = () => {}, focus, goal, signedIn = false, pages = [], untested = [], exercised = new Set() }) {
 	const out = [];
 	const summary = { steps: 0, finished: false, summary: '', visited: new Set(), loopWarnings: 0, loopStopped: false, trail: [] };
 	let consecutiveLooks = 0;
@@ -381,6 +382,27 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 				messages.push({ role: 'user', content: 'Continue testing with a tool call, or call finish.' });
 				summary.steps++;
 				continue;
+			}
+			if (actionScope) {
+				const allowed = [];
+				for (const call of reply.toolCalls) {
+					let args;
+					try { args = JSON.parse(call.function.arguments || '{}'); } catch { args = {}; }
+					if (!args || typeof args !== 'object' || Array.isArray(args)) args = {};
+					const reason = await scopeReason(call.function.name, args);
+					if (!reason) { allowed.push(call); continue; }
+					const detail = 'Skipped ' + call.function.name + ': ' + reason + '. Nothing dispatched.';
+					summary.trail.push(detail);
+					const skipped = summary.skippedActions ??= [];
+					if (skipped.length < 60) skipped.push({ action:call.function.name, reason });
+					messages.push({role:'tool', tool_call_id:call.id, content:detail});
+				}
+				reply = {...reply, toolCalls:allowed};
+				if (!allowed.length) {
+					if (++replans >= 2) { summary.actionGap = 'No in-scope proposal after replanning.'; break; }
+					messages.push({role:'user', content:'Continue with a control permitted by the saved selection.\n' + await observe(page, log, inspectGoal, textOnly)});
+					continue;
+				}
 			}
 			let selection;
 			if (reply.toolCalls.some(isJourneyAction)) {
@@ -517,6 +539,26 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 		return undefined;
 	}
 
+	async function scopeReason(name, args, element) {
+		if (!actionScope || !isJourneyAction({function:{name}})) return;
+		if (name === 'navigate') {
+			const linked = await page.evaluate(raw => {
+				try {
+					const url = new URL(raw, location.href);
+					return url.origin === location.origin && [...document.links].some(a => a.href === url.href);
+				} catch { return false; }
+			}, args.url);
+			return linked && actionScope.navigation ? undefined : 'destination is outside the observed navigation links';
+		}
+		if (name === 'scroll' || name === 'back') return;
+		const handle = element || (name === 'press' ? await page.evaluateHandle(() => document.activeElement)
+			: await observations.get(page)?.evaluateHandle((state, ref) => state.controls.get(ref)?.() ?? null, args.ref));
+		try {
+			const kind = await handle?.evaluate(controlCheck).catch(() => 'unknown');
+			return actionScopeReason(actionScope, name, kind, args);
+		} finally { if (!element) await handle?.dispose(); }
+	}
+
 	async function dispatch(name, args, stepId) {
 		if (name === 'inspect_field') {
 			const survey = await observations.get(page)?.evaluate(inspectObservedFields, {ref:args.ref,rank:anyField,textOnly});
@@ -532,18 +574,28 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 			stepId, name, ref: args.ref, element, run,
 			executed: result => name === 'click' ? clickReceipt?.matched === true : /^RESULT:/m.test(String(result)) && !/^Refused/.test(String(result))
 		}) : run();
-		if (forms && name === 'press' && args.key === 'Enter') {
+		if (name === 'press' && (actionScope || forms && args.key === 'Enter')) {
 			const focused = await page.evaluateHandle(() => document.activeElement);
-			try { return await monitored(focused, () => forms.observe(focused, () => runTool(name, args))); }
+			try {
+				const reason = await scopeReason(name, args, focused);
+				if (reason) return 'Refused: ' + reason;
+				const perform = () => runTool(name, args, focused.asElement());
+				return await monitored(focused, () => forms && args.key === 'Enter' ? forms.observe(focused, perform) : perform());
+			}
 			finally { await focused.dispose().catch(() => {}); }
 		}
-		if (!['click', 'type', 'select'].includes(name)) return monitored(undefined, () => runTool(name, args));
+		if (!['click', 'type', 'select'].includes(name)) {
+			const reason = await scopeReason(name, args);
+			return reason ? 'Refused: ' + reason : monitored(undefined, () => runTool(name, args));
+		}
 		const handle = await observations.get(page)?.evaluateHandle((state, ref) => state.controls.get(ref)?.() ?? null, args.ref).catch(() => undefined);
 		const popupUrls = [];
 		const recordPopup = popup => popupUrls.push(popup.url());
 		try {
 			const element = handle?.asElement();
 			if (!element) return `Element ${args.ref} no longer exists or changed since observation. Choose again:\n${await observe(page, log, inspectGoal, textOnly)}`;
+			const reason = await scopeReason(name, args, element);
+			if (reason) return 'Refused: ' + reason;
 			if (name === 'click') page.on('popup', recordPopup);
 			const perform = () => runTool(name, args, element, popupUrls);
 			const observeForm = async () => {
@@ -680,7 +732,7 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 			}
 			case 'press':
 				trail.push(`Press ${args.key}`);
-				await browser.interact(() => page.keyboard.press(String(args.key).slice(0, 30)));
+				await browser.interact(() => (element ?? page.keyboard).press(String(args.key).slice(0, 30)));
 				return after();
 			case 'navigate': {
 				const url = new URL(String(args.url), page.url()).href;

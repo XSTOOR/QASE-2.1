@@ -63,6 +63,14 @@ test('resume rechecks previously queued scenarios before dispatch', () => {
 	assert.match(stale.reason, /scope/);
 });
 
+test('saved navigation check without a coverage list still limits the resume queue', () => {
+	const stale = {unit:'interactions', state:'pending', priority:1};
+	const history = {unit:'history', state:'pending', priority:4};
+	const plan = createPlan({scenarios:[stale, history]});
+	assert.equal(nextScenario(plan, {selectedTests:['navigation']}), history);
+	assert.equal(stale.state, 'not_executed');
+});
+
 test('the registry has exactly 152 unique categories, each fully specified', () => {
 	assert.equal(CAPABILITY_COUNT, 152);
 	assert.equal(new Set(CAPABILITIES.map(item => item.id)).size, 152);
@@ -91,6 +99,19 @@ test('coverage never marks a category passed unless its executor ran', () => {
 	assert.equal(rows.find(row => row.id === 'media_captions').state, 'not_applicable');
 });
 
+test('an observed response contract only earns credit when selected', () => {
+	const contract = 'directory';
+	const runId = 'runtime-fixture';
+	const diagnostics = { status:'Completed', responseContractIds:[contract],
+		events:[{type:'network', resourceType:'fetch', id:'response', contract, contractVerifiedFor:runId, method:'GET', url:'/api/directory', status:200}] };
+	for (const contractInScope of [true, false]) {
+		const rows = capabilityCoverage({ graph:sampleGraph().graph, units:new Map(), runId, diagnostics, contractInScope });
+		const row = rows.find(row => row.id === 'api_contracts');
+		assert.equal(row.state, contractInScope ? 'passed' : 'not_executed');
+		assert.equal(row.evidence?.length ?? 0, Number(contractInScope));
+	}
+});
+
 test('signed-in categories are blocked without a session and a finding fails its category', () => {
 	const model = sampleGraph();
 	model.setAuth({ detected: true, blockedReason: 'No test account was given.' });
@@ -102,7 +123,7 @@ test('signed-in categories are blocked without a session and a finding fails its
 	assert.equal(rows.find(row => row.id === 'session_persistence').state, 'blocked');
 	assert.equal(rows.find(row => row.id === 'login').state, 'blocked');
 	assert.equal(rows.find(row => row.id === 'reflected_xss').state, 'failed');
-	assert.equal(rows.find(row => row.id === 'keyboard_navigation').state, 'passed');
+	assert.equal(rows.find(row => row.id === 'keyboard_navigation').state, 'inconclusive', 'a unit status alone proves no keyboard assertion');
 });
 
 test('the plan follows the graph and replanning only adds what is new', () => {
@@ -157,7 +178,7 @@ test('completion gate: a model claim of completion cannot complete a run with op
 	assert.equal(after.status, 'partial');
 	assert.ok(after.failed.includes('every_scenario_executed'));
 	for (const item of plan.scenarios) item.state = 'passed';
-	assert.equal(evaluateCompletion({ state, plan, graph: model.graph, coverageRows: [{ state: 'passed', support: 'executed' }], findings: [], triaged: true }).status, 'complete');
+	assert.equal(evaluateCompletion({ state, plan, graph: model.graph, coverageRows: [{ state: 'passed', support: 'executed' }], findings: [], triaged: true }).status, 'partial', 'terminal pass flags alone cannot establish required coverage');
 	// Planning before observing, an unexplained auth wall or evidence-free findings all block completion.
 	assert.ok(evaluateCompletion({ state: { ...state, observation: { at: plan.createdAt + 5 } }, plan, graph: model.graph, coverageRows: [{ state: 'passed' }], triaged: true }).failed.includes('observed_before_planning'));
 	model.setAuth({ detected: true, signedIn: false });

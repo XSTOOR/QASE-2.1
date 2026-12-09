@@ -19,7 +19,7 @@ import { runWithRequestActor } from './requestActor.js';
 import { authThrottleKey, createAuthThrottle } from './authThrottle.js';
 import { InviteError } from './invites.js';
 import { sanitizeErrorDetail } from './errorSanitizer.js';
-import { reportReply, retrySpec } from './qa/reportChat.js';
+import { completedQaMessage } from './qa/reportFollowUp.js';
 import { publicQaState, createQaState } from './qa/engine.js';
 import { createFounderActions } from './founderActions.js';
 import { FounderHandoffError } from './founderHandoff.js';
@@ -29,6 +29,7 @@ import { createTestCaseRoutes } from './testCaseApi.js';
 import { createDomIntelligenceRoutes } from './domIntelligence/api.js';
 import { createBugRoutes } from './bugApi.js';
 import { createMatrixRoutes } from './matrixApi.js';
+import { qaBrowserComparison } from './qa/browserComparison.js';
 import { createMatrixOrchestrator } from './matrixOrchestrator.js';
 import { checkEnvironmentHealth } from './environmentHealth.js';
 import { createMailer } from './mailer.js';
@@ -192,7 +193,7 @@ function validateTestAccount(value) {
 }
 
 export function createApplication(options = {}) {
-	const pendingQaReplies = new Set();
+	const pendingQaReplies = new Map();
 	const services = assertApplicationServices(options.services);
 	const environment = options.environment ?? process.env;
 	const isProduction = String(environment.NODE_ENV ?? '').toLowerCase() === 'production';
@@ -2125,10 +2126,14 @@ export function createApplication(options = {}) {
 		if (session.mode !== 'qa' || !publicQaState(session)) {
 			return response.status(404).json({ error: 'Browser evidence is unavailable for this run.' });
 		}
+		const browserComparison = session.matrixRunId && services.matrix && session.status === 'done'
+			? await qaBrowserComparison(session, await services.matrix.get(session.matrixRunId), id => services.runs.get(id))
+			: null;
 		response.set('Cache-Control', 'no-store').json({
 			state: publicQaState(session),
 			findings: (session.findings ?? []).map(({ id, title, severity, category, url, viewports, selector, artifactId, source }) => ({ id, title, severity, category, url, viewports, selector, artifactId, source })),
-			dismissed: session.report?.qaEngine?.dismissed ?? []
+			dismissed: session.report?.qaEngine?.dismissed ?? [],
+			...(browserComparison ? { browserComparison } : {})
 		});
 	});
 
@@ -2451,44 +2456,15 @@ export function createApplication(options = {}) {
 			return;
 		}
 		if (session.mode === 'qa' && session.status === 'done' && session.report) {
-			if (pendingQaReplies.has(session.id)) return response.status(409).json({ error: 'A follow-up is being processed for this run.' });
-			pendingQaReplies.add(session.id);
 			try {
-				const reply = reportReply(session, text);
-				await services.runs.addMessage(session, { role: 'user', text });
-				const answer = (message, extra = {}) => services.runs.addMessage(session, { role: 'agent', kind: 'qa-step', text: message, qaScenarioId: reply.scenarioId, ...extra });
-				if (!reply.retry) {
-					await answer(reply.text);
-					return response.json({ ok: true });
-				}
-				const spec = retrySpec(session, reply.scenarioId);
-				if (!spec) {
-					await answer('This check requires a separately authorized or newly configured run. Open the QA launcher to choose its scope.');
-					return response.json({ ok: true });
-				}
-				const prior = session.messages.findLast(m => m.role === 'agent' && m.qaScenarioId === reply.scenarioId && m.qaLinkedRunId);
-				if (prior && await services.runs.get(prior.qaLinkedRunId)) return response.json({ ok: true, followUpId: prior.qaLinkedRunId });
-				const env = await resolveEnvironmentForRun(services, session.environmentId);
-				const engine = await preflightQaRuntime({ environment: env, engine: session.engine });
-				await options.quotaAdmission?.enforceRunAdmission({ userId: request.auth?.userId, organizationId: services.tenantContext?.organizationId, projectId: services.tenantContext?.projectId });
-				const child = await services.runs.create('Retry · ' + spec.scenario.title, { mode: 'qa', device: session.device, deviceLandscape: session.deviceLandscape, engine, environmentId: session.environmentId, environmentSnapshot: env ?? session.environmentSnapshot, ownerUserId: request.auth?.userId ?? session.ownerUserId, qaExecutionMode: 'hybrid', scopeSelection: [spec.scope] });
-				child.targetUrl = spec.start;
-				child.hybrid = createQaState({ accessMode: spec.accessMode, launchProfile: session.hybrid?.launchProfile });
-				child.hybrid.followUp = { parentId: session.id, scenario: spec.scenario };
-				await services.runs.commit(child, 'session', {});
-				await services.runs.addMessage(child, { role: 'agent', kind: 'qa-step', qaLinkedRunId: session.id, text: 'Retrying one saved check: ' + spec.scenario.title });
-				try {
-					await services.agent.ensureRuntime(child);
-				} catch (error) {
-					await services.runs.setStatus(child, 'error', sanitizeErrorDetail(error));
-					throw error;
-				}
-				startTurn(child, { task: 'Retry the selected read-only check.' });
-				await answer('Open the follow-up run for ' + spec.scenario.title, { qaLinkedRunId: child.id });
-				return response.json({ ok: true, followUpId: child.id });
-			} catch (error) {
-				return safeErrorResponse(request, response, error);
-			} finally { pendingQaReplies.delete(session.id); }
+				const result = await completedQaMessage({
+					session, text, requestId:request.body?.requestId, scenarioId:request.body?.scenarioId,
+					pending:pendingQaReplies, runs:services.runs, agent:services.agent, ownerUserId:request.auth?.userId,
+					resolveEnvironment:id => resolveEnvironmentForRun(services, id), startTurn,
+					admit:() => options.quotaAdmission?.enforceRunAdmission({ userId: request.auth?.userId, organizationId: services.tenantContext?.organizationId, projectId: services.tenantContext?.projectId })
+				});
+				return response.json(result);
+			} catch (error) { return safeErrorResponse(request, response, error); }
 		}
 		// #18637: the stop path could persist a reservation as uncertain/pending
 		// even though its VERIFIED receipt was durably logged. Reconcile from the

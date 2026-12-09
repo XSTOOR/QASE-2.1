@@ -208,9 +208,11 @@ html body.studio-workspace[data-page="run"][data-qa-workspace="true"] .chat > .p
 .qe-hero-heading { margin-bottom: 10px; }
 .qe-hero h2 { font-size: clamp(22px, 2.5vw, 28px); line-height: 1.2; letter-spacing: -.025em; font-weight: 650; }
 .qe-hero > p { margin-bottom: 12px; }
-.qe-browser { display: flex; align-items: center; gap: 10px; padding-bottom: 16px; overflow-wrap: anywhere; }
+.qe-browser { display: flex; flex-direction: column; gap: 4px; padding-bottom: 16px; overflow-wrap: anywhere; }
 .qe-browser strong { display: block; font-weight: 600; }
 .qe-browser p { color: var(--text-muted); font-size: 12px; }
+.qe-browser-details dd { margin-inline-start: 0; overflow-wrap: anywhere; }
+.qe-browser-details dt { font-weight: 600; }
 .qe-browser-icon { position: relative; flex: 0 0 19px; height: 15px; border: 1.5px solid var(--text-muted); border-radius: 3px; }
 .qe-browser-icon::after { content: ""; position: absolute; top: 3px; inset-inline: 0; border-top: 1px solid var(--text-muted); }
 .qe-metrics {

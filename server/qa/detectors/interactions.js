@@ -66,7 +66,7 @@ async function findTriggers(page, limit) {
 		for (const [element, value] of [...pool].sort((a, b) => b[1] - a[1])) {
 			if (out.length >= limit) break;
 			if (!visible(element)) continue;
-			if (element.closest('form') && (element.type === 'submit' || element.matches('form button:not([type])'))) continue;
+			if (element.form && ['submit','image','reset'].includes(element.type)) continue;
 			if (element.tagName === 'A' && element.getAttribute('href') && !element.getAttribute('href').startsWith('#') && !element.hasAttribute('aria-expanded') && !element.hasAttribute('aria-haspopup')) continue;
 			if (destructiveRe.test(name(element))) continue;
 			if (handoffRe.test(name(element)) || element.closest('a[target=_blank]')) continue;

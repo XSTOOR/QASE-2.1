@@ -64,3 +64,20 @@ test('step messages and cards whose data is missing fall back to markdown text',
 	const step = renderQaMessageBody({ id: 's', role: 'agent', kind: 'qa-step', text: 'Crawled 3 pages.' }, { ...session, report: undefined }, {}, { doc, markdown: value => value });
 	assert.equal(step.innerHTML, 'Crawled 3 pages.');
 });
+
+test('historical retry messages open their exact child; the backlink only opens its parent', () => {
+	const doc = fakeDocument();
+	const child = '057c7692-6861-4ee4-9190-223e3b8e03a5';
+	const message = {role:'agent', kind:'qa-step', qaScenarioId:'persistence:/', qaLinkedRunId:child, text:'Open the follow-up run for Reload'};
+	const calls = [];
+	const card = renderQaMessageBody(message, {...session, status:'done'}, {onRunAgain:id => calls.push(id)}, {doc});
+	const link = find(card, item => item.tagName === 'A');
+	assert.equal(link.textContent, 'Open previous retry · ' + child);
+	assert.equal(link.href, '#/runs/' + child + '/results');
+	assert.deepEqual(calls, []);
+	find(card, item => item.textContent === 'Run again').listeners.click();
+	assert.deepEqual(calls, ['persistence:/']);
+	const backlink = renderQaMessageBody({...message, qaScenarioId:undefined}, session, {}, {doc});
+	assert.equal(find(backlink, item => item.tagName === 'A').href, '#/runs/' + child);
+	assert.equal(find(backlink, item => item.textContent === 'Run again'), undefined);
+});

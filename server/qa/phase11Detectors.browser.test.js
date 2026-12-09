@@ -13,7 +13,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { auditPage } from './detectors/page.js';
+import { auditPage, checkExpectedContent } from './detectors/page.js';
 import { createQaBrowser, VIEWPORTS } from './browser.js';
 import { startQaLab } from './fixtureSite.js';
 
@@ -26,6 +26,10 @@ async function auditLabPage(lab, browser, path) {
 		await browser.goto(page, lab.url + path.slice(1), log);
 		const save = async () => ({ artifactId: `ART-${Math.random().toString(16).slice(2, 8)}` });
 		const result = await auditPage(page, { url: page.url(), viewport: VIEWPORTS.desktop.name, touch: false, log, save });
+		for (const rule of lab.pageExpectations.filter(rule => rule.page === path)) {
+			const check = await checkExpectedContent(page, rule, { viewport: VIEWPORTS.desktop.name });
+			result.candidates.push(...check.candidates);
+		}
 		return result.candidates.map(item => item.detector);
 	} finally {
 		await page.close().catch(() => {});
