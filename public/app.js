@@ -60,6 +60,7 @@ import { createQaJourney, normalizeWebsite } from './qaJourney.js';
 import { createQaEvidenceWorkspace, isQaEvidenceRun } from './qaEvidenceView.js';
 import { isQaConversationMessage, renderQaMessageBody } from './qaConversation.js';
 import { complianceBadge, isSqaComplianceRun, renderComplianceView } from './sqaComplianceView.js';
+import { fullReviewBadge, isFullReviewRun, renderFullReview } from './fullReviewView.js';
 import { workflowStatus } from './workflowStatus.js';
 import { renderJevExecution } from './jevExecutionView.js';
 import { planPresentation } from './planPresentation.js';
@@ -1369,7 +1370,9 @@ function applySessionSnapshot(session) {
 	// QA runs use the conversation layout: the agent's messages, findings and report
 	// cards on the left, the live browser and the evidence tabs beside them.
 	document.body.dataset.qaWorkspace = 'false';
-	document.body.dataset.qaConversation = String(session.mode === 'qa' || isSqaComplianceRun(session) || isFounderReviewRun(session));
+	document.body.dataset.qaConversation = String(session.mode === 'qa' || isSqaComplianceRun(session) || isFounderReviewRun(session) || isFullReviewRun(session));
+	// A Full review lives on its Report tab: the three parts while running, the combined report after.
+	if (changedSession && isFullReviewRun(session) && document.body.dataset.page === 'run') activateDetailTab($('tab-report'));
 	if (changedSession && isQaEvidenceRun(session) && document.body.dataset.page === 'run') {
 		// A finished run opens on its results summary; a live one on the plan.
 		activateDetailTab(session.report && !['running', 'awaiting_input'].includes(session.status) ? $('tab-report') : $('tab-plan'));
@@ -1830,6 +1833,13 @@ function renderHeader() {
 		setStatus(session.status);
 		return;
 	}
+	if (session.mode === 'full') {
+		const host = session.targetUrl ? hostOf(session.targetUrl) : '';
+		el.chatTitle.textContent = host || 'Full review';
+		el.chatTarget.textContent = ['Full review: QA, compliance and Founder review', session.fullReview?.report?.overallLabel ?? ''].filter(Boolean).join(' · ');
+		setStatus(session.status);
+		return;
+	}
 	if (session.mode === 'sqa') {
 		const host = session.targetUrl ? hostOf(session.targetUrl) : '';
 		const product = session.sqa?.product?.name;
@@ -2143,7 +2153,7 @@ function renderStageCollapse() {
 
 function showRunningQaPlan() {
 	const session = state.session;
-	if (!session || session.mode === 'sqa' || session.mode === 'founder' || session.status !== 'running') return;
+	if (!session || session.mode === 'sqa' || session.mode === 'founder' || session.mode === 'full' || session.status !== 'running') return;
 	if (state.shownRunningPlan === session.id) return;
 	state.shownRunningPlan = session.id;
 	activateDetailTab($('tab-plan'));
@@ -2475,7 +2485,7 @@ async function openFeedbackModal() {
 	const duration = Number.isFinite(session.completedAt) && Number.isFinite(session.startedAt)
 		? formatClock((session.completedAt - session.startedAt - (Number.isFinite(session.pausedSeconds) ? session.pausedSeconds * 1000 : 0)) / 1000)
 		: null;
-	const modeLabel = session.mode === 'sqa' ? 'Compliance Test' : session.mode === 'founder' ? 'Founder Review' : 'Test Run';
+	const modeLabel = session.mode === 'sqa' ? 'Compliance Test' : session.mode === 'founder' ? 'Founder Review' : session.mode === 'full' ? 'Full Review' : 'Test Run';
 	const bits = [`${modeLabel}: ${session.id.slice(0, 8)}`];
 	if (session.targetUrl) bits.push(String(session.targetUrl));
 	bits.push(failed ? 'Status: Failed' : 'Status: Completed');
@@ -4007,7 +4017,35 @@ function renderCoverageSelection(session) {
 	return wrap;
 }
 
+/** Actions of the Full review view: open a part, download the combined report. */
+function fullReviewActions() {
+	return {
+		openRun: id => { void selectSession(id).catch(fail); },
+		downloadMarkdown: async () => {
+			try {
+				const markdownText = await apiText(`/sessions/${state.sessionId}/report.md`);
+				const url = URL.createObjectURL(new Blob([markdownText], { type: 'text/markdown;charset=utf-8' }));
+				const save = document.createElement('a');
+				save.href = url;
+				save.download = 'qase-full-review.md';
+				document.body.append(save);
+				save.click();
+				save.remove();
+				window.setTimeout(() => URL.revokeObjectURL(url), 0);
+			} catch (error) {
+				exportError(error, 'The report download failed.');
+			}
+		}
+	};
+}
+
 function renderReport() {
+	if (state.session?.mode === 'full') {
+		const open = new Set([...el.reportView.querySelectorAll('details[open] summary')].map(item => item.closest('.fr-issue')?.querySelector('.fr-issue-title')?.textContent));
+		el.reportView.replaceChildren(renderFullReview(state.session, fullReviewActions()));
+		for (const details of el.reportView.querySelectorAll('.fr-issue details')) if (open.has(details.closest('.fr-issue')?.querySelector('.fr-issue-title')?.textContent)) details.open = true;
+		return;
+	}
 	if (state.session?.mode === 'founder') {
 		el.reportView.replaceChildren();
 		founderView.renderReportTab();
@@ -4809,6 +4847,14 @@ function handleEvent(event) {
 			renderHeader();
 			renderSqa();
 			if (event.type === 'sqa.created') void refreshRuns();
+			break;
+
+		case 'full_review.state':
+			session.mode = 'full';
+			if (event.fullReview) session.fullReview = event.fullReview;
+			renderHeader();
+			renderReport();
+			if (event.fullReview?.finalizedAt) void refreshRuns();
 			break;
 
 		case 'founder.created':
@@ -5643,7 +5689,7 @@ function showQaStartPage() {
 	qaUi.testsState.textContent = 'Loading standard tests…';
 	qaUi.submit.dataset.busy = 'false';
 	qaUi.submit.disabled = true;
-	qaUi.submit.textContent = 'Start QA test';
+	qaUi.submit.textContent = $('qa-full-review')?.checked ? 'Start Full review' : 'Start QA test';
 	$('qa-customize').open = false;
 	// form.reset() restores the confirmation checkbox, but a stale custom
 	// validity from a previous open must be cleared explicitly.
@@ -5841,6 +5887,14 @@ if (qaUi.dialog) {
 		refreshQaSelection();
 	};
 
+	// Full review includes compliance and the Founder review, so their separate follow-ups step aside.
+	$('qa-full-review')?.addEventListener('change', () => {
+		const on = $('qa-full-review').checked;
+		$('qa-full-review-options').hidden = !on;
+		for (const id of ['qa-founder-mode', 'qa-compliance']) { const box = $(id); if (box) { box.disabled = on; if (on) box.checked = false; } }
+		qaUi.submit.textContent = on ? 'Start Full review' : 'Start QA test';
+	});
+
 	qaUi.form.onsubmit = async event => {
 		event.preventDefault();
 		if (qaUi.submit.dataset.busy === 'true') return;
@@ -5913,6 +5967,41 @@ if (qaUi.dialog) {
 			return;
 		}
 		const testAccount = accountUser ? { username: accountUser, password: accountPassword, loginUrl: $('qa-account-login-url')?.value.trim() || undefined, authorized: true } : undefined;
+		// Full review: QA, compliance and Founder review in one run with one combined report.
+		if ($('qa-full-review')?.checked) {
+			if (!$('qa-full-authorized')?.checked) { setQaFormError('Confirm that you are allowed to test and review this product.'); $('qa-full-authorized')?.focus(); return; }
+			qaUi.submit.dataset.busy = 'true';
+			qaUi.submit.disabled = true;
+			qaUi.submit.textContent = 'Starting…';
+			try {
+				const hybridOptions = hybridLaunchOptions({ config: state.config, mode: qaUi.executionMode?.value, envIds: selectedEnvIds, configurations: qaMatrixState.index });
+				const text = id => $(id)?.value.trim() || undefined;
+				const parent = await api('/full-review/sessions', { method: 'POST', body: JSON.stringify({
+					targetUrl, authorizationConfirmed: true, device, deviceLandscape,
+					environmentId: hybridOptions?.environmentId ?? selectedEnvIds[0], ...(hybridOptions?.engine ? { engine: hybridOptions.engine } : {}),
+					...(testAccount ? { testAccount } : {}),
+					qa: { selectedTests, securityAuthorization, scopeSelection: scopeValues, testCaseId: qaUi._testCaseId, allowTestWrites: $('qa-allow-test-writes')?.checked === true, kickoffText, ...(hybridOptions ? { qaExecutionMode: 'hybrid' } : {}) },
+					sqa: { regions: text('qa-full-regions') },
+					founder: { brief: { goals: text('qa-full-goals'), audience: text('qa-full-audience') } }
+				}) });
+				for (const id of ['qa-account-username', 'qa-account-password', 'qa-account-login-url', 'qa-full-regions', 'qa-full-goals', 'qa-full-audience']) { const input = $(id); if (input) input.value = ''; }
+				$('qa-account-consent').checked = false;
+				qaUi.targetUrl.value = ''; $('qa-goal').value = '';
+				closeQaStart({ updateRoute: false });
+				void markOnboarded();
+				await selectSession(parent.id);
+				void refreshRuns();
+				toast('Full review started: QA, compliance and Founder review.');
+			} catch (error) {
+				setQaFormError(error instanceof Error ? error.message : String(error));
+			} finally {
+				qaUi.submit.dataset.busy = 'false';
+				qaUi.submit.disabled = false;
+				qaUi.submit.textContent = $('qa-full-review')?.checked ? 'Start Full review' : 'Start QA test';
+				syncQaSubmitState();
+			}
+			return;
+		}
 		// Exactly one request and one item. No parent runs, batches or version fan-out.
 		qaUi.submit.dataset.busy = 'true';
 		qaUi.submit.disabled = true;
@@ -6632,6 +6721,10 @@ async function applyPageRoute(route) {
 					const finished = state.session?.report && !['running', 'awaiting_input'].includes(state.session?.status);
 					activateDetailTab(finished ? $('tab-report') : $('tab-plan'));
 					setWorkspaceView(matchMedia('(max-width: 720px)').matches && state.session?.status === 'running' && !state.session.pendingQuestion ? 'browser' : 'agent');
+				} else if (isFullReviewRun(state.session)) {
+					// A Full review has no browser of its own: its Report tab shows the three parts.
+					activateDetailTab($('tab-report'));
+					setWorkspaceView('agent');
 				} else if (matchMedia('(max-width: 720px)').matches && state.session?.status === 'running') setWorkspaceView('browser');
 				else if (matchMedia('(max-width: 720px)').matches) setWorkspaceView('agent');
 				else if (document.body.dataset.workspaceView === 'runs') setWorkspaceView('agent');

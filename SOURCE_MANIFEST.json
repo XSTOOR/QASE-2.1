@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "releaseId": "qase-2026-12-05-qa-revalidation-r41",
+  "releaseId": "qase-2026-12-09-full-review-r42",
   "files": [
     {
       "path": ".dockerignore",
@@ -88,7 +88,7 @@
     },
     {
       "path": "Dockerfile",
-      "sha256": "9b749f2ce3a958cb8e08a60276c4e4cd5901d634958bf8229918bedf59aa9798"
+      "sha256": "005daf0d0225f8fedcdf123d63731b4ba7caf8bcd754c6291e7067f8d9f97037"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -163,6 +163,10 @@
       "sha256": "bafcd29a3e941e9c7ec1ef5c2027a1ff0ccdb6ae26a5799f87c3f46f9c419391"
     },
     {
+      "path": "docs/FULL-REVIEW.md",
+      "sha256": "45f8084dc6035f512a810fffc8341793aa9e5c84b083aa016d94e6734589046c"
+    },
+    {
       "path": "docs/jev-integration.md",
       "sha256": "c8480723121a7f01d3b142db0cb62da6fe27d827ef97afdc60243cb04a9b751c"
     },
@@ -180,7 +184,7 @@
     },
     {
       "path": "docs/QA-HANDOVER.md",
-      "sha256": "f0e97bb5063bf9dddf1cc8a1ea02236c175d51b97d0c5c3a4c86c7d300412f5a"
+      "sha256": "cffb1dcadb275af22668d5a48a7cbe3629998d0de5ab7f1d46cf4c9e9f790305"
     },
     {
       "path": "docs/smtp-password-reset-setup.md",
@@ -248,7 +252,7 @@
     },
     {
       "path": "public/app.js",
-      "sha256": "6ef9defafc4141021f0e77402d532bf6c9609ae8967f12a0f8e2b22336c3dee6"
+      "sha256": "12426c40431b4e8084fd37ffc994a7da8ed5d3af9a2fd4a690ec336a10615ec7"
     },
     {
       "path": "public/auth.css",
@@ -467,6 +471,18 @@
       "sha256": "07a28ea76302632b4ef0dc60cdb8acfaabdf21a093c7e4c1d32e35b951f995dc"
     },
     {
+      "path": "public/fullReview.css",
+      "sha256": "775890434e1be892df9c9c87f8a815cf02fd58210d571f74214707f5d342914e"
+    },
+    {
+      "path": "public/fullReviewView.js",
+      "sha256": "01b803865298d70f237aa2ab2af46f343f914a1661d58264c9d6b21fc0ac359b"
+    },
+    {
+      "path": "public/fullReviewView.test.js",
+      "sha256": "55d59fe3af7f2fb2451030e45136d4cf5b6b6976a4c9cc22b3bcf72f488d5971"
+    },
+    {
       "path": "public/hybridQaView.js",
       "sha256": "7ef20fa6ee69f081c68c6575f02e65c0f4e2ffd66471b8c28df51c892a144753"
     },
@@ -476,7 +492,7 @@
     },
     {
       "path": "public/index.html",
-      "sha256": "341f3d2d55f6b9c7882ef2e9b3d939042deecfa11be673855e9635f66f7d0bcb"
+      "sha256": "ac7553fd9473d9a6ee8d93e1daf707431e6e29db2c24a61898815d1b25f827e0"
     },
     {
       "path": "public/jevExecutionView.js",
@@ -696,7 +712,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "86ef04820a08fd0cdb10b3e358d768456a3a80ae2aad5eb0512540fd0a901cb2"
+      "sha256": "926159fd6642a258cef84287a8883cd80df01f03ed2a8706d2685bebdf3b7836"
     },
     {
       "path": "public/renderHealth.js",
@@ -756,7 +772,7 @@
     },
     {
       "path": "public/runCard.js",
-      "sha256": "20fd8131036cbc470d849a53cbd8bd3cd9a3c66f6da2388813642494121c9b48"
+      "sha256": "66030c0831c0207a8bf860b5e05b187e1e41e634d47cd311d04a7ef02454e2f5"
     },
     {
       "path": "public/runCard.test.js",
@@ -1144,11 +1160,11 @@
     },
     {
       "path": "server/app.js",
-      "sha256": "90c81f43ce4d9fa54a3f6920f6408ca29b2163d2ee13fc68c6203460a5ae6035"
+      "sha256": "52b488523eb591bda593d2a3bcc2c318381e2bbda5480deb8ef6c815804a7835"
     },
     {
       "path": "server/app.test.js",
-      "sha256": "e6e750436d6b50dd4bccc01c256029bbe863531a766f2544654bfb22d70e70d5"
+      "sha256": "9463f4ddb3b3c091d63d6d34f938e211b649191da0f759d8da83edbf1a8c8977"
     },
     {
       "path": "server/appQaSelection.js",
@@ -1707,6 +1723,22 @@
       "sha256": "759a361bfec41ecfb6d6585ba346e56200968382cfab0f5d9510767bd6925f7d"
     },
     {
+      "path": "server/fullReview/coordinator.js",
+      "sha256": "74b9863a6b58f6434479766ab633bce0634e586f5508dcbffa4f75853350dc06"
+    },
+    {
+      "path": "server/fullReview/fullReview.test.js",
+      "sha256": "b7992d70a5aaf640e5af3ec2d4e88ad4ce078f8f37bc331260389b89163ec6bb"
+    },
+    {
+      "path": "server/fullReview/report.js",
+      "sha256": "0ec091338ea2f2101a07f2ccd4a2cb48eacfc70aa4ea9e23c7dcd72feb21bd75"
+    },
+    {
+      "path": "server/fullReview/state.js",
+      "sha256": "7a4c69ad0e1b43e2622fe298f90c8d099a372046e4e74e59e0cec6eefda42fc1"
+    },
+    {
       "path": "server/governanceCommand.js",
       "sha256": "f98d34870ecb786de15ef3668ce4607a1b5e5c1036f7ba2ffb5aec6bce200f5d"
     },
@@ -1956,7 +1988,7 @@
     },
     {
       "path": "server/postgres/migrations.test.js",
-      "sha256": "93741344fd94646a894553267c1be1cc390eff5cb8e290e849b90edc8f2309b2"
+      "sha256": "1ebe0edd6f4097d208fe316693fb7bb7070b5ac599c9bbf8ec7d51fbfbde1781"
     },
     {
       "path": "server/postgres/migrations/001_identity_tenancy.sql",
@@ -2139,6 +2171,10 @@
       "sha256": "40ebf54a0dc82c8779769a508f7b077813a5ee3cdf8e66e002bc2bb71a386e89"
     },
     {
+      "path": "server/postgres/migrations/046_full_review.sql",
+      "sha256": "1fa9011dcf6c527148e6a43d8579f1715bbd25134cb6a531134221f067afffb1"
+    },
+    {
       "path": "server/postgres/pool.js",
       "sha256": "2f158f04b0dbd81d75339ebd3f61713b9b4b80d37f4e51905ab5b86b7768d396"
     },
@@ -2160,7 +2196,7 @@
     },
     {
       "path": "server/postgres/runRepository.js",
-      "sha256": "bb809701b6bfffb5d8bedd131ede7ff243b15d04b9d8537b41e4ef78ab5a8f07"
+      "sha256": "a8244473a1e4eb8a02eefbe642d8425447d93f96c4401149ad7105713fd8b790"
     },
     {
       "path": "server/postgres/runRepository.test.js",
@@ -2180,7 +2216,7 @@
     },
     {
       "path": "server/postgresServices.js",
-      "sha256": "4e61634a36f8a51dbf53ed6d1aa6bd90184fd651d4e4438659b094c8a8f320d7"
+      "sha256": "ee004719f7d67d704ece55201f8a6eae3dfc242201de67f580cbe18bbe9621b5"
     },
     {
       "path": "server/postgresServices.test.js",
@@ -2684,7 +2720,7 @@
     },
     {
       "path": "server/store.js",
-      "sha256": "fd3d1d4d0d54b1214784925a5be535c7680f2c9209f5c41ad6057f5d35d98f5f"
+      "sha256": "a63f38ea45b613376c47cc39c72166b075115a27a9258ab46c87d080f82fa1a3"
     },
     {
       "path": "server/store.test.js",

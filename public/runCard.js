@@ -13,7 +13,9 @@ export function runCardDetails(run, profiles = []) {
  const completed = Math.min(total, Math.max(0, Number.isFinite(rawCompleted) ? Math.floor(rawCompleted) : 0));
  return {
   environment: environment + (environment && run.deviceLandscape ? ' · Landscape' : ''),
-  mode: run.mode === 'founder' ? 'Founder' : run.mode === 'sqa' ? 'Compliance' : 'Test',
+  mode: run.mode === 'full' ? 'Full review' : run.mode === 'founder' ? 'Founder' : run.mode === 'sqa' ? 'Compliance' : 'Test',
+  // A part of a Full review links back to it; the review itself counts its parts' findings in its report.
+  ...(run.parentRunId ? { parentRunId: run.parentRunId } : {}),
   findings: Number.isFinite(run.findingCount) ? Math.max(0, Math.floor(run.findingCount)) : 0,
   total, completed, percent: total ? Math.round(completed / total * 100) : 0
  };

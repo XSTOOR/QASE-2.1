@@ -25,6 +25,7 @@
 <link rel="stylesheet" href="qaConversation.css?v=20261124-1">
 <link rel="stylesheet" href="sqaCompliance.css?v=20261129-1">
 <link rel="stylesheet" href="fieldManual.css?v=20261124-1">
+<link rel="stylesheet" href="fullReview.css?v=20261209-1">
 <link rel="stylesheet" href="polish.css?v=20261203-3">
 <link rel="stylesheet" href="tokenMeter.css?v=20261201-1">
 <link rel="icon" type="image/svg+xml" href="qase-mark.svg">
@@ -1095,10 +1096,18 @@
       <fieldset class="qa-optional-fieldset">
         <legend>Optional choices</legend>
         <div class="scope-options" id="qa-optional-options">
+          <label class="check"><input id="qa-full-review" type="checkbox" aria-describedby="qa-full-review-help"><span>Full review: QA, compliance and Founder review in one run</span></label>
           <label class="check"><input id="qa-founder-mode" type="checkbox"><span>Founder Mode</span></label>
           <label class="check"><input id="qa-compliance" type="checkbox"><span>Compliance (SQA assessment)</span></label>
         </div>
-        <small>Both are optional. When checked, the corresponding review flow opens after this QA run starts — prefilled with the same target, and you confirm before anything runs.</small>
+        <div class="qa-full-review" id="qa-full-review-options" hidden>
+          <p id="qa-full-review-help">QASE runs this QA test, a compliance assessment and a Founder review on the same product, asks for a test account once, and gives you one combined report. It takes about as long as the longest part and uses about as many tokens as the three runs together.</p>
+          <label class="field"><span>Where is the product sold or used?<span class="field-hint">optional, for compliance</span></span><input id="qa-full-regions" type="text" maxlength="200" placeholder="e.g. US and EU"></label>
+          <label class="field"><span>What should the product achieve?<span class="field-hint">optional, for the Founder review</span></span><input id="qa-full-goals" type="text" maxlength="500" placeholder="e.g. More free-trial sign-ups"></label>
+          <label class="field"><span>Who are its customers?<span class="field-hint">optional</span></span><input id="qa-full-audience" type="text" maxlength="300" placeholder="e.g. Small marketing agencies"></label>
+          <label class="check"><input id="qa-full-authorized" type="checkbox"><span>I'm allowed to test and review this product</span></label>
+        </div>
+        <small>All optional. Founder Mode and Compliance on their own open their own launcher after this QA run starts, prefilled with the same target.</small>
       </fieldset>
       <fieldset class="sqa-fieldset qa-tests-fieldset" id="qa-tests-fieldset" disabled>
         <legend>Tests</legend>
@@ -1813,6 +1822,6 @@
   </div>
 </dialog>
 <script src="entry.js?v=20261014-6" type="module"></script>
-<script src="app.js?v=20261203-4" type="module"></script>
+<script src="app.js?v=20261209-1" type="module"></script>
 </body>
 </html>

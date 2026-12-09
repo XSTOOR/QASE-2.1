@@ -3,6 +3,8 @@
 Status of QASE's QA mode at handover, what was validated and how, and what is still open.
 Branch: `qa-agent-upgrade-2026-11-24`. Engine details: [QA-ENGINE.md](QA-ENGINE.md).
 
+**Update 9 Dec 2026:** the Full review (QA, compliance and Founder review in one run, with one combined report) is on the branch `full-review-2026-12-09`. See [FULL-REVIEW.md](FULL-REVIEW.md). The state before it is tagged `qase-r41-before-full-review` and kept on `backup/qa-agent-r41`.
+
 ## Validation results
 
 | Check | Result |
