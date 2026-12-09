@@ -54,3 +54,6 @@
 .qa-full-review .field { display: grid; gap: 6px; font-weight: 500; }
 .qa-full-review .field span.field-hint { display: inline; font-weight: 400; color: var(--text-muted); margin-left: 4px; }
 #qa-optional-options .check:has(input:disabled) { opacity: 0.5; }
+@media (max-width: 640px) {
+	body.studio-workspace #qa-start .qe-mode-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

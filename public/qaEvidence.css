@@ -1,6 +1,6 @@
 body.studio-workspace #qa-start .qe-mode-picker {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
   padding: 0 0 20px;
   border-bottom: 1px solid var(--border);

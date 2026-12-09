@@ -25,7 +25,7 @@
 <link rel="stylesheet" href="qaConversation.css?v=20261124-1">
 <link rel="stylesheet" href="sqaCompliance.css?v=20261129-1">
 <link rel="stylesheet" href="fieldManual.css?v=20261124-1">
-<link rel="stylesheet" href="fullReview.css?v=20261209-1">
+<link rel="stylesheet" href="fullReview.css?v=20261210-1">
 <link rel="stylesheet" href="polish.css?v=20261203-3">
 <link rel="stylesheet" href="tokenMeter.css?v=20261201-1">
 <link rel="icon" type="image/svg+xml" href="qase-mark.svg">
@@ -960,9 +960,10 @@
       <div class="route-page-content" id="qa-page-content">
       <section class="journey-step" data-journey-panel="0" aria-labelledby="journey-website-title">
       <div class="qe-mode-picker" role="group" aria-label="Test mode">
-        <span class="qe-mode-current" aria-current="true"><strong>QA test</strong><small>Verify browser workflows</small></span>
+        <button type="button" class="qe-mode-current" id="qa-launch-qa" aria-pressed="true"><strong>QA test</strong><small>Verify browser workflows</small></button>
         <button type="button" id="qa-launch-sqa"><strong>Compliance test</strong><small>Standards and laws that apply</small></button>
         <button type="button" id="qa-launch-founder"><strong>Founder review</strong><small>Business advice to win users</small></button>
+        <button type="button" id="qa-launch-full" aria-pressed="false"><strong>Full review</strong><small>All three in one run</small></button>
       </div>
       <h2 id="journey-website-title" tabindex="-1">Test a user journey</h2>
       <label class="field">
@@ -971,6 +972,13 @@
         <small><button type="button" class="link-btn" id="qa-demo-fill">Use the demo site</button></small>
       </label>
       <label class="field journey-goal"><span>What should work? <small>Optional</small></span><textarea id="qa-goal" rows="2" maxlength="2000" placeholder="From Solutions, open Pricing. The page should show “Plans and pricing.”"></textarea><small>Include the steps and the expected result. To check a menu transition on the target page, add a line like “Menu motion: Menu” using the button’s exact name.</small></label>
+      <div class="qa-full-review" id="qa-full-review-options" hidden>
+        <p id="qa-full-review-help">QASE runs this QA test, a compliance assessment and a Founder review on the same product, asks for a test account once, and gives you one combined report. It takes about as long as the longest part and uses about as many tokens as the three runs together.</p>
+        <label class="field"><span>Where is the product sold or used?<span class="field-hint">optional, for compliance</span></span><input id="qa-full-regions" type="text" maxlength="200" placeholder="e.g. US and EU"></label>
+        <label class="field"><span>What should the product achieve?<span class="field-hint">optional, for the Founder review</span></span><input id="qa-full-goals" type="text" maxlength="500" placeholder="e.g. More free-trial sign-ups"></label>
+        <label class="field"><span>Who are its customers?<span class="field-hint">optional</span></span><input id="qa-full-audience" type="text" maxlength="300" placeholder="e.g. Small marketing agencies"></label>
+        <label class="check"><input id="qa-full-authorized" type="checkbox"><span>I'm allowed to test and review this product</span></label>
+      </div>
       <div class="qa-recommended">
         <h3>First time testing this app?</h3>
         <p>Start with navigation, links, responsive layout, browser errors, media and basic accessibility.</p>
@@ -1099,13 +1107,6 @@
           <label class="check"><input id="qa-full-review" type="checkbox" aria-describedby="qa-full-review-help"><span>Full review: QA, compliance and Founder review in one run</span></label>
           <label class="check"><input id="qa-founder-mode" type="checkbox"><span>Founder Mode</span></label>
           <label class="check"><input id="qa-compliance" type="checkbox"><span>Compliance (SQA assessment)</span></label>
-        </div>
-        <div class="qa-full-review" id="qa-full-review-options" hidden>
-          <p id="qa-full-review-help">QASE runs this QA test, a compliance assessment and a Founder review on the same product, asks for a test account once, and gives you one combined report. It takes about as long as the longest part and uses about as many tokens as the three runs together.</p>
-          <label class="field"><span>Where is the product sold or used?<span class="field-hint">optional, for compliance</span></span><input id="qa-full-regions" type="text" maxlength="200" placeholder="e.g. US and EU"></label>
-          <label class="field"><span>What should the product achieve?<span class="field-hint">optional, for the Founder review</span></span><input id="qa-full-goals" type="text" maxlength="500" placeholder="e.g. More free-trial sign-ups"></label>
-          <label class="field"><span>Who are its customers?<span class="field-hint">optional</span></span><input id="qa-full-audience" type="text" maxlength="300" placeholder="e.g. Small marketing agencies"></label>
-          <label class="check"><input id="qa-full-authorized" type="checkbox"><span>I'm allowed to test and review this product</span></label>
         </div>
         <small>All optional. Founder Mode and Compliance on their own open their own launcher after this QA run starts, prefilled with the same target.</small>
       </fieldset>
@@ -1822,6 +1823,6 @@
   </div>
 </dialog>
 <script src="entry.js?v=20261014-6" type="module"></script>
-<script src="app.js?v=20261209-1" type="module"></script>
+<script src="app.js?v=20261210-1" type="module"></script>
 </body>
 </html>

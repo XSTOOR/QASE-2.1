@@ -5888,12 +5888,23 @@ if (qaUi.dialog) {
 	};
 
 	// Full review includes compliance and the Founder review, so their separate follow-ups step aside.
-	$('qa-full-review')?.addEventListener('change', () => {
+	// It is chosen from the mode picker (the fourth card) or under Optional choices; both stay in step.
+	function applyFullReviewMode() {
 		const on = $('qa-full-review').checked;
 		$('qa-full-review-options').hidden = !on;
 		for (const id of ['qa-founder-mode', 'qa-compliance']) { const box = $(id); if (box) { box.disabled = on; if (on) box.checked = false; } }
 		qaUi.submit.textContent = on ? 'Start Full review' : 'Start QA test';
-	});
+		for (const [id, current] of [['qa-launch-qa', !on], ['qa-launch-full', on]]) {
+			const card = $(id);
+			card?.classList.toggle('qe-mode-current', current);
+			card?.setAttribute('aria-pressed', String(current));
+		}
+		const heading = $('journey-website-title');
+		if (heading) heading.textContent = on ? 'Review the whole product' : 'Test a user journey';
+	}
+	$('qa-full-review')?.addEventListener('change', applyFullReviewMode);
+	$('qa-launch-full')?.addEventListener('click', () => { $('qa-full-review').checked = true; applyFullReviewMode(); qaUi.targetUrl?.focus(); });
+	$('qa-launch-qa')?.addEventListener('click', () => { $('qa-full-review').checked = false; applyFullReviewMode(); });
 
 	qaUi.form.onsubmit = async event => {
 		event.preventDefault();
