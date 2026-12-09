@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { normalizeFounderState } from './founder/state.js';
+import { normalizeFullReviewState } from './fullReview/state.js';
 import { invalidTransition, recordLifecyclePhase } from './runLifecycle.js';
 import { DEFAULT_DEVICE_ID, isDeviceId } from './deviceProfiles.js';
 import { isEngineId } from './browserEngines.js';
@@ -175,8 +176,13 @@ export function loadSessions() {
 	try {
 		const raw = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
 		for (const session of Array.isArray(raw) ? raw : []) {
-			session.mode = session.mode === 'sqa' || session.mode === 'founder' ? session.mode : 'qa';
-			if (session.mode === 'qa') {
+			session.mode = ['sqa', 'founder', 'full'].includes(session.mode) ? session.mode : 'qa';
+			if (session.mode === 'full') {
+				// A Full review owns no engine state: only its children list and combined report.
+				delete session.sqa;
+				delete session.founder;
+				session.fullReview = normalizeFullReviewState(session.fullReview);
+			} else if (session.mode === 'qa') {
 				delete session.sqa;
 				delete session.founder;
 			} else if (session.mode === 'sqa') {
@@ -400,7 +406,7 @@ export function listSessions({ limit = 100, ownerUserId, unbounded = false } = {
 			id: session.id,
 			title: session.title,
 			status: session.status,
-			mode: session.mode === 'sqa' || session.mode === 'founder' ? session.mode : 'qa',
+			mode: ['sqa', 'founder', 'full'].includes(session.mode) ? session.mode : 'qa',
 			targetUrl: session.targetUrl,
 			device: isDeviceId(session.device) ? session.device : DEFAULT_DEVICE_ID,
 			deviceLandscape: session.deviceLandscape === true,
@@ -424,6 +430,8 @@ export function listSessions({ limit = 100, ownerUserId, unbounded = false } = {
 			messageCount: session.messages.length,
 			...(session.report?.verdict ? { reportVerdict: session.report.verdict } : {}),
 			...(session.mode === 'sqa' && session.sqa?.assessment?.verdict ? { sqaVerdict: session.sqa.assessment.verdict } : {}),
+			...(session.mode === 'full' && session.fullReview ? { fullReview: { overall: session.fullReview.report?.overall, children: (session.fullReview.children ?? []).map(({ mode, sessionId, status, phase }) => ({ mode, sessionId, status, phase })) } } : {}),
+			...(typeof session.parentRunId === 'string' ? { parentRunId: session.parentRunId } : {}),
 			...(session.qaExecutionMode === 'hybrid' && session.report?.notCovered?.length ? { coverageIncomplete: true } : {}),
 			// Plan progress for the sidebar card — derived, never stored.
 			todoTotal: Array.isArray(session.todos) ? session.todos.length : 0,

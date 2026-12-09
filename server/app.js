@@ -48,6 +48,9 @@ import { getConfig } from './config.js';
 import { renderReportPdf } from './reportPdf.js';
 import { buildAllFixPromptsMarkdown } from './fixPromptBuilder.js';
 import { PublicInputError, publicInput } from './publicErrors.js';
+import { createFullReviewCoordinator } from './fullReview/coordinator.js';
+import { createFullReviewState, fullReviewConcurrency, MODE_LABEL } from './fullReview/state.js';
+import { buildFullReviewMarkdown } from './fullReview/report.js';
 import { recordEvent, summarize, durationBucket } from './analytics.js';
 import {
 	AuthError,
@@ -1884,57 +1887,63 @@ export function createApplication(options = {}) {
 		response.status(204).end();
 	});
 
+	/**
+	 * Creates a QA run from launcher input; Full review creates its QA part with it.
+	 * Throws PublicInputError for input the person must fix.
+	 */
+	async function createQaSession(request) {
+		const device = isDeviceId(request.body?.device) ? request.body.device : DEFAULT_DEVICE_ID;
+		const deviceLandscape = request.body?.deviceLandscape === true;
+		if (request.body?.engine !== undefined && !isEngineId(request.body.engine)) {
+			throw new PublicInputError(`Unsupported browser engine "${String(request.body.engine)}". Choose chromium, firefox, or webkit.`, 400);
+		}
+		let selectedTests;
+		let securityAuthorization;
+		let testAccount;
+		try {
+			selectedTests = validateQaSelectedTests(request.body?.selectedTests);
+			securityAuthorization = validateSecurityAuthorization(request.body?.securityAuthorization, selectedTests);
+			// Every QA run uses the QA engine; the legacy field is accepted for old clients.
+			if (request.body?.qaExecutionMode !== undefined && !['hybrid', 'legacy'].includes(request.body.qaExecutionMode)) throw new Error('Unknown QA execution mode.');
+			if (request.body?.allowTestWrites !== undefined && typeof request.body.allowTestWrites !== 'boolean') throw new Error('Test-write authorization must be a boolean.');
+			testAccount = validateTestAccount(request.body?.testAccount);
+		} catch (error) {
+			throw new PublicInputError(error instanceof Error ? error.message : 'Invalid test selection.', 400);
+		}
+		const environment = await resolveEnvironmentForRun(services, request.body?.environmentId);
+		// The engine follows the selected browser (Safari → WebKit, Firefox →
+		// Gecko); an unrunnable selection fails here, before a run exists.
+		const testCase = await resolveTestCaseForRun(services, request.body?.testCaseId, environment?.envId);
+		const engine = await preflightQaRuntime({ environment, engine: request.body?.engine ?? 'chromium' });
+		const cohort = cohortFor(request.auth?.role).cohort;
+		const scopeSelection = normalizeQaScopeSelection(request.body?.scopeSelection);
+		const session = await services.runs.create(
+			engine === 'chromium' ? undefined : `QA — ${engine}`,
+			{
+				device, deviceLandscape, engine, ownerUserId: request.auth?.userId,
+				cohort, selectedTests, securityAuthorization, qaExecutionMode: 'hybrid',
+				...(scopeSelection ? { scopeSelection } : {}),
+				environmentId: environment?.envId,
+				environmentSnapshot: environment,
+				testCaseId: testCase?.caseNumber,
+				testCaseSnapshot: testCase,
+				...(scopeSelection ? { scopeSelection } : {})
+			}
+		);
+		session.hybrid = createQaState({ allowWrites: request.body?.allowTestWrites === true,
+			auth: testAccount ? { authorized: true, loginUrl: testAccount.loginUrl, expectedUrl: testAccount.expectedUrl } : undefined });
+		if (testAccount) {
+			await services.secrets.store(session.id, { QA_USERNAME: testAccount.username, QA_PASSWORD: testAccount.password });
+			session.secretNames = await services.secrets.names(session.id);
+		}
+		await services.runs.commit(session, 'hybrid.state', {});
+		track('run_created', { mode: session.mode, ...cohortFor(request.auth?.role) });
+		return session;
+	}
+
 	app.post('/api/sessions', async (request, response) => {
 		try {
-			const device = isDeviceId(request.body?.device) ? request.body.device : DEFAULT_DEVICE_ID;
-			const deviceLandscape = request.body?.deviceLandscape === true;
-			if (request.body?.engine !== undefined && !isEngineId(request.body.engine)) {
-				response.status(400).json({ error: `Unsupported browser engine "${String(request.body.engine)}". Choose chromium, firefox, or webkit.` });
-				return;
-			}
-			let selectedTests;
-			let securityAuthorization;
-			let testAccount;
-			try {
-				selectedTests = validateQaSelectedTests(request.body?.selectedTests);
-				securityAuthorization = validateSecurityAuthorization(request.body?.securityAuthorization, selectedTests);
-				// Every QA run uses the QA engine; the legacy field is accepted for old clients.
-				if (request.body?.qaExecutionMode !== undefined && !['hybrid', 'legacy'].includes(request.body.qaExecutionMode)) throw new Error('Unknown QA execution mode.');
-				if (request.body?.allowTestWrites !== undefined && typeof request.body.allowTestWrites !== 'boolean') throw new Error('Test-write authorization must be a boolean.');
-				testAccount = validateTestAccount(request.body?.testAccount);
-			} catch (error) {
-				response.status(400).json({ error: error instanceof Error ? error.message : 'Invalid test selection.' });
-				return;
-			}
-			const environment = await resolveEnvironmentForRun(services, request.body?.environmentId);
-			// The engine follows the selected browser (Safari → WebKit, Firefox →
-			// Gecko); an unrunnable selection fails here, before a run exists.
-			const testCase = await resolveTestCaseForRun(services, request.body?.testCaseId, environment?.envId);
-			const engine = await preflightQaRuntime({ environment, engine: request.body?.engine ?? 'chromium' });
-			const cohort = cohortFor(request.auth?.role).cohort;
-			const scopeSelection = normalizeQaScopeSelection(request.body?.scopeSelection);
-			const session = await services.runs.create(
-				engine === 'chromium' ? undefined : `QA — ${engine}`,
-				{
-					device, deviceLandscape, engine, ownerUserId: request.auth?.userId,
-					cohort, selectedTests, securityAuthorization, qaExecutionMode: 'hybrid',
-					...(scopeSelection ? { scopeSelection } : {}),
-					environmentId: environment?.envId,
-					environmentSnapshot: environment,
-					testCaseId: testCase?.caseNumber,
-					testCaseSnapshot: testCase,
-					...(scopeSelection ? { scopeSelection } : {})
-				}
-			);
-			session.hybrid = createQaState({ allowWrites: request.body?.allowTestWrites === true,
-				auth: testAccount ? { authorized: true, loginUrl: testAccount.loginUrl, expectedUrl: testAccount.expectedUrl } : undefined });
-			if (testAccount) {
-				await services.secrets.store(session.id, { QA_USERNAME: testAccount.username, QA_PASSWORD: testAccount.password });
-				session.secretNames = await services.secrets.names(session.id);
-			}
-			await services.runs.commit(session, 'hybrid.state', {});
-			track('run_created', { mode: session.mode, ...cohortFor(request.auth?.role) });
-			response.status(201).json(session);
+			response.status(201).json(await createQaSession(request));
 		} catch (error) {
 			safeErrorResponse(request, response, error);
 		}
@@ -1945,7 +1954,8 @@ export function createApplication(options = {}) {
 	 * that apply and tests them (server/sqa/). The run starts when the launcher
 	 * sends the target URL as the first message.
 	 */
-	app.post('/api/sqa/sessions', async (request, response) => {
+	/** Creates a compliance (SQA) run; Full review creates its compliance part with it. */
+	async function createSqaSession(request) {
 		let session;
 		try {
 			if (request.body?.authorizationConfirmed !== true) throw new PublicInputError('Confirm that you are allowed to test this product.', 422);
@@ -1983,27 +1993,30 @@ export function createApplication(options = {}) {
 				session.qaAuth = { authorized: true, loginUrl: testAccount.loginUrl, expectedUrl: testAccount.expectedUrl };
 			}
 			await services.runs.commit(session, 'sqa.created', { sqa: session.sqa });
-			response.status(201).json(session);
+			return session;
 		} catch (error) {
 			if (session) await services.runs.delete(session.id).catch(() => undefined);
+			throw error;
+		}
+	}
+
+	app.post('/api/sqa/sessions', async (request, response) => {
+		try {
+			response.status(201).json(await createSqaSession(request));
+		} catch (error) {
 			safeErrorResponse(request, response, error);
 		}
 	});
 
-	app.post('/api/founder/sessions', async (request, response) => {
+	/** Creates a Founder review run; Full review creates its Founder part with it. */
+	async function createFounderSession(request) {
 		let session;
 		try {
 			// Tenant and actor identity come from trusted per-instance context; only
 			// the review target and the owner's brief cross this boundary.
-			if (request.body?.authorizationConfirmed !== true) {
-				response.status(400).json({ error: 'Confirm that you are authorized to review this product.' });
-				return;
-			}
+			if (request.body?.authorizationConfirmed !== true) throw new PublicInputError('Confirm that you are authorized to review this product.', 400);
 			const targetUrl = (() => { try { const url = new URL(String(request.body?.targetUrl ?? '').trim()); return ['http:', 'https:'].includes(url.protocol) ? url.href : undefined; } catch { return undefined; } })();
-			if (!targetUrl) {
-				response.status(400).json({ error: 'Enter the product URL (http:// or https://).' });
-				return;
-			}
+			if (!targetUrl) throw new PublicInputError('Enter the product URL (http:// or https://).', 400);
 			const brief = normalizeBrief(request.body?.brief ?? {});
 			const name = String(request.body?.name ?? '').trim().slice(0, 120) || new URL(targetUrl).host;
 			const device = isDeviceId(request.body?.device) ? request.body.device : DEFAULT_DEVICE_ID;
@@ -2024,9 +2037,134 @@ export function createApplication(options = {}) {
 			session.environmentId = reviewEnvironment?.envId;
 			session.environmentSnapshot = reviewEnvironment;
 			await services.runs.commit(session, 'founder.created', { founder: session.founder, authorizedTargetUrl: targetUrl });
-			response.status(201).json(session);
+			return session;
 		} catch (error) {
 			if (session) await services.runs.delete(session.id).catch(() => undefined);
+			throw error;
+		}
+	}
+
+	app.post('/api/founder/sessions', async (request, response) => {
+		try {
+			response.status(201).json(await createFounderSession(request));
+		} catch (error) {
+			safeErrorResponse(request, response, error);
+		}
+	});
+
+	/* ── Full review: QA, compliance and Founder review in one run ── */
+
+	/**
+	 * Starts one part of a Full review the way the launcher starts a run: its
+	 * first message carries the target (QA's also carries the person's focus).
+	 * The reachability pre-flight already ran once for the whole review.
+	 */
+	async function beginChildRun(child, text, notes = []) {
+		const url = extractUrl(text);
+		await services.runs.addMessage(child, { role: 'user', text });
+		if (url && !child.targetUrl) {
+			child.targetUrl = url;
+			if (child.mode === 'founder' && child.founder?.scope?.target) { child.founder.scope.target.url = url; child.founder.updatedAt = new Date().toISOString(); }
+			await services.runs.commit(child, child.mode === 'founder' ? 'founder.target_bound' : 'session', { targetUrl: url, title: child.title, ...(child.mode === 'founder' ? { authorizedTargetUrl: url } : {}) });
+		}
+		for (const note of notes) await services.runs.addMessage(child, note);
+		await services.agent.ensureRuntime(child);
+		startTurn(child, { task: text });
+	}
+
+	/** A shared test account goes into the child's own vault; the child signs in without asking. */
+	async function shareAccountWithChild(child, account) {
+		await services.secrets.store(child.id, { QA_USERNAME: account.username, QA_PASSWORD: account.password });
+		child.secretNames = await services.secrets.names(child.id);
+		child.qaAuth = { ...(child.qaAuth ?? {}), authorized: true, ...(account.loginUrl ? { loginUrl: account.loginUrl } : {}) };
+		await services.runs.commit(child, 'secrets', { secretNames: child.secretNames });
+	}
+
+	/** Answers a child's account question from the Full review: use the stored account, or skip. */
+	async function answerChildCredentials(child, answer) {
+		if (answer.skip) return answerQaCredentials(child, { skip: true, text: 'Continue with the public pages only (chosen for the whole Full review).' });
+		const record = services.runs.liveFor?.(child.id) ?? services.agent.getLiveState?.(child.id);
+		child.qaAuth = { ...(child.qaAuth ?? {}), authorized: true, ...(answer.loginUrl ? { loginUrl: answer.loginUrl } : {}) };
+		await services.runs.addMessage(child, { role: 'user', kind: 'credentials', text: 'Using the test account shared for the whole Full review (stored encrypted for this run; never sent to the model).' });
+		if (typeof record?.qaAnswer === 'function') { record.qaAnswer({ credentials: { loginUrl: answer.loginUrl } }); return; }
+		child.pendingQuestion = undefined;
+		await services.runs.commit(child, 'question', { question: null });
+		startTurn(child, { task: 'resume' });
+	}
+
+	const fullReview = createFullReviewCoordinator({
+		runs: services.runs,
+		startChild: async (child, entry) => beginChildRun(child, entry.kickoff ?? child.targetUrl ?? '', entry.notes ?? []),
+		stopChild: async child => { await services.runs.commit(child, 'run.stop_requested'); await services.agent.stop(child.id); },
+		shareAccount: shareAccountWithChild,
+		answerChildCredentials,
+		answerChildBrief: (child, text) => answerFounderBrief(child, text),
+		log: (event, detail) => console.warn(`[full-review] ${event}`, detail)
+	});
+
+	/**
+	 * POST /api/full-review/sessions — one run that executes QA, compliance and
+	 * the Founder review on the same product. Body: { targetUrl,
+	 * authorizationConfirmed, environmentId, deviceLandscape, testAccount?,
+	 * qa: { selectedTests, securityAuthorization, scopeSelection, allowTestWrites,
+	 * kickoffText }, sqa: { focus, regions, context }, founder: { name, brief } }.
+	 */
+	app.post('/api/full-review/sessions', async (request, response) => {
+		const created = [];
+		try {
+			const body = request.body ?? {};
+			if (body.authorizationConfirmed !== true) throw new PublicInputError('Confirm that you are allowed to test and review this product.', 422);
+			const targetUrl = (() => { try { const url = new URL(String(body.targetUrl ?? '').trim()); return ['http:', 'https:'].includes(url.protocol) ? url.href : undefined; } catch { return undefined; } })();
+			if (!targetUrl) throw new PublicInputError('Enter the product URL (http:// or https://).', 422);
+			const testAccount = body.testAccount ? (() => { try { return validateTestAccount(body.testAccount); } catch (error) { throw new PublicInputError(error.message, 422); } })() : undefined;
+			const common = { environmentId: body.environmentId, deviceLandscape: body.deviceLandscape === true, ...(body.device ? { device: body.device } : {}), ...(body.engine ? { engine: body.engine } : {}) };
+			const as = extra => ({ ...request, auth: request.auth, body: { ...common, ...extra } });
+			const account = testAccount ? { testAccount: { ...testAccount, authorized: true } } : {};
+			const { testAccount: _ignored, ...qaInput } = body.qa ?? {};
+			const qa = await createQaSession(as({ ...qaInput, ...account }));
+			created.push(qa);
+			const sqa = await createSqaSession(as({ authorizationConfirmed: true, focus: body.sqa?.focus, regions: body.sqa?.regions, context: body.sqa?.context, ...account }));
+			created.push(sqa);
+			const founder = await createFounderSession(as({ authorizationConfirmed: true, targetUrl, name: body.founder?.name, brief: body.founder?.brief ?? {} }));
+			created.push(founder);
+			if (testAccount) await shareAccountWithChild(founder, testAccount);
+
+			const host = new URL(targetUrl).host;
+			const parent = await services.runs.create(`Full review — ${host}`, {
+				device: qa.device, deviceLandscape: qa.deviceLandscape, engine: qa.engine, ownerUserId: request.auth?.userId,
+				cohort: cohortFor(request.auth?.role).cohort, environmentId: qa.environmentId, environmentSnapshot: qa.environmentSnapshot
+			});
+			parent.mode = 'full';
+			parent.targetUrl = targetUrl;
+			parent.fullReview = createFullReviewState({ targetUrl, children: { qa: qa.id, sqa: sqa.id, founder: founder.id }, concurrency: fullReviewConcurrency(environment) });
+			const kickoff = typeof body.qa?.kickoffText === 'string' && body.qa.kickoffText.includes(targetUrl) ? body.qa.kickoffText.slice(0, 4000) : targetUrl;
+			for (const child of parent.fullReview.children) child.kickoff = child.mode === 'qa' ? kickoff : targetUrl;
+			for (const [mode, child] of [['qa', qa], ['sqa', sqa], ['founder', founder]]) {
+				child.title = `${host} · ${MODE_LABEL[mode]} (Full review)`;
+				child.parentRunId = parent.id;
+				await services.runs.commit(child, 'session', { title: child.title });
+			}
+			if (testAccount) parent.fullReview.signIn = { status: 'shared', ...(testAccount.loginUrl ? { loginUrl: testAccount.loginUrl } : {}) };
+
+			// One reachability pre-flight for all three parts.
+			try {
+				const probe = await (options.probeTargetReachability ?? probeTargetReachability)(targetUrl, { environment });
+				const note = !probe.ok && probe.unreachable
+					? { role: 'system', kind: 'warning', text: `Pre-flight check: ${targetUrl} is not reachable from this environment (${probe.reason}). If every navigation attempt fails, record the run as blocked by network conditions rather than filing a site-unreachable defect, unless you can independently verify the site is down for the public internet.` }
+					: probe.note === 'split-horizon-dns'
+						? { role: 'system', kind: 'warning', text: `Environment note: ${probe.detail} If a browser shows a certificate error or connection failure for this host, treat it as an environmental limitation, do not file it as a site defect, and state the limitation in the final report.` }
+						: undefined;
+				if (note) { for (const child of parent.fullReview.children) child.notes = [note]; await services.runs.addMessage(parent, note); }
+			} catch { /* pre-flight must never block a run */ }
+
+			await services.runs.addMessage(parent, { role: 'user', text: targetUrl });
+			await services.runs.commit(parent, 'full_review.state', { fullReview: parent.fullReview, checkpoint: true });
+			await services.runs.setStatus(parent, 'running', 'Starting the review');
+			track('run_created', { mode: 'full', ...cohortFor(request.auth?.role) });
+			fullReview.watch(parent);
+			response.status(201).json(parent);
+		} catch (error) {
+			for (const session of created) await services.runs.delete(session.id).catch(() => undefined);
 			safeErrorResponse(request, response, error);
 		}
 	});
@@ -2235,6 +2373,14 @@ export function createApplication(options = {}) {
 			response.status(400).json({ error: 'Message is empty.' });
 			return;
 		}
+		if (session.mode === 'full') {
+			// The Full review runs on its own; the only replies it takes are answers to a relayed question.
+			if (session.pendingQuestion?.kind === 'founder_brief') { await fullReview.answerBrief(session, /^skip/i.test(text) ? '' : text); response.json({ ok: true }); return; }
+			if (session.pendingQuestion?.kind === 'qa_credentials' && SKIP_REPLY.test(text)) { await fullReview.answerCredentials(session, { skip: true, text }); response.json({ ok: true }); return; }
+			if (session.pendingQuestion?.kind === 'qa_credentials') { response.status(400).json({ error: 'Share the test account with the secure sign-in card, or reply skip.' }); return; }
+			response.status(409).json({ error: 'A Full review runs on its own. Open one of its parts to follow it in detail.' });
+			return;
+		}
 		if (session.mode === 'founder' && session.pendingQuestion?.kind === 'founder_brief') {
 			await answerFounderBrief(session, text);
 			response.json({ ok: true });
@@ -2358,6 +2504,13 @@ export function createApplication(options = {}) {
 			response.status(400).json({ error: 'Answer is empty.' });
 			return;
 		}
+		if (session.mode === 'full') {
+			if (session.pendingQuestion.kind === 'qa_credentials') await fullReview.answerCredentials(session, { skip: true, text: answer.slice(0, 400) });
+			else if (session.pendingQuestion.kind === 'founder_brief') await fullReview.answerBrief(session, /^skip/i.test(answer) ? '' : answer);
+			else { response.status(409).json({ error: 'Answer this question in the part of the review that asked it.' }); return; }
+			response.json({ ok: true });
+			return;
+		}
 		if (['qa', 'sqa', 'founder'].includes(session.mode) && session.pendingQuestion.kind === 'qa_credentials') {
 			await answerQaCredentials(session, { skip: true, text: answer.slice(0, 400) });
 			response.json({ ok: true });
@@ -2387,7 +2540,7 @@ export function createApplication(options = {}) {
 			response.status(400).json({ error: 'No credentials supplied.' });
 			return;
 		}
-		if (['qa', 'sqa', 'founder'].includes(session.mode) && session.pendingQuestion.kind === 'qa_credentials') {
+		if (['qa', 'sqa', 'founder', 'full'].includes(session.mode) && session.pendingQuestion.kind === 'qa_credentials') {
 			let account;
 			try {
 				account = validateTestAccount({ username: fields.QA_USERNAME, password: fields.QA_PASSWORD, authorized: request.body?.authorizeLogin === true, loginUrl: request.body?.loginUrl || undefined });
@@ -2399,7 +2552,8 @@ export function createApplication(options = {}) {
 				response.status(400).json({ error: 'Provide both the username and the password, or choose Continue without signing in.' });
 				return;
 			}
-			await answerQaCredentials(session, { credentials: account });
+			if (session.mode === 'full') await fullReview.answerCredentials(session, { credentials: account });
+			else await answerQaCredentials(session, { credentials: account });
 			response.json({ ok: true, secretNames: ['QA_USERNAME', 'QA_PASSWORD'] });
 			return;
 		}
@@ -2435,6 +2589,7 @@ export function createApplication(options = {}) {
 	app.post('/api/sessions/:id/stop', async (request, response) => {
 		const session = await requireSession(request, response);
 		if (!session) return;
+		if (session.mode === 'full') { await fullReview.stop(session); response.json({ ok: true }); return; }
 		await services.runs.commit(session, 'run.stop_requested');
 		await services.agent.stop(session.id);
 		response.json({ ok: true });
@@ -2464,6 +2619,12 @@ export function createApplication(options = {}) {
 	app.get('/api/sessions/:id/report.md', async (request, response) => {
 		const session = await requireSession(request, response);
 		if (!session) return;
+		if (session.mode === 'full') {
+			const markdown = buildFullReviewMarkdown(session);
+			if (!markdown) { response.status(409).json({ error: 'The Full review has not finished yet.' }); return; }
+			response.set('Content-Type', 'text/markdown; charset=utf-8').set('Content-Disposition', `attachment; filename="full-review-${session.id.slice(0, 8)}.md"`).send(markdown);
+			return;
+		}
 		if (session.mode === 'sqa' && !session.report && !session.sqa?.assessment) {
 			response.status(409).json({ error: 'The compliance assessment has not finished yet.' });
 			return;
@@ -2829,12 +2990,31 @@ export function createApplication(options = {}) {
 		response.status(500).json({ error: 'Unexpected server error.' });
 	});
 
+	// A Full review outlives a server restart: its parts resume on their own,
+	// and the coordinator re-attaches to every review that has not finished.
+	async function resumeFullReviews() {
+		const all = typeof services.runs.listAll === 'function' ? await services.runs.listAll() : [];
+		let resumed = 0;
+		for (const summary of all ?? []) {
+			if (summary?.mode !== 'full') continue;
+			const parent = await (services.runs.getAny ?? services.runs.get).call(services.runs, summary.id).catch(() => undefined);
+			if (parent && !parent.fullReview?.finalizedAt && fullReview.watch(parent)) resumed++;
+		}
+		return resumed;
+	}
+	if (options.resumeFullReviews !== false) {
+		const timer = setTimeout(() => { void resumeFullReviews().catch(error => console.warn('[full-review] resume failed:', error?.message ?? error)); }, 1500);
+		timer.unref?.();
+	}
+
 	return {
 		app,
 		access,
 		demoEnabled,
 		services,
 		operations,
+		fullReview,
+		resumeFullReviews,
 		whenIdle: () => Promise.allSettled([...activeTurns])
 	};
 }

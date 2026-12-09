@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { MAX_FOUNDER_STATE_BYTES, normalizeFounderState } from '../founder/state.js';
+import { MAX_FULL_REVIEW_STATE_BYTES, normalizeFullReviewState } from '../fullReview/state.js';
 import { currentRequestActor } from '../requestActor.js';
 import { normalizeQaScopeSelection } from '../../public/qaScopeCatalog.js';
 import { hybridStorage, hydrateHybrid } from '../hybridPersistence.js';
@@ -65,6 +66,7 @@ const EVENT_CHILD_GROUPS = new Map([
 	['founder.created', Object.freeze([])],
 	['founder.state', Object.freeze([])],
 	['founder.target_bound', Object.freeze([])],
+	['full_review.state', Object.freeze([])],
 	['drytis.review.created', Object.freeze([])],
 	['drytis.review.start_requested', Object.freeze([])],
 	['drytis.review.start_completed', Object.freeze([])],
@@ -189,8 +191,13 @@ function requireRun(session) {
 	}
 	const mode = session.mode === undefined ? 'qa' : session.mode;
 	if (session.qaExecutionMode === 'hybrid') hybridStorage(session);
-	if (mode !== 'qa' && mode !== 'sqa' && mode !== 'founder') {
-		throw new TypeError('Run mode must be qa, sqa, or founder.');
+	if (mode !== 'qa' && mode !== 'sqa' && mode !== 'founder' && mode !== 'full') {
+		throw new TypeError('Run mode must be qa, sqa, founder, or full.');
+	}
+	if (mode === 'full') {
+		if (session.sqa !== undefined || session.founder !== undefined) throw new TypeError('A Full review run holds no SQA assessment or Founder review of its own.');
+		if (!session.fullReview || typeof session.fullReview !== 'object' || Array.isArray(session.fullReview)) throw new TypeError('A Full review run requires its review state.');
+		if (Buffer.byteLength(JSON.stringify(session.fullReview), 'utf8') >= MAX_FULL_REVIEW_STATE_BYTES) throw new TypeError('The Full review state exceeds the one-megabyte storage limit.');
 	}
 	if (mode === 'qa' && (session.sqa !== undefined || session.founder !== undefined)) {
 		throw new TypeError('A QA run cannot contain an SQA assessment or Founder review.');
@@ -236,7 +243,15 @@ function requireRun(session) {
 }
 
 function runMode(session) {
-	return session.mode === 'sqa' || session.mode === 'founder' ? session.mode : 'qa';
+	return ['sqa', 'founder', 'full'].includes(session.mode) ? session.mode : 'qa';
+}
+
+/** The Full review state lives in its own column, written in the same transaction as the run. */
+async function writeFullReview(client, tenant, session) {
+	await client.query(
+		'UPDATE qa_runs SET full_review = $4 WHERE organization_id = $1 AND project_id = $2 AND id = $3',
+		[tenant.organizationId, tenant.projectId, session.id, runMode(session) === 'full' ? JSON.stringify(session.fullReview) : null]
+	);
 }
 
 /**
@@ -513,7 +528,7 @@ function hydrateRun(row, children) {
 		createdAt: epoch(row.created_at),
 		updatedAt: epoch(row.updated_at),
 		status: row.status,
-		mode: row.run_mode === 'sqa' || row.run_mode === 'founder' ? row.run_mode : 'qa',
+		mode: ['sqa', 'founder', 'full'].includes(row.run_mode) ? row.run_mode : 'qa',
 		targetUrl: row.target_url ?? undefined,
 		engine: runEngine({ engine: row.engine }),
 		device: runDevice({ device: row.device }),
@@ -548,6 +563,9 @@ function hydrateRun(row, children) {
 	}
 	if (session.mode === 'founder') {
 		session.founder = normalizeFounderState(row.founder_assessment);
+	}
+	if (session.mode === 'full') {
+		session.fullReview = normalizeFullReviewState(row.full_review);
 	}
 	if (row.drytis_integration !== undefined && row.drytis_integration !== null) {
 		session.drytisIntegration = row.drytis_integration;
@@ -761,6 +779,7 @@ async function appendEvent(client, tenant, runId, sequence, event, createdAt) {
 		]
 	);
 	await replaceChildren(client, tenant, session, updatedAt);
+	if (runMode(session) === 'full') await writeFullReview(client, tenant, session);
 	await appendEvent(client, tenant, session.id, 1, event, event.createdAt);
 	return {
 		version: Number(result.rows[0].lock_version),
@@ -873,7 +892,7 @@ export function createPostgresRunRepository({
 		return transaction(async client => {
 			const scope = [tenant.organizationId, tenant.projectId];
 			const runs = await client.query(
-				`SELECT id, created_by_user_id, title, target_url, status, run_mode, sqa_profiles, sqa_assessment, founder_assessment, drytis_integration,
+				`SELECT id, created_by_user_id, title, target_url, status, run_mode, sqa_profiles, sqa_assessment, founder_assessment, full_review, drytis_integration,
 					pending_question, context_usage, token_usage, secret_names, engine, device, device_landscape, cohort, selected_tests, security_authorization, scope_selection, created_at, updated_at, lock_version,
 					environment_id, environment_snapshot, test_case_id, execution_level_actual, execution_provider_actual, runtime_facts, matrix_run_id, to_jsonb(qa_runs)->'hybrid_qa' AS hybrid_qa, ${TIMING_COLUMNS}
 				 FROM qa_runs
@@ -891,7 +910,7 @@ export function createPostgresRunRepository({
 		}
 		return transaction(async client => {
 			const result = await client.query(
-				`SELECT id, created_by_user_id, title, target_url, status, run_mode, sqa_profiles, sqa_assessment, founder_assessment, drytis_integration,
+				`SELECT id, created_by_user_id, title, target_url, status, run_mode, sqa_profiles, sqa_assessment, founder_assessment, full_review, drytis_integration,
 					pending_question, context_usage, token_usage, secret_names, engine, device, device_landscape, cohort, selected_tests, security_authorization, scope_selection, created_at, updated_at, lock_version,
 					environment_id, environment_snapshot, test_case_id, execution_level_actual, execution_provider_actual, runtime_facts, matrix_run_id, to_jsonb(qa_runs)->'hybrid_qa' AS hybrid_qa, ${TIMING_COLUMNS}
 				 FROM qa_runs
@@ -934,7 +953,7 @@ export function createPostgresRunRepository({
 				id: row.id,
 				title: row.title,
 				status: row.status,
-				mode: row.run_mode === 'sqa' || row.run_mode === 'founder' ? row.run_mode : 'qa',
+				mode: ['sqa', 'founder', 'full'].includes(row.run_mode) ? row.run_mode : 'qa',
 				targetUrl: row.target_url ?? undefined,
 				engine: runEngine({ engine: row.engine }),
 				device: runDevice({ device: row.device }),
@@ -1119,6 +1138,7 @@ export function createPostgresRunRepository({
 				throw new RunVersionConflictError(session.id, expectedVersion);
 			}
 			await replaceChildren(client, tenant, session, updatedAt, childGroupsForEvent(event.type));
+			if (runMode(session) === 'full') await writeFullReview(client, tenant, session);
 			const nextSequence = Number(result.rows[0].next_event_sequence);
 			await appendEvent(client, tenant, session.id, nextSequence - eventIncrement, event, event.createdAt);
 			return {

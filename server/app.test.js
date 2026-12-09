@@ -1473,3 +1473,90 @@ test('finding retest POST records the result and sets the bug status', async t =
 	session.report = { verdict: 'fail' };
 	assert.equal((await fixture.request(`/api/sessions/${session.id}/findings/${finding.id}/retest`, { method: 'POST', json: {} })).status, 200, 'a finished run whose status was left as running can be retested');
 });
+
+test('Full review: one request runs QA, compliance and Founder; one sign-in serves all; one combined report', async () => {
+	const finishes = {
+		qa: session => Object.assign(session, { status: 'done', report: { ts: Date.now(), verdict: 'pass_with_issues', summary: 'One bug.' }, findings: [{ id: 'q1', title: 'Text has low contrast', severity: 'high', url: 'https://shop.example/', status: 'open' }] }),
+		sqa: session => Object.assign(session, { status: 'done', report: { ts: Date.now(), verdict: 'gaps_found', verdictLabel: 'Compliance gaps found', summary: 'WCAG gaps.' }, findings: [{ id: 's1', title: 'WCAG 1.4.3: insufficient text contrast', severity: 'medium', url: 'https://shop.example/', status: 'open' }] }),
+		founder: session => Object.assign(session, { status: 'done', founder: { ...session.founder, report: { verdict: 'polish', verdictLabel: 'Needs polish', readiness: 66, summary: 'Solid core.' } }, findings: [] })
+	};
+	let signedIn;
+	const qaSignedIn = new Promise(resolve => { signedIn = resolve; });
+	const fixture = await startFixture({
+		environment: { QASE_FULL_REVIEW_CONCURRENCY: '3' },
+		runTurn: async (session, turnOptions) => {
+			// QA asks for a test account first; the other parts are still working until QA is signed in.
+			if (session.mode === 'qa' && !session.qaAuth?.authorized && turnOptions?.task !== 'resume') {
+				session.status = 'awaiting_input';
+				session.pendingQuestion = { kind: 'qa_credentials', credentialLike: true, question: 'shop.example has a sign-in page. Should I test the signed-in part too?' };
+				return;
+			}
+			if (session.mode === 'qa') signedIn();
+			else { session.status = 'running'; await qaSignedIn; }
+			finishes[session.mode](session);
+		}
+	});
+	try {
+		const created = await fixture.request('/api/full-review/sessions', { method: 'POST', json: {
+			targetUrl: 'https://shop.example/', authorizationConfirmed: true,
+			qa: { selectedTests: undefined, kickoffText: 'https://shop.example/\nUser focus for this run: checkout' },
+			sqa: { regions: 'EU' }, founder: { brief: { goals: 'More trials', audience: 'Agencies' } }
+		} });
+		assert.equal(created.status, 201, await created.clone().text());
+		const parent = await body(created);
+		assert.equal(parent.mode, 'full');
+		assert.deepEqual(parent.fullReview.children.map(child => child.mode), ['qa', 'sqa', 'founder']);
+		const ids = Object.fromEntries(parent.fullReview.children.map(child => [child.mode, child.sessionId]));
+
+		const until = async (check, label) => {
+			for (let i = 0; i < 100; i++) { await fixture.fullReview.tickNow(parent.id); const run = await body(await fixture.request(`/api/sessions/${parent.id}`)); if (check(run)) return run; await new Promise(resolve => setTimeout(resolve, 20)); }
+			throw new Error(`Timed out waiting for: ${label}`);
+		};
+		const asking = await until(run => run.pendingQuestion?.kind === 'qa_credentials', 'the sign-in card on the Full review');
+		assert.equal(asking.status, 'awaiting_input');
+		assert.equal(asking.pendingQuestion.fullReview.mode, 'qa');
+		// QA's kickoff keeps the person's focus; the others get the URL.
+		const qaRun = await body(await fixture.request(`/api/sessions/${ids.qa}`));
+		assert.match(qaRun.messages[0].text, /User focus for this run: checkout/);
+		assert.match(qaRun.title, /QA testing \(Full review\)/);
+
+		const shared = await fixture.request(`/api/sessions/${parent.id}/credentials`, { method: 'POST', json: { fields: { QA_USERNAME: 'tester@shop.example', QA_PASSWORD: 'p4ss-not-in-logs' }, authorizeLogin: true } });
+		assert.equal(shared.status, 200, await shared.clone().text());
+		for (const mode of ['qa', 'sqa', 'founder']) assert.deepEqual(fixture.services.secrets.names(ids[mode]).sort(), ['QA_PASSWORD', 'QA_USERNAME'], `${mode} has the account in its own vault`);
+		assert.deepEqual(fixture.services.secrets.names(parent.id), [], 'the Full review itself stores no password');
+
+		const done = await until(run => run.status === 'done', 'the combined report');
+		const report = done.fullReview.report;
+		assert.equal(report.parts.length, 3);
+		assert.ok(report.parts.every(part => part.finished));
+		assert.equal(report.overall, 'action_needed', 'a high-severity issue means action is needed');
+		const contrast = report.issues.find(issue => issue.topics.includes('contrast'));
+		assert.equal(contrast.merged, true, 'QA\'s contrast bug and the WCAG requirement are one issue');
+		assert.doesNotMatch(JSON.stringify(done), /p4ss-not-in-logs/);
+
+		const markdown = await fixture.request(`/api/sessions/${parent.id}/report.md`);
+		assert.equal(markdown.status, 200);
+		assert.match(await markdown.text(), /# Full review — https:\/\/shop.example\//);
+
+		const chat = await fixture.request(`/api/sessions/${parent.id}/message`, { method: 'POST', json: { text: 'hello' } });
+		assert.equal(chat.status, 409, 'a Full review takes no free-form instructions');
+	} finally {
+		await fixture.close();
+	}
+});
+
+test('Full review: invalid input creates nothing, and a failing part creation rolls back the others', async () => {
+	const fixture = await startFixture();
+	try {
+		const before = fixture.services.runs.list().length;
+		const unauthorized = await fixture.request('/api/full-review/sessions', { method: 'POST', json: { targetUrl: 'https://shop.example/' } });
+		assert.equal(unauthorized.status, 422);
+		const badUrl = await fixture.request('/api/full-review/sessions', { method: 'POST', json: { targetUrl: 'ftp://shop.example/', authorizationConfirmed: true } });
+		assert.equal(badUrl.status, 422);
+		const badEngine = await fixture.request('/api/full-review/sessions', { method: 'POST', json: { targetUrl: 'https://shop.example/', authorizationConfirmed: true, engine: 'netscape' } });
+		assert.equal(badEngine.status, 400);
+		assert.equal(fixture.services.runs.list().length, before, 'no half-created review is left behind');
+	} finally {
+		await fixture.close();
+	}
+});

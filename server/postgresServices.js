@@ -69,7 +69,7 @@ function summary(session) {
 		id: session.id,
 		title: session.title,
 		status: session.status,
-		mode: session.mode === 'sqa' || session.mode === 'founder' ? session.mode : 'qa',
+		mode: ['sqa', 'founder', 'full'].includes(session.mode) ? session.mode : 'qa',
 		targetUrl: session.targetUrl,
 		engine: isEngineId(session.engine) ? session.engine : 'chromium',
 		device: isDeviceId(session.device) ? session.device : DEFAULT_DEVICE_ID,
