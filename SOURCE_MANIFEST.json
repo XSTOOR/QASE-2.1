@@ -252,7 +252,7 @@
     },
     {
       "path": "public/app.js",
-      "sha256": "e8360c51bdd5ca926aaf77b418f08bfc457f3346e200e1d2932b0bab64f4b51f"
+      "sha256": "e2246d55178647d9413863a5bc089cc1e8e97630274adc7beb64180ecc25e794"
     },
     {
       "path": "public/auth.css",
@@ -472,15 +472,15 @@
     },
     {
       "path": "public/fullReview.css",
-      "sha256": "d59e87d238871690bf696da9a281867c6c88f4a57b2fe41437ec32d8a256f00c"
+      "sha256": "992813ef7b82c9bf599b7305990b01f7a14f075f74acd7e0b02c692fb00c62eb"
     },
     {
       "path": "public/fullReviewView.js",
-      "sha256": "c42314a4bb709a79ed81cf6b7f5878e837940df4bad505ebe21729584fb75bd8"
+      "sha256": "2d4407f26efe9e065fa00851f426daa6886d705d68333ea9bdd1c5e9d0afa496"
     },
     {
       "path": "public/fullReviewView.test.js",
-      "sha256": "55d59fe3af7f2fb2451030e45136d4cf5b6b6976a4c9cc22b3bcf72f488d5971"
+      "sha256": "42d9855a48175321819b11cae63ea0e78c6ab5121f79682832b8acda1ea75b02"
     },
     {
       "path": "public/hybridQaView.js",
@@ -492,7 +492,7 @@
     },
     {
       "path": "public/index.html",
-      "sha256": "ea5ede59cf0f15a7b491f5d26d4d6f8491e5b6a30ffdc790d20d9cbc955d8820"
+      "sha256": "34faa1a6206f9bf5da9711f59c3b75be9e890539e25bbe0f7de1a8026772c50a"
     },
     {
       "path": "public/jevExecutionView.js",
@@ -712,7 +712,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "5c3d13bf628bda6af31c37ece84662f96f4c44a29cdb00d149ff054128c4b262"
+      "sha256": "0babfda3461f1d74175541807847b4cced4cf1527f0a7e87d4f8ca442a6bbf06"
     },
     {
       "path": "public/renderHealth.js",
@@ -1160,7 +1160,7 @@
     },
     {
       "path": "server/app.js",
-      "sha256": "7923d84aa581615cdc3c814a9153ee4da9431402523fa4db4a33ed5135b0aa88"
+      "sha256": "ca395ef3c69dc7aa75933489650367b8957762f60df8d6ffa6b6cd48def5d87a"
     },
     {
       "path": "server/app.test.js",
@@ -1723,16 +1723,28 @@
       "sha256": "759a361bfec41ecfb6d6585ba346e56200968382cfab0f5d9510767bd6925f7d"
     },
     {
+      "path": "server/fullReview/brief.js",
+      "sha256": "6eb2891ad9f93c03cf2be7c84e15a3efdb5f5dfb0ae45d23548205132137cc6a"
+    },
+    {
+      "path": "server/fullReview/brief.test.js",
+      "sha256": "38233db73652e64a2d70943c7c98c2d6deaa8ab29a877d8634973534c09c94a9"
+    },
+    {
       "path": "server/fullReview/coordinator.js",
-      "sha256": "6a7f7bcbee5666ccede6d112543ca6d31bafefd8245509db0b3d8ac0976583a3"
+      "sha256": "1514fa3187df065c85e89bcfa545967cfe1a19704d85575ea0a7f286ea14caa6"
     },
     {
       "path": "server/fullReview/fullReview.test.js",
-      "sha256": "cecf5b28b44fca066f7b53311b73b3f2f51da70e3aed723fa9c5e1241e3bc37f"
+      "sha256": "81a1931f1d7de15e916a05bdbbfd22e3d3db0cd050a5cab29dabbc2c87b2e66d"
+    },
+    {
+      "path": "server/fullReview/pdf.js",
+      "sha256": "cffa584cd6255b2844cb6b8e76e08770bb35bbce2d9fca4c333b94197a06601c"
     },
     {
       "path": "server/fullReview/report.js",
-      "sha256": "a127f6e967a92244368df055fffa6729112454c2e3c3b13f7a4c302681ad2a31"
+      "sha256": "460d8bb3e3eace78b70b0339efade8caf48637824d0c651eb087b7836514aaa5"
     },
     {
       "path": "server/fullReview/state.js",
@@ -2556,7 +2568,7 @@
     },
     {
       "path": "server/reportPdf.js",
-      "sha256": "fcc55af6a9919fc60d94cdcb08841dbe5e3d09e9ff218cc5319d5699dee954ed"
+      "sha256": "4b26b1a43efcdf7b6af8b2aaed2805c89295ea4575d880eb8851532b630f3889"
     },
     {
       "path": "server/reportPdf.test.js",

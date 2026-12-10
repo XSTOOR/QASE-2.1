@@ -7,6 +7,7 @@ import { buildFindingFixPrompt } from './fixPromptBuilder.js';
 import { getDeviceProfile } from './deviceProfiles.js';
 import { QA_SCOPE_OPTIONS } from '../public/qaScopeCatalog.js';
 import { formatFeedbackTimestamp } from './displayTime.js';
+import { buildFullReviewHtml, FULL_REVIEW_PDF_STYLES } from './fullReview/pdf.js';
 
 const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low', 'info'];
 const SEVERITY_COLOR = {
@@ -282,6 +283,10 @@ function buildFounderBody(session) {
 }
 
 export function buildReportHtml(session) {
+	if (session.mode === 'full') {
+		return '<!doctype html><html><head><meta charset="utf-8"><title>Qase Full review</title><style>'
+			+ getStylesheet() + '\n' + FULL_REVIEW_PDF_STYLES + '</style></head><body>' + buildFullReviewHtml(session) + '</body></html>';
+	}
 	const body = session.mode === 'sqa'
 		? buildSqaBody(session)
 		: session.mode === 'founder'
@@ -375,7 +380,7 @@ export async function renderReportPdf(session) {
 			printBackground: true,
 			margin: { top: '20mm', bottom: '22mm', left: '18mm', right: '18mm' },
 			displayHeaderFooter: true,
-			headerTemplate: '<div style="font-size:8pt; width:100%; padding:0 18mm; color:#64748b;"><span>Qase \u2014 ' + escapeHtml(session.mode === 'sqa' ? 'SQA' : session.mode === 'founder' ? 'Founder' : 'QA') + ' report</span></div>',
+			headerTemplate: '<div style="font-size:8pt; width:100%; padding:0 18mm; color:#64748b;"><span>Qase \u2014 ' + escapeHtml(session.mode === 'sqa' ? 'SQA' : session.mode === 'founder' ? 'Founder' : session.mode === 'full' ? 'Full review' : 'QA') + ' report</span></div>',
 			footerTemplate: '<div style="font-size:8pt; width:100%; padding:0 18mm; color:#64748b; display:flex; justify-content:space-between;"><span>' + escapeHtml(session.targetUrl ?? '') + '</span><span class="pageNumber"></span></div>'
 		});
 	} finally {

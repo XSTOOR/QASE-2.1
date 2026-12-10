@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { renderFullReview, fullReviewBadge, partState, isFullReviewRun } from './fullReviewView.js';
+import { renderFullReview, fullReviewBadge, partState, isFullReviewRun, renderFinalBrief, renderFullReviewPointer } from './fullReviewView.js';
 
 /** The handful of DOM features the view uses. */
 function fakeDocument() {
@@ -77,4 +77,42 @@ test('part states read plainly, including failures and restarts', () => {
 	assert.equal(partState({ phase: 'running', status: 'interrupted' }).label, 'Resuming after a restart');
 	assert.equal(partState({ phase: 'finished', status: 'idle', detail: 'Not started: the review was stopped.' }).label, 'Not started: the review was stopped.');
 	assert.equal(isFullReviewRun({ mode: 'qa' }), false);
+});
+
+const brief = {
+	host: 'shop.test', overall: 'issues', headline: 'Fix the most serious problems before launch', meaning: 'We checked shop.test three ways.',
+	glance: [
+		{ mode: 'qa', sessionId: 'q', question: 'Does it work?', status: 'Works, with problems to fix', tone: 'warn', fact: '3 problems across 10 pages' },
+		{ mode: 'sqa', sessionId: 's', question: 'Is it compliant?', status: 'Serious compliance gaps', tone: 'bad', fact: '2 requirements not met' },
+		{ mode: 'founder', sessionId: 'f', question: 'Will it win customers?', status: 'Needs polish', tone: 'warn', fact: 'Readiness 66/100' }
+	],
+	topFixes: [1, 2, 3, 4, 5].map(n => ({ title: `Fix ${n}`, severity: n === 1 ? 'critical' : 'high', why: 'Because.', owner: 'Developer', laws: ['GDPR'], foundBy: ['QA testing'], fix: 'Do this.' })),
+	plan: { beforeLaunch: 4, soonAfter: 1, whenYouCan: 2, owners: [{ owner: 'Developer', count: 5 }] },
+	working: ['Clear headline'], checked: ['10 pages'], notChecked: ['Payments'], totals: { toFix: 7, findings: 9 },
+	disclaimer: 'This is an automated review. It is not legal advice.'
+};
+
+test('the chat card leads with the verdict, shows three fixes, and its buttons do what they say', () => {
+	const calls = [];
+	const card = renderFinalBrief(brief, { openRun: id => calls.push(['open', id]), openReport: () => calls.push(['report']), downloadPdf: () => calls.push(['pdf']), downloadMarkdown: () => calls.push(['md']) }, { variant: 'chat', doc: fakeDocument() });
+	const words = text(card);
+	assert.ok(words.indexOf(brief.headline) < words.indexOf('Does it work?'), 'the verdict comes first');
+	for (const part of brief.glance) assert.match(words, new RegExp(part.fact));
+	const fixes = find(card, n => String(n.className).includes('fr-fix-list'));
+	assert.equal(fixes.children.length, 3, 'chat shows the top three');
+	assert.match(words, /not legal advice/);
+	const buttons = all(card, n => n.tag === 'button');
+	for (const label of ['Open the full report', 'Download PDF', 'Download Markdown']) buttons.find(b => b.textContent === label).onclick();
+	buttons.filter(b => b.textContent === 'Open')[1].onclick();
+	assert.deepEqual(calls, [['report'], ['pdf'], ['md'], ['open', 's']]);
+});
+
+test('the report tab shows all five fixes; a part shows a note that opens the review', () => {
+	const panel = renderFinalBrief(brief, {}, { variant: 'panel', doc: fakeDocument() });
+	assert.equal(find(panel, n => String(n.className).includes('fr-fix-list')).children.length, 5);
+	let opened = false;
+	const note = renderFullReviewPointer({ text: 'This run was part of a Full review of shop.test.' }, { openParent: () => { opened = true; }, doc: fakeDocument() });
+	assert.match(text(note), /part of a Full review/);
+	find(note, n => n.tag === 'button').onclick();
+	assert.ok(opened);
 });

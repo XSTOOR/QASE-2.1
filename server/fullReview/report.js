@@ -164,9 +164,26 @@ export function buildFullReviewReport({ parent, children, now = Date.now() }) {
 export function buildFullReviewMarkdown(parent) {
 	const report = parent.fullReview?.report;
 	if (!report) return undefined;
-	const lines = [`# Full review — ${report.targetUrl ?? parent.title}`, '', `**${report.overallLabel}.** ${report.summary.replace(/^[^.]*\.\s*/, '')}`, '', '## Results by part', '', '| Part | Result | Findings |', '| --- | --- | --- |'];
+	const brief = report.brief;
+	const lines = [`# Full review — ${report.targetUrl ?? parent.title}`, ''];
+	if (brief) {
+		lines.push(`## ${brief.headline}`, '', brief.meaning, '', '| | Result | |', '| --- | --- | --- |');
+		for (const part of brief.glance) lines.push(`| ${part.question} | ${part.status} | ${part.fact} |`);
+		if (brief.topFixes.length) {
+			lines.push('', '## Fix these first', '');
+			brief.topFixes.forEach((item, index) => lines.push(`${index + 1}. **${item.title.replace(/\|/g, '\\|')}** — ${item.why} *Who: ${item.owner}.*${item.laws.length ? ` *Affects: ${item.laws.join(', ')}.*` : ''}`));
+		}
+		lines.push('', '## Plan', '', `- Before launch: ${brief.plan.beforeLaunch}`, `- Soon after: ${brief.plan.soonAfter}`, `- When you can: ${brief.plan.whenYouCan}`, `- By owner: ${brief.plan.owners.map(owner => `${owner.owner} ${owner.count}`).join(', ')}`);
+		if (brief.working.length) lines.push('', '## What is working well', '', ...brief.working.map(item => `- ${item.text}${item.why ? ` — ${item.why}` : ''}`));
+		if (brief.checked.length) lines.push('', '## What was checked', '', ...brief.checked.map(item => `- ${item}`));
+		if (brief.notChecked.length) lines.push('', '## Not checked', '', ...brief.notChecked.map(item => `- ${item}`));
+		lines.push('', `_${brief.disclaimer}_`, '');
+	} else {
+		lines.push(`**${report.overallLabel}.** ${report.summary.replace(/^[^.]*\.\s*/, '')}`, '');
+	}
+	lines.push('## Results by part', '', '| Part | Result | Findings |', '| --- | --- | --- |');
 	for (const part of report.parts) lines.push(`| ${part.label} | ${part.verdictLabel}${part.mode === 'founder' && part.readiness != null ? ` (${part.readiness}/100)` : ''} | ${part.finished ? part.findings : '—'} |`);
-	lines.push('', '## Issues to act on', '');
+	lines.push('', '## All issues', '');
 	if (!report.issues.length) lines.push('None.');
 	for (const issue of report.issues) {
 		lines.push(`- **[${issue.severity}] ${issue.title.replace(/\|/g, '\\|')}** — ${issue.sources.map(source => source.label).join(' + ')}${issue.url ? ` · ${issue.url}` : ''}`);
@@ -175,6 +192,6 @@ export function buildFullReviewMarkdown(parent) {
 		if (issue.fix) lines.push(`  - Fix: ${String(issue.fix).replace(/\s+/g, ' ').slice(0, 400)}`);
 	}
 	for (const part of report.parts) if (part.summary) lines.push('', `## ${part.label}`, '', part.summary);
-	if (report.notCovered.length) lines.push('', '## Not covered', '', ...report.notCovered.map(item => `- ${item}`));
+	if (report.notCovered.length && !brief) lines.push('', '## Not covered', '', ...report.notCovered.map(item => `- ${item}`));
 	return `${lines.join('\n')}\n`;
 }

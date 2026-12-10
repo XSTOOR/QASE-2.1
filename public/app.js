@@ -60,7 +60,7 @@ import { createQaJourney, normalizeWebsite } from './qaJourney.js';
 import { createQaEvidenceWorkspace, isQaEvidenceRun } from './qaEvidenceView.js';
 import { isQaConversationMessage, renderQaMessageBody } from './qaConversation.js';
 import { complianceBadge, isSqaComplianceRun, renderComplianceView } from './sqaComplianceView.js';
-import { fullReviewBadge, isFullReviewRun, renderFullReview } from './fullReviewView.js';
+import { fullReviewBadge, isFullReviewRun, renderFullReview, renderFinalBrief, renderFullReviewPointer } from './fullReviewView.js';
 import { workflowStatus } from './workflowStatus.js';
 import { renderJevExecution } from './jevExecutionView.js';
 import { planPresentation } from './planPresentation.js';
@@ -2061,7 +2061,7 @@ function setStatus(status) {
 			? 'Use the sign-in card above, or reply "skip". Your answer applies to all three parts.'
 			: question === 'founder_brief'
 				? 'Answer the Founder review question above, or reply "skip"'
-				: finished ? 'The Full review is finished. Open a part on the right for its full report.' : 'The Full review runs on its own. Follow each part on the right.';
+				: finished ? 'This Full review is finished. The final report is above.' : 'The Full review runs on its own. Follow each part on the right.';
 	}
 	el.livePill.hidden = !running;
 	el.browserDot.className = `dot${running ? ' is-busy' : state.session?.targetUrl ? ' is-live' : ''}`;
@@ -2855,6 +2855,39 @@ function renderQaMessage(message) {
 	return node;
 }
 
+/**
+ * Full review messages: the final report card in the review's own chat, and the
+ * note each part shows once its review has finished. Undefined for anything else.
+ */
+function renderFullReviewMessage(message) {
+	const session = state.session;
+	let body;
+	if (['full-review-report', 'full-review-done'].includes(message.kind) && session?.mode === 'full' && session.fullReview?.report?.brief) {
+		const actions = fullReviewActions();
+		body = renderFinalBrief(session.fullReview.report.brief, {
+			openReport: () => activateDetailTab($('tab-report'), true),
+			downloadPdf: actions.downloadPdf,
+			downloadMarkdown: actions.downloadMarkdown
+		}, { variant: 'chat', overall: session.fullReview.report.overall });
+	} else if (message.kind === 'full-review-pointer') {
+		const parentId = message.parentRunId ?? state.fullReviewParents?.get(session?.id)?.parentId ?? session?.parentRunId;
+		body = renderFullReviewPointer(message, { openParent: parentId ? () => { void selectSession(parentId).catch(fail); } : undefined });
+	}
+	if (!body) return undefined;
+	const node = document.createElement('div');
+	node.className = `msg agent qa-msg ${message.kind}`;
+	node.dataset.id = message.id;
+	const role = document.createElement('div');
+	role.className = 'msg-role';
+	role.textContent = 'Qase';
+	const wrap = document.createElement('div');
+	wrap.className = 'msg-body qa-card-wrap';
+	wrap.append(body);
+	node.append(role, wrap);
+	state.bubbles.set(message.id, { node, body: wrap, text: message.text });
+	return node;
+}
+
 function renderMessage(message) {
 	// Older runs posted the technical completion-gate line in the conversation; it now lives in Results.
 	if (String(message.id ?? '').startsWith('qa-gate-')) {
@@ -2864,6 +2897,8 @@ function renderMessage(message) {
 		state.bubbles.set(message.id, { node: hidden, body: hidden, text: message.text });
 		return hidden;
 	}
+	const fullReviewCard = renderFullReviewMessage(message);
+	if (fullReviewCard) return fullReviewCard;
 	if (isQaConversationMessage(message, state.session)) return renderQaMessage(message);
 	const node = document.createElement('div');
 	const agent = message.role === 'agent' || message.role === 'assistant';
@@ -4095,6 +4130,7 @@ function renderCoverageSelection(session) {
 function fullReviewActions() {
 	return {
 		openRun: id => { void selectSession(id).catch(fail); },
+		downloadPdf: async () => { try { await downloadReportPdf('qase-full-review.pdf'); } catch (error) { exportError(error, 'The PDF export failed.'); } },
 		downloadMarkdown: async () => {
 			try {
 				const markdownText = await apiText(`/sessions/${state.sessionId}/report.md`);

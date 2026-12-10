@@ -49,6 +49,22 @@ Code: `server/fullReview/` (state, coordinator, report), the route in `server/ap
 
 Each part remains a normal run: it has its own report, findings on the Bugs board, fix prompts and exports, and it opens from the Full review with *Open QA testing / Open Compliance / Open Founder review*.
 
+## The final report (plain-language brief)
+
+When every part has finished, the coordinator builds a brief for non-technical readers (`server/fullReview/brief.js`) and stores it at `fullReview.report.brief`. It is published in three places:
+
+- **The Full review chat:** one `full-review-report` message, rendered as a card (`renderFinalBrief`, chat variant). It shows the verdict, what it means, one row per question ("Does it work?", "Is it compliant?", "Will it win customers?"), the top three fixes, the plan (before launch / soon after / when you can), what is working, what was and was not checked, a disclaimer, and buttons to open the report or download it as a PDF or Markdown.
+- **Each part's chat:** one `full-review-pointer` note with a button that opens the review.
+- **The Full review tab, PDF and Markdown:** all lead with the same brief (five fixes, each with how to fix it), followed by the per-part results and the full issue list.
+
+How the brief is built:
+- Duplicate fixes across laws and parts are listed once, with every law they affect and every part that found them.
+- Each fix has an owner (Developer, Legal & privacy, Product & legal, Product & marketing, Marketing & content) and a one-line reason in plain words.
+- Top fixes take the most serious item from each part first, then fill by severity, up to five.
+- Critical and high items are "before launch", medium are "soon after", and the rest are "when you can".
+
+Reviews that finished before this existed get the brief, and the notes in their parts, the first time they are opened.
+
 ## Storage and restarts
 
 - **File store:** keeps `mode: 'full'` and normalizes `fullReview` on load.

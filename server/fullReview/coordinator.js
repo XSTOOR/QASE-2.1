@@ -14,6 +14,7 @@
 import { runWithRequestActor } from '../requestActor.js';
 import { TERMINAL_STATUSES, childSummary } from './state.js';
 import { buildFullReviewReport } from './report.js';
+import { buildFinalBrief, briefText, pointerMessage } from './brief.js';
 
 /** A child stuck in "interrupted" (no resume) this long counts as finished. */
 export const INTERRUPTED_GRACE_MS = 5 * 60_000;
@@ -160,17 +161,21 @@ export function createFullReviewCoordinator({
 
 	async function finish(parent, sessions) {
 		const state = parent.fullReview;
-		const report = buildFullReviewReport({
-			parent,
-			children: state.children.map(child => ({ mode: child.mode, sessionId: child.sessionId, session: sessions.get(child.sessionId), status: child.status })),
-			now: now()
-		});
+		const children = state.children.map(child => ({ mode: child.mode, sessionId: child.sessionId, session: sessions.get(child.sessionId), status: child.status }));
+		const report = buildFullReviewReport({ parent, children, now: now() });
+		report.brief = buildFinalBrief({ parent, report, children });
 		state.report = report;
 		state.finalizedAt = new Date(report.ts).toISOString();
 		parent.pendingQuestion = undefined;
 		await runs.commit(parent, 'full_review.state', { fullReview: state, checkpoint: true });
-		await runs.addMessage(parent, { role: 'agent', kind: 'full-review-done', text: report.summary });
+		// The final report, in the review's own chat…
+		await runs.addMessage(parent, { role: 'agent', kind: 'full-review-report', text: briefText(report.brief) });
 		await runs.setStatus(parent, 'done', report.overallLabel);
+		// …and a pointer to it in each part's chat, so whoever opens a part finds the whole picture.
+		for (const child of children) {
+			if (!child.session) continue;
+			await runs.addMessage(child.session, pointerMessage(parent.id, report.brief)).catch(() => undefined);
+		}
 	}
 
 	function unwatch(parentId) {

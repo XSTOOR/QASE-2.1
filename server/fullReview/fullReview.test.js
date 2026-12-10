@@ -240,3 +240,24 @@ test('a compliance finding leads with the problem found, and keeps its requireme
 	const [plain] = mergeFindings([{ mode: 'sqa', sessionId: 's', findings: [finding('s2', 'GDPR Art. 13: Privacy notice names the controller')] }]);
 	assert.equal(plain.title, 'GDPR Art. 13: Privacy notice names the controller', 'no observed problem text: keep the requirement');
 });
+
+test('when the review finishes, its chat gets the final report and each part gets a note pointing to it', async () => {
+	const h = harness({ concurrency: 3 });
+	await h.coordinator.tickNow('parent');
+	h.finish(h.qa, { report: { verdict: 'pass_with_issues' }, findings: [finding('q1', 'Start button does nothing', { severity: 'high' })] });
+	h.finish(h.sqa, { report: { verdict: 'gaps_found', verdictLabel: 'Compliance gaps found' }, findings: [finding('s1', 'Cookie banner missing', { severity: 'critical' })] });
+	h.finish(h.founder, { founder: { report: { verdict: 'polish', verdictLabel: 'Needs polish', readiness: 70 } } });
+	await h.coordinator.tickNow('parent');
+	const brief = h.parent.fullReview.report.brief;
+	assert.ok(brief?.headline, 'the report carries a plain-language brief');
+	const card = h.parent.messages.filter(message => message.kind === 'full-review-report');
+	assert.equal(card.length, 1, 'one final report in the review chat');
+	assert.match(card[0].text, new RegExp(brief.headline));
+	for (const part of [h.qa, h.sqa, h.founder]) {
+		const notes = part.messages.filter(message => message.kind === 'full-review-pointer');
+		assert.equal(notes.length, 1, `${part.mode} gets one note`);
+		assert.equal(notes[0].parentRunId, 'parent');
+	}
+	await h.coordinator.tickNow('parent');
+	assert.equal(h.parent.messages.filter(message => message.kind === 'full-review-report').length, 1, 'never published twice');
+});

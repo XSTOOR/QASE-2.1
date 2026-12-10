@@ -51,6 +51,7 @@ import { PublicInputError, publicInput } from './publicErrors.js';
 import { createFullReviewCoordinator } from './fullReview/coordinator.js';
 import { createFullReviewState, fullReviewConcurrency, MODE_LABEL } from './fullReview/state.js';
 import { buildFullReviewMarkdown } from './fullReview/report.js';
+import { buildFinalBrief, pointerMessage } from './fullReview/brief.js';
 import { recordEvent, summarize, durationBucket } from './analytics.js';
 import {
 	AuthError,
@@ -2092,6 +2093,31 @@ export function createApplication(options = {}) {
 		startTurn(child, { task: 'resume' });
 	}
 
+	/**
+	 * Reviews finished before the final brief existed get it the first time they
+	 * are opened or exported, built from their parts' stored results.
+	 */
+	async function ensureFullReviewBrief(session) {
+		const report = session?.mode === 'full' ? session.fullReview?.report : undefined;
+		if (!report || report.brief) return session;
+		try {
+			const children = [];
+			for (const child of session.fullReview.children ?? []) {
+				children.push({ mode: child.mode, sessionId: child.sessionId, status: child.status, session: await (services.runs.getAny ?? services.runs.get).call(services.runs, child.sessionId).catch(() => undefined) });
+			}
+			report.brief = buildFinalBrief({ parent: session, report, children });
+			await services.runs.commit(session, 'full_review.state', { fullReview: session.fullReview, checkpoint: true });
+			// Reviews finished before the final report existed: give each part the note that points back to it.
+			for (const child of children) {
+				if (!child.session || (child.session.messages ?? []).some(message => message.kind === 'full-review-pointer')) continue;
+				await services.runs.addMessage(child.session, pointerMessage(session.id, report.brief)).catch(() => undefined);
+			}
+		} catch (error) {
+			console.warn('[full-review] brief upgrade failed:', error?.message ?? error);
+		}
+		return session;
+	}
+
 	const fullReview = createFullReviewCoordinator({
 		runs: services.runs,
 		startChild: async (child, entry) => beginChildRun(child, entry.kickoff ?? child.targetUrl ?? '', entry.notes ?? []),
@@ -2175,6 +2201,7 @@ export function createApplication(options = {}) {
 	app.get('/api/sessions/:id', async (request, response) => {
 		const session = await requireSession(request, response);
 		if (!session) return;
+		if (session.mode === 'full') await ensureFullReviewBrief(session);
 		const liveState = services.agent.getLiveState(session.id);
 		// Active (pause-excluded) seconds, server-authoritative: a paused run
 		// freezes at the pause point instead of reporting undefined.
@@ -2623,6 +2650,7 @@ export function createApplication(options = {}) {
 		const session = await requireSession(request, response);
 		if (!session) return;
 		if (session.mode === 'full') {
+			await ensureFullReviewBrief(session);
 			const markdown = buildFullReviewMarkdown(session);
 			if (!markdown) { response.status(409).json({ error: 'The Full review has not finished yet.' }); return; }
 			response.set('Content-Type', 'text/markdown; charset=utf-8').set('Content-Disposition', `attachment; filename="full-review-${session.id.slice(0, 8)}.md"`).send(markdown);
@@ -2672,6 +2700,10 @@ export function createApplication(options = {}) {
 	app.get('/api/sessions/:id/report.pdf', async (request, response) => {
 		const session = await requireSession(request, response);
 		if (!session) return;
+		if (session.mode === 'full') {
+			if (!session.fullReview?.report) { response.status(409).json({ error: 'The Full review has not finished yet.' }); return; }
+			await ensureFullReviewBrief(session);
+		}
 		if (session.mode === 'sqa' && !session.report && !session.sqa?.assessment) {
 			response.status(409).json({ error: 'The compliance assessment has not finished yet.' });
 			return;
@@ -2683,7 +2715,7 @@ export function createApplication(options = {}) {
 		try {
 			const pdf = await renderReportPdf(await attachUserFeedback(session, request.auth?.userId));
 			response.setHeader('Content-Type', 'application/pdf');
-			response.setHeader('Content-Disposition', 'attachment; filename="qase-' + (session.mode || 'qa') + '-report.pdf"');
+			response.setHeader('Content-Disposition', 'attachment; filename="qase-' + (session.mode === 'full' ? 'full-review' : session.mode || 'qa') + '-report.pdf"');
 			response.send(pdf);
 		} catch (error) {
 			if (error?.code === 'QASE_PDF_BROWSER_UNAVAILABLE') {
