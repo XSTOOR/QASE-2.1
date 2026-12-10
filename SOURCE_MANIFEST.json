@@ -3528,7 +3528,7 @@
     },
     {
       "path": "server/qa/launchScope.browser.test.js",
-      "sha256": "86db52a02fb5a17d6384d1f298c78eadebb600cea822521dff39b9b9b371fb11"
+      "sha256": "e408be691d8a7a361851be7ec1f26322d1fa04f82b77601417d460260f90bbde"
     },
     {
       "path": "server/qa/layoutPrivacy.integration.test.js",

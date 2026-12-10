@@ -497,14 +497,17 @@ test('QA launch preview, request and saved plan', async t => {
 			await runtime.start();
 			const afterRestart = await page.request.post(endpoint, {data:lastDelivery});
 			assert.deepEqual(await afterRestart.json(), {ok:true, followUpId:lastChild});
+			// The feedback prompt loads asynchronously when the completed run reconnects.
+			await page.addLocatorHandler(feedback, close => close.click());
 			await page.goto(runtime.base + '/#/runs/' + id);
 			await page.reload();
-			if (await feedback.isVisible()) await feedback.click();
 			await page.getByRole('link', {name:'Open previous retry · ' + child.id}).waitFor();
-			const latest = nextReply();
 			await page.locator('#composer-input').fill('Open previous retry reload');
-			await page.locator('#composer-input').press('Enter');
-			assert.deepEqual(await (await latest).json(), {ok:true, followUpId:lastChild, openPrevious:true});
+			const [latest] = await Promise.all([
+				nextReply(),
+				page.locator('#composer').getByRole('button', {name:'Send', exact:true}).click()
+			]);
+			assert.deepEqual(await latest.json(), {ok:true, followUpId:lastChild, openPrevious:true});
 			const openLatest = page.getByRole('link', {name:'Open previous retry · ' + lastChild}).last();
 			await page.getByText('Latest saved retry for this check').waitFor();
 			assert.equal(new URL(page.url()).hash, '#/runs/' + id);
