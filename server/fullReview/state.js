@@ -63,15 +63,17 @@ export function childSummary(child, session) {
 	const findings = Array.isArray(session.findings) ? session.findings : [];
 	const counts = Object.fromEntries(SEVERITIES.map(severity => [severity, findings.filter(item => item.severity === severity).length]));
 	const verdict = childVerdict(child.mode, session);
+	const { waitingFor: _previous, ...rest } = child;
 	return {
-		...child,
+		...rest,
 		status: session.status ?? 'idle',
 		detail: String(session.statusDetail ?? session.status ?? '').slice(0, 200),
 		findings: findings.length,
 		counts,
 		...(verdict ? { verdict: verdict.id, verdictLabel: verdict.label } : {}),
 		...(child.mode === 'founder' && session.founder?.report ? { readiness: session.founder.report.readiness ?? null } : {}),
-		...(session.pendingQuestion ? { waitingFor: session.pendingQuestion.kind } : {})
+		// Only while the part is really waiting: a question it already got an answer to can linger briefly.
+		...(session.pendingQuestion && session.status === 'awaiting_input' ? { waitingFor: session.pendingQuestion.kind } : {})
 	};
 }
 

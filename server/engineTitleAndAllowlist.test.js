@@ -15,7 +15,7 @@ const styles = fs.readFileSync(path.join(here, '../public/styles.css'), 'utf8');
 const policyJs = fs.readFileSync(path.join(here, './browserPolicy.js'), 'utf8');
 
 test('run list shows one consolidated browser and device summary', () => {
-	const card = appJs.slice(appJs.indexOf('function renderRun(run)'), appJs.indexOf('/* ── Session loading'));
+	const card = appJs.slice(appJs.indexOf('function renderRun(run'), appJs.indexOf('/* ── Session loading'));
 	assert.match(card, /runCardDetails\(run, deviceState.list\)/);
 	assert.match(card, /environment.textContent = details.environment/);
 	assert.doesNotMatch(card, /run-engine-pill/, 'browser identity belongs in context, not repeated chips');

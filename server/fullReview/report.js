@@ -35,6 +35,18 @@ export const OVERLAP_TOPICS = Object.freeze([
 
 const BUSINESS_TOPICS = new Set(['speed', 'privacy_policy', 'cookie_consent', 'accessibility_statement']);
 
+/**
+ * What the issue list shows as the title. Compliance findings are titled with the
+ * requirement they test ("1.4.3: Text has sufficient contrast"), which reads like a
+ * pass in a list of problems; their observed problem ("1 text element has
+ * insufficient colour contrast — …") leads instead, and the requirement follows.
+ */
+export function issueTitle(mode, finding) {
+	if (mode !== 'sqa') return finding.title;
+	const headline = String(finding.actual ?? '').split(' — ')[0].trim();
+	return headline && headline.length <= 160 ? headline : finding.title;
+}
+
 export function findingTopics(finding) {
 	const text = `${finding.title ?? ''} ${finding.actual ?? ''}`;
 	return OVERLAP_TOPICS.filter(([, pattern]) => pattern.test(text)).map(([topic]) => topic);
@@ -82,8 +94,10 @@ export function mergeFindings(children) {
 	return groups.map(group => {
 		const items = [...group.items].sort((a, b) => rank(a.finding.severity) - rank(b.finding.severity));
 		const lead = items[0].finding;
+		const requirement = items.find(item => item.mode === 'sqa')?.finding.title;
 		return {
-			title: lead.title,
+			title: issueTitle(items[0].mode, lead),
+			...(requirement ? { requirement } : {}),
 			severity: lead.severity ?? 'medium',
 			category: lead.category,
 			url: lead.url,
@@ -91,7 +105,7 @@ export function mergeFindings(children) {
 			modes: [...group.modes],
 			merged: items.length > 1,
 			topics: [...group.topics],
-			sources: items.map(({ mode, sessionId, finding }) => ({ mode, label: MODE_LABEL[mode], sessionId, findingId: finding.id, title: finding.title, severity: finding.severity }))
+			sources: items.map(({ mode, sessionId, finding }) => ({ mode, label: MODE_LABEL[mode], sessionId, findingId: finding.id, title: issueTitle(mode, finding), severity: finding.severity }))
 		};
 	}).sort((a, b) => rank(a.severity) - rank(b.severity) || b.sources.length - a.sources.length);
 }
@@ -156,6 +170,7 @@ export function buildFullReviewMarkdown(parent) {
 	if (!report.issues.length) lines.push('None.');
 	for (const issue of report.issues) {
 		lines.push(`- **[${issue.severity}] ${issue.title.replace(/\|/g, '\\|')}** — ${issue.sources.map(source => source.label).join(' + ')}${issue.url ? ` · ${issue.url}` : ''}`);
+		if (issue.requirement) lines.push(`  - Requirement: ${issue.requirement}`);
 		if (issue.merged) for (const source of issue.sources.slice(1)) lines.push(`  - Also: ${source.label}: ${source.title}`);
 		if (issue.fix) lines.push(`  - Fix: ${String(issue.fix).replace(/\s+/g, ' ').slice(0, 400)}`);
 	}

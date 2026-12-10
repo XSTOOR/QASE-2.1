@@ -86,6 +86,7 @@ function issueItem(doc, issue, actions) {
 	severity.dataset.severity = issue.severity;
 	head.append(severity, node(doc, 'span', 'fr-issue-title', issue.title));
 	item.append(head);
+	if (issue.requirement) item.append(node(doc, 'div', 'fr-issue-req', `Requirement: ${issue.requirement}`));
 	const meta = node(doc, 'div', 'fr-issue-meta');
 	meta.append(node(doc, 'span', 'fr-issue-found', issue.merged ? `Found by ${issue.sources.map(source => source.label).join(' and ')}` : `Found by ${issue.sources[0].label}`));
 	if (issue.url) meta.append(node(doc, 'span', 'fr-issue-url', issue.url));

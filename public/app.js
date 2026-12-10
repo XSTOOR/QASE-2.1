@@ -687,8 +687,37 @@ async function refreshRuns() {
 	// Rating badges: the current user's own feedback for the visible runs.
 	// One request, matched client-side; failures just skip the badges.
 	void loadRunRatingBadges(runs);
-	el.runList.replaceChildren(...queued.map(renderQueuedRun), ...runs.map(renderRun));
+	state.fullReviewParents = new Map(runs.filter(run => run.mode === 'full').flatMap(run => (run.fullReview?.children ?? []).map(child => [child.sessionId, { parentId: run.id, mode: child.mode }])));
+	el.runList.replaceChildren(...queued.map(renderQueuedRun), ...groupFullReviewRows(runs));
 	filterRunHistory();
+}
+
+/**
+ * A Full review and its three parts read as one group: the review first, its
+ * parts indented under it (QA, Compliance, Founder), never scattered through
+ * the list as unrelated runs. A part whose review is not in the list shows on
+ * its own, still marked as a part.
+ */
+function groupFullReviewRows(runs) {
+	const partOf = new Map();
+	for (const run of runs) {
+		if (run.mode !== 'full') continue;
+		for (const child of run.fullReview?.children ?? []) partOf.set(child.sessionId, { parentId: run.id, mode: child.mode });
+	}
+	for (const run of runs) if (run.parentRunId && !partOf.has(run.id)) partOf.set(run.id, { parentId: run.parentRunId, mode: run.mode });
+	const byId = new Map(runs.map(run => [run.id, run]));
+	const rows = [];
+	for (const run of runs) {
+		const part = partOf.get(run.id);
+		if (part && byId.has(part.parentId)) continue; // shown under its review
+		rows.push(renderRun(run, part ? { part } : {}));
+		if (run.mode !== 'full') continue;
+		for (const child of run.fullReview?.children ?? []) {
+			const childRun = byId.get(child.sessionId);
+			if (childRun) rows.push(renderRun(childRun, { part: { parentId: run.id, mode: child.mode }, nested: true }));
+		}
+	}
+	return rows;
 }
 
 function renderQueuedRun(run) {
@@ -761,11 +790,14 @@ async function loadRunRatingBadges(runs) {
 	if (state.sessionId && state.runRatings.has(state.sessionId)) renderReport();
 }
 
-function renderRun(run) {
+const PART_NAME = { qa: 'QA testing', sqa: 'Compliance', founder: 'Founder review' };
+
+function renderRun(run, { part, nested = false } = {}) {
 	const displayStatus = runPresentationStatus(run);
 	const details = runCardDetails(run, deviceState.list);
+	if (part) details.mode = nested ? PART_NAME[part.mode] ?? details.mode : `Full review · ${PART_NAME[part.mode] ?? details.mode}`;
 	const row = document.createElement('div');
-	row.className = 'run-row';
+	row.className = `run-row${run.mode === 'full' ? ' run-row--full-review' : ''}${nested ? ' run-row--part' : ''}`;
 	row.setAttribute('role', 'listitem');
 
 	const node = document.createElement('button');
@@ -1371,6 +1403,10 @@ function applySessionSnapshot(session) {
 	// cards on the left, the live browser and the evidence tabs beside them.
 	document.body.dataset.qaWorkspace = 'false';
 	document.body.dataset.qaConversation = String(session.mode === 'qa' || isSqaComplianceRun(session) || isFounderReviewRun(session) || isFullReviewRun(session));
+	// Full review pages hide the browser preview and engine tabs they do not have.
+	document.body.dataset.runMode = session.mode ?? 'qa';
+	const reportTab = $('tab-report');
+	if (reportTab && !reportTab.querySelector('*')) reportTab.textContent = session.mode === 'full' ? 'Full review' : 'Report';
 	// A Full review lives on its Report tab: the three parts while running, the combined report after.
 	if (changedSession && isFullReviewRun(session) && document.body.dataset.page === 'run') activateDetailTab($('tab-report'));
 	if (changedSession && isQaEvidenceRun(session) && document.body.dataset.page === 'run') {
@@ -1737,8 +1773,26 @@ function renderMiniSummary() {
 	el.miniFindings.textContent = mini.findings;
 }
 
+/** A part of a Full review says so in its header and links back to the review. */
+function renderFullReviewPartOf(session) {
+	const slot = $('full-review-part-of');
+	if (!slot) return;
+	const part = session && (session.parentRunId ? { parentId: session.parentRunId, mode: session.mode } : state.fullReviewParents?.get(session.id));
+	slot.hidden = !part;
+	if (!part) { slot.replaceChildren(); return; }
+	const label = document.createElement('span');
+	label.textContent = `Part of a Full review · ${PART_NAME[part.mode] ?? part.mode}`;
+	const back = document.createElement('button');
+	back.type = 'button';
+	back.className = 'fr-back';
+	back.textContent = 'Back to Full review';
+	back.onclick = () => { void selectSession(part.parentId).catch(fail); };
+	slot.replaceChildren(label, back);
+}
+
 function renderHeader() {
 	const session = state.session;
+	renderFullReviewPartOf(session);
 	$('qa-workspace-switch').hidden = true;
 	const resumeBlock = workflowStatus(session).resumeBlocked;
 	el.resumeRun.disabled = Boolean(resumeBlock);
@@ -1836,7 +1890,7 @@ function renderHeader() {
 	if (session.mode === 'full') {
 		const host = session.targetUrl ? hostOf(session.targetUrl) : '';
 		el.chatTitle.textContent = host || 'Full review';
-		el.chatTarget.textContent = ['Full review: QA, compliance and Founder review', session.fullReview?.report?.overallLabel ?? ''].filter(Boolean).join(' · ');
+		el.chatTarget.textContent = ['Full review · QA testing, Compliance and Founder review', session.fullReview?.report?.overallLabel ?? ''].filter(Boolean).join(' · ');
 		setStatus(session.status);
 		return;
 	}
@@ -1989,6 +2043,21 @@ function setStatus(status) {
 		if (qaWaiting) el.composerInput.placeholder = 'Use the sign-in card above, or reply "skip" to test public pages only';
 		else if (el.composerInput.placeholder.startsWith('Use the sign-in card')) el.composerInput.placeholder = 'Paste a URL or tell Qase what to test…';
 	} else el.composerHint.textContent = 'Agent is working. You can reply when it pauses.';
+	// A Full review takes no instructions: the composer only answers a relayed question,
+	// and Stop ends all three parts (each still publishes what it found).
+	if (state.session?.mode === 'full') {
+		const question = state.session.pendingQuestion?.kind;
+		const finished = status === 'done' || status === 'error';
+		el.stopRun.hidden = finished;
+		el.composerHint.hidden = true;
+		el.composerInput.disabled = !question;
+		el.sendBtn.disabled = !question;
+		el.composerInput.placeholder = question === 'qa_credentials'
+			? 'Use the sign-in card above, or reply "skip". Your answer applies to all three parts.'
+			: question === 'founder_brief'
+				? 'Answer the Founder review question above, or reply "skip"'
+				: finished ? 'The Full review is finished. Open a part on the right for its full report.' : 'The Full review runs on its own. Follow each part on the right.';
+	}
 	el.livePill.hidden = !running;
 	el.browserDot.className = `dot${running ? ' is-busy' : state.session?.targetUrl ? ' is-live' : ''}`;
 	el.browserDot.dataset.status = displayStatus;
@@ -4902,6 +4971,9 @@ function handleEvent(event) {
 		case 'question':
 			session.pendingQuestion = event.question;
 			renderQuestion();
+			// The composer and Stop follow the question, not only the status: a Full review can
+			// move from one question to the next while it stays "waiting for you".
+			if (session.mode === 'full') setStatus(session.status);
 			if (event.question && isQaEvidenceRun(session) && document.body.dataset.page === 'run') setWorkspaceView('agent');
 			break;
 
@@ -6690,7 +6762,7 @@ async function applyPageRoute(route) {
 	const workspace = document.querySelector('.app');
 	if (route.name === 'matrix-run') { workspace?.setAttribute('inert', ''); workspace?.setAttribute('aria-hidden', 'true'); }
 	else { workspace?.removeAttribute('inert'); workspace?.removeAttribute('aria-hidden'); }
-	$('tab-report').textContent = route.name === 'results' ? 'Overview' : 'Report';
+	$('tab-report').textContent = route.name === 'results' ? 'Overview' : isFullReviewRun(state.session) ? 'Full review' : 'Report';
 	document.body.dataset.pageLoading = 'true';
 	document.querySelector('.app')?.setAttribute('aria-busy', 'true');
 	if (route.name !== 'new-run') closePageDialog(qaUi.dialog);
@@ -6750,6 +6822,7 @@ async function applyPageRoute(route) {
 					setWorkspaceView(matchMedia('(max-width: 720px)').matches && state.session?.status === 'running' && !state.session.pendingQuestion ? 'browser' : 'agent');
 				} else if (isFullReviewRun(state.session)) {
 					// A Full review has no browser of its own: its Report tab shows the three parts.
+					$('tab-report').textContent = 'Full review';
 					activateDetailTab($('tab-report'));
 					setWorkspaceView('agent');
 				} else if (matchMedia('(max-width: 720px)').matches && state.session?.status === 'running') setWorkspaceView('browser');

@@ -129,7 +129,7 @@ export function createFullReviewCoordinator({
 		for (const child of state.children) {
 			const session = sessions.get(child.sessionId);
 			const question = session?.pendingQuestion;
-			if (!question || child.phase !== 'running') continue;
+			if (!question || child.phase !== 'running' || session.status !== 'awaiting_input') continue;
 			// The child may still show a question it was already given an answer to.
 			const key = questionKey(question);
 			if (child.answeredQuestion === key) continue;

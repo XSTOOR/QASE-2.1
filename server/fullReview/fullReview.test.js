@@ -144,7 +144,7 @@ test('one failed part does not stop the others, and the report says what is miss
 test('one sign-in card on the parent serves every part; later questions are answered from it', async () => {
 	const h = harness({ concurrency: 3 });
 	await h.coordinator.tickNow('parent');
-	h.qa.pendingQuestion = { kind: 'qa_credentials', question: 'shop.test has a sign-in page. Should I test the signed-in part too?' };
+	h.qa.status = 'awaiting_input'; h.qa.pendingQuestion = { kind: 'qa_credentials', question: 'shop.test has a sign-in page. Should I test the signed-in part too?' };
 	await h.coordinator.tickNow('parent');
 	assert.equal(h.parent.pendingQuestion.kind, 'qa_credentials');
 	assert.equal(h.parent.pendingQuestion.fullReview.mode, 'qa');
@@ -159,12 +159,12 @@ test('one sign-in card on the parent serves every part; later questions are answ
 	await h.coordinator.tickNow('parent');
 	assert.equal(h.calls.answered.length, 1);
 	// A part that asks later is answered at once, without showing the card again.
-	h.sqa.pendingQuestion = { kind: 'qa_credentials', question: 'shop.test has a sign-in page. Should I assess the signed-in part too?' };
+	h.sqa.status = 'awaiting_input'; h.sqa.pendingQuestion = { kind: 'qa_credentials', question: 'shop.test has a sign-in page. Should I assess the signed-in part too?' };
 	await h.coordinator.tickNow('parent');
 	assert.deepEqual(h.calls.answered.at(-1), ['sqa-run', 'stored']);
 	assert.equal(h.parent.pendingQuestion, undefined);
 	// A failed sign-in is shown to the person rather than retried with the same account.
-	h.sqa.pendingQuestion = { kind: 'qa_credentials', question: 'Signing in didn\'t work. Try another test account?' };
+	h.sqa.status = 'awaiting_input'; h.sqa.pendingQuestion = { kind: 'qa_credentials', question: 'Signing in didn\'t work. Try another test account?' };
 	await h.coordinator.tickNow('parent');
 	assert.equal(h.parent.pendingQuestion?.fullReview.mode, 'sqa');
 });
@@ -172,11 +172,11 @@ test('one sign-in card on the parent serves every part; later questions are answ
 test('skipping sign-in once skips it for every part', async () => {
 	const h = harness({ concurrency: 3 });
 	await h.coordinator.tickNow('parent');
-	h.founder.pendingQuestion = { kind: 'qa_credentials', question: 'Sign in?' };
+	h.founder.status = 'awaiting_input'; h.founder.pendingQuestion = { kind: 'qa_credentials', question: 'Sign in?' };
 	await h.coordinator.tickNow('parent');
 	await h.coordinator.answerCredentials(h.parent, { skip: true });
 	assert.deepEqual(h.calls.answered, [['founder-run', 'skip']]);
-	h.qa.pendingQuestion = { kind: 'qa_credentials', question: 'Sign in to QA?' };
+	h.qa.status = 'awaiting_input'; h.qa.pendingQuestion = { kind: 'qa_credentials', question: 'Sign in to QA?' };
 	await h.coordinator.tickNow('parent');
 	assert.deepEqual(h.calls.answered.at(-1), ['qa-run', 'skip']);
 });
@@ -184,7 +184,7 @@ test('skipping sign-in once skips it for every part', async () => {
 test('the Founder brief question is relayed and answered through the parent', async () => {
 	const h = harness({ concurrency: 3 });
 	await h.coordinator.tickNow('parent');
-	h.founder.pendingQuestion = { kind: 'founder_brief', question: 'What should it achieve?' };
+	h.founder.status = 'awaiting_input'; h.founder.pendingQuestion = { kind: 'founder_brief', question: 'What should it achieve?' };
 	await h.coordinator.tickNow('parent');
 	assert.equal(h.parent.pendingQuestion.kind, 'founder_brief');
 	await h.coordinator.answerBrief(h.parent, 'More trial sign-ups from agencies');
@@ -220,4 +220,22 @@ test('a part left interrupted after a restart counts as finished after the grace
 	clock += INTERRUPTED_GRACE_MS + 1;
 	await coordinator.tickNow('parent');
 	assert.equal(h.parent.status, 'done');
+});
+
+test('a question a part already moved past is not relayed again', async () => {
+	const h = harness({ concurrency: 3 });
+	await h.coordinator.tickNow('parent');
+	h.qa.status = 'running';
+	h.qa.pendingQuestion = { kind: 'qa_credentials', question: 'Sign in?' };
+	await h.coordinator.tickNow('parent');
+	assert.equal(h.parent.pendingQuestion, undefined, 'a running part is not waiting for anyone');
+	assert.equal(h.parent.fullReview.children[0].waitingFor, undefined);
+});
+
+test('a compliance finding leads with the problem found, and keeps its requirement', () => {
+	const [issue] = mergeFindings([{ mode: 'sqa', sessionId: 's', findings: [finding('s1', 'WCAG 2.2 Level AA 1.4.3: Text has sufficient contrast', { actual: '1 text element has insufficient colour contrast — Examples: "Hello" 1.7:1' })] }]);
+	assert.equal(issue.title, '1 text element has insufficient colour contrast');
+	assert.equal(issue.requirement, 'WCAG 2.2 Level AA 1.4.3: Text has sufficient contrast');
+	const [plain] = mergeFindings([{ mode: 'sqa', sessionId: 's', findings: [finding('s2', 'GDPR Art. 13: Privacy notice names the controller')] }]);
+	assert.equal(plain.title, 'GDPR Art. 13: Privacy notice names the controller', 'no observed problem text: keep the requirement');
 });

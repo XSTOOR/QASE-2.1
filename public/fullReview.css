@@ -57,3 +57,39 @@
 @media (max-width: 640px) {
 	body.studio-workspace #qa-start .qe-mode-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* ── Recognising a Full review everywhere ── */
+
+/* Run list: the review gets an accent badge; its three parts sit indented under it. */
+html[data-theme] body.studio-workspace .run-row--full-review .run-mode-badge,
+body .run-row--full-review .run-mode-badge {
+	color: var(--accent) !important; font-weight: 600 !important; text-transform: none !important;
+}
+html[data-theme] body.studio-workspace .run-row--full-review .run,
+body .run-row--full-review .run { box-shadow: inset 3px 0 0 var(--accent); }
+html[data-theme] body.studio-workspace .run-row--part,
+body .run-row--part { margin-left: 16px; position: relative; }
+html[data-theme] body.studio-workspace .run-row--part::before,
+body .run-row--part::before { content: ""; position: absolute; left: -9px; top: -6px; bottom: 50%; width: 7px; border-left: 1px solid var(--border-strong); border-bottom: 1px solid var(--border-strong); border-bottom-left-radius: 4px; }
+html[data-theme] body.studio-workspace .run-row--part .run-mode-badge,
+body .run-row--part .run-mode-badge { text-transform: none !important; }
+/* The collapsed rail has no room for nesting. */
+html[data-qase-sidebar="collapsed"] body .run-row--part { margin-left: 0; }
+html[data-qase-sidebar="collapsed"] body .run-row--part::before { display: none; }
+
+/* A part's header: which review it belongs to, and the way back. */
+.fr-part-of { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 6px 0 0; font-size: 0.82rem; color: var(--accent); }
+.fr-part-of[hidden] { display: none; }
+.fr-back { font: inherit; font-size: 0.8rem; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--accent); background: transparent; color: var(--accent); cursor: pointer; }
+.fr-back:hover { background: var(--accent-soft, var(--surface-hover)); }
+.fr-back:focus-visible { outline: 2px solid var(--border-accent, var(--accent)); outline-offset: 2px; }
+
+/* The review's own page: no browser of its own and no engine tabs, so the parts fill the panel. */
+body[data-run-mode="full"] .panel-head[data-path="~/qase/browser.preview"],
+body[data-run-mode="full"] #stage,
+body[data-run-mode="full"] #stage-toggle,
+body[data-run-mode="full"] #tab-plan,
+body[data-run-mode="full"] #tab-activity,
+body[data-run-mode="full"] #tab-findings { display: none !important; }
+html body[data-run-mode="full"] #workspace-viewer { grid-template-rows: 0 0 auto minmax(0, 1fr) !important; }
+.fr-issue-req { color: var(--text-secondary); font-size: 0.86rem; line-height: 1.4; }
