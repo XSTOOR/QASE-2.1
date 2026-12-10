@@ -9,8 +9,11 @@ export const FULL_REVIEW_MODES = Object.freeze(['qa', 'sqa', 'founder']);
 
 export const MODE_LABEL = Object.freeze({ qa: 'QA testing', sqa: 'Compliance', founder: 'Founder review' });
 
-/** Children started side by side by default; QA's browsers are the heavy part. */
-export const DEFAULT_CONCURRENCY = 2;
+/**
+ * Parts started side by side by default: all three, so none sits idle. On a small
+ * host (Drytis's 4 GB) set QASE_FULL_REVIEW_CONCURRENCY=2: QA's browsers are the heavy part.
+ */
+export const DEFAULT_CONCURRENCY = 3;
 
 export const MAX_FULL_REVIEW_STATE_BYTES = 1_000_000;
 

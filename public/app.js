@@ -687,7 +687,8 @@ async function refreshRuns() {
 	// Rating badges: the current user's own feedback for the visible runs.
 	// One request, matched client-side; failures just skip the badges.
 	void loadRunRatingBadges(runs);
-	state.fullReviewParents = new Map(runs.filter(run => run.mode === 'full').flatMap(run => (run.fullReview?.children ?? []).map(child => [child.sessionId, { parentId: run.id, mode: child.mode }])));
+	state.fullReviewParents = new Map(runs.filter(run => run.mode === 'full').flatMap(run => (run.fullReview?.children ?? []).map(child => [child.sessionId, { parentId: run.id, mode: child.mode, phase: child.phase }])));
+	if (state.session && state.fullReviewParents.has(state.session.id)) renderFullReviewPartOf(state.session);
 	el.runList.replaceChildren(...queued.map(renderQueuedRun), ...groupFullReviewRows(runs));
 	filterRunHistory();
 }
@@ -714,7 +715,7 @@ function groupFullReviewRows(runs) {
 		if (run.mode !== 'full') continue;
 		for (const child of run.fullReview?.children ?? []) {
 			const childRun = byId.get(child.sessionId);
-			if (childRun) rows.push(renderRun(childRun, { part: { parentId: run.id, mode: child.mode }, nested: true }));
+			if (childRun) rows.push(renderRun(childRun, { part: { parentId: run.id, mode: child.mode, phase: child.phase }, nested: true }));
 		}
 	}
 	return rows;
@@ -796,6 +797,8 @@ function renderRun(run, { part, nested = false } = {}) {
 	const displayStatus = runPresentationStatus(run);
 	const details = runCardDetails(run, deviceState.list);
 	if (part) details.mode = nested ? PART_NAME[part.mode] ?? details.mode : `Full review · ${PART_NAME[part.mode] ?? details.mode}`;
+	// A part the review has not started yet is waiting for its turn, not idle.
+	const waitingTurn = part?.phase === 'waiting';
 	const row = document.createElement('div');
 	row.className = `run-row${run.mode === 'full' ? ' run-row--full-review' : ''}${nested ? ' run-row--part' : ''}`;
 	row.setAttribute('role', 'listitem');
@@ -811,7 +814,7 @@ function renderRun(run, { part, nested = false } = {}) {
 	title.className = 'run-title';
 	title.textContent = run.targetUrl ? hostOf(run.targetUrl) : run.title;
 	const accessibleTitle = title.textContent || 'Untitled test';
-	const accessibleStatus = runPresentationLabel(run);
+	const accessibleStatus = waitingTurn ? 'Waiting to start' : runPresentationLabel(run);
 	const accessibleDetails = [accessibleTitle, accessibleStatus, details.mode, details.environment].filter(Boolean).join(' · ');
 	node.title = accessibleDetails;
 	node.setAttribute('aria-label', accessibleDetails);
@@ -1777,11 +1780,11 @@ function renderMiniSummary() {
 function renderFullReviewPartOf(session) {
 	const slot = $('full-review-part-of');
 	if (!slot) return;
-	const part = session && (session.parentRunId ? { parentId: session.parentRunId, mode: session.mode } : state.fullReviewParents?.get(session.id));
+	const part = session && (state.fullReviewParents?.get(session.id) ?? (session.parentRunId ? { parentId: session.parentRunId, mode: session.mode } : undefined));
 	slot.hidden = !part;
 	if (!part) { slot.replaceChildren(); return; }
 	const label = document.createElement('span');
-	label.textContent = `Part of a Full review · ${PART_NAME[part.mode] ?? part.mode}`;
+	label.textContent = `Part of a Full review · ${PART_NAME[part.mode] ?? part.mode}${part.phase === 'waiting' ? ' · waiting to start: it begins when another part finishes' : ''}`;
 	const back = document.createElement('button');
 	back.type = 'button';
 	back.className = 'fr-back';
@@ -2045,6 +2048,8 @@ function setStatus(status) {
 	} else el.composerHint.textContent = 'Agent is working. You can reply when it pauses.';
 	// A Full review takes no instructions: the composer only answers a relayed question,
 	// and Stop ends all three parts (each still publishes what it found).
+	const FULL_REVIEW_PLACEHOLDER = /^(The Full review |Answer the Founder review question|Use the sign-in card above, or reply "skip"\. Your answer applies)/;
+	if (state.session?.mode !== 'full' && FULL_REVIEW_PLACEHOLDER.test(el.composerInput.placeholder)) el.composerInput.placeholder = 'Paste a URL or tell Qase what to test…';
 	if (state.session?.mode === 'full') {
 		const question = state.session.pendingQuestion?.kind;
 		const finished = status === 'done' || status === 'error';

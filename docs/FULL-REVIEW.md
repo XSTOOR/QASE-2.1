@@ -9,7 +9,7 @@ Code: `server/fullReview/` (state, coordinator, report), the route in `server/ap
 1. **One intake.** In the QA launcher, under *Optional choices*, check **Full review**. Three optional fields feed the other parts: where the product is sold (compliance), what it should achieve and who its customers are (Founder review). One permission box covers all three. The QA settings (tests, browser, test account, focus) apply to the QA part.
 2. **Three child runs.** `POST /api/full-review/sessions` creates three ordinary runs with the same creators the launchers use (`createQaSession`, `createSqaSession`, `createFounderSession`). Their titles end in "(Full review)". If any part cannot be created, the parts already created are deleted and nothing is left behind.
 3. **The parent run** (`mode: 'full'`, state in `session.fullReview`) runs no engine. The coordinator (`server/fullReview/coordinator.js`) checks the parts every 1.5 s. It does five things:
-   - **Starts parts:** at most `QASE_FULL_REVIEW_CONCURRENCY` at a time (default 2, maximum 3), QA first.
+   - **Starts parts:** at most `QASE_FULL_REVIEW_CONCURRENCY` at a time (default 3, so all at once; set 2 on a 4 GB host), QA first.
    - **Shows progress:** the parent's status line reads, for example, "1 of 3 parts done · running: QA".
    - **Relays questions:** a part's question (the secure sign-in card, the Founder brief question) appears on the parent and is answered there.
    - **Finishes:** when every part has finished, it publishes the combined report.
@@ -59,7 +59,7 @@ Each part remains a normal run: it has its own report, findings on the Bugs boar
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `QASE_FULL_REVIEW_CONCURRENCY` | 2 | Parts that run at the same time (1–3). Use 2 on a 4 GB host; QA's browsers are the heavy part. |
+| `QASE_FULL_REVIEW_CONCURRENCY` | 3 | Parts that run at the same time (1–3). Use 2 on a 4 GB host such as Drytis; QA's browsers are the heavy part. A part waiting for its turn shows "Waiting to start". |
 
 ## Validation (9 Dec 2026)
 

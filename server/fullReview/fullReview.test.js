@@ -78,7 +78,8 @@ test('state survives a store round-trip and drops unknown children', () => {
 	assert.equal(restored.children.length, 3);
 	assert.equal(restored.concurrency, 2);
 	assert.equal(fullReviewConcurrency({ QASE_FULL_REVIEW_CONCURRENCY: '9' }), 3);
-	assert.equal(fullReviewConcurrency({}), 2);
+	assert.equal(fullReviewConcurrency({}), 3);
+	assert.equal(fullReviewConcurrency({ QASE_FULL_REVIEW_CONCURRENCY: '2' }), 2);
 	assert.equal(childSummary({ mode: 'qa', sessionId: 'a' }, undefined).status, 'missing');
 });
 

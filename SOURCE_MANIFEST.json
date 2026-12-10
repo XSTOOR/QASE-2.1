@@ -164,7 +164,7 @@
     },
     {
       "path": "docs/FULL-REVIEW.md",
-      "sha256": "45f8084dc6035f512a810fffc8341793aa9e5c84b083aa016d94e6734589046c"
+      "sha256": "aa6be3214c980b25398f636a510a4a477df9d46578f61368adcc1d0ce639ddf0"
     },
     {
       "path": "docs/jev-integration.md",
@@ -252,7 +252,7 @@
     },
     {
       "path": "public/app.js",
-      "sha256": "410510e0d5b9e72c34feb6d58711e1b18295b1c2fde8f0964086ae8a46f05d1c"
+      "sha256": "e8360c51bdd5ca926aaf77b418f08bfc457f3346e200e1d2932b0bab64f4b51f"
     },
     {
       "path": "public/auth.css",
@@ -492,7 +492,7 @@
     },
     {
       "path": "public/index.html",
-      "sha256": "4aa67fc773ea62f05b0a767b16b22a1cd54ca5b5f55d20dfd060972760fa7714"
+      "sha256": "ea5ede59cf0f15a7b491f5d26d4d6f8491e5b6a30ffdc790d20d9cbc955d8820"
     },
     {
       "path": "public/jevExecutionView.js",
@@ -712,7 +712,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "e61257599c65afad43071f41cbce8975cb19ba1710effbd2726b6f07f76f8155"
+      "sha256": "5c3d13bf628bda6af31c37ece84662f96f4c44a29cdb00d149ff054128c4b262"
     },
     {
       "path": "public/renderHealth.js",
@@ -1728,7 +1728,7 @@
     },
     {
       "path": "server/fullReview/fullReview.test.js",
-      "sha256": "1de8d34c68de25a1ad869c0af9dbb37b0e0c450e883e1bf6ec9ec569e048115b"
+      "sha256": "cecf5b28b44fca066f7b53311b73b3f2f51da70e3aed723fa9c5e1241e3bc37f"
     },
     {
       "path": "server/fullReview/report.js",
@@ -1736,7 +1736,7 @@
     },
     {
       "path": "server/fullReview/state.js",
-      "sha256": "b8125a30bcbd3929120785feca528611629aa9debe52b8a6c96e856f5871ec88"
+      "sha256": "8c3db6e260c95394f11450dba8bce755d657bb1d8e8227b20869658643a28544"
     },
     {
       "path": "server/governanceCommand.js",
