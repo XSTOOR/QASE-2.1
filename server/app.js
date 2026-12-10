@@ -2117,7 +2117,10 @@ export function createApplication(options = {}) {
 			const targetUrl = (() => { try { const url = new URL(String(body.targetUrl ?? '').trim()); return ['http:', 'https:'].includes(url.protocol) ? url.href : undefined; } catch { return undefined; } })();
 			if (!targetUrl) throw new PublicInputError('Enter the product URL (http:// or https://).', 422);
 			const testAccount = body.testAccount ? (() => { try { return validateTestAccount(body.testAccount); } catch (error) { throw new PublicInputError(error.message, 422); } })() : undefined;
-			const common = { environmentId: body.environmentId, deviceLandscape: body.deviceLandscape === true, ...(body.device ? { device: body.device } : {}), ...(body.engine ? { engine: body.engine } : {}) };
+			// The exact device comes from the chosen environment; `device` is only QASE's generic
+			// device id (desktop, mobile…). A catalog device name there is not an error for the
+			// review: the QA launcher sends one, and compliance would reject it.
+			const common = { environmentId: body.environmentId, deviceLandscape: body.deviceLandscape === true, ...(isDeviceId(body.device) ? { device: body.device } : {}), ...(body.engine ? { engine: body.engine } : {}) };
 			const as = extra => ({ ...request, auth: request.auth, body: { ...common, ...extra } });
 			const account = testAccount ? { testAccount: { ...testAccount, authorized: true } } : {};
 			const { testAccount: _ignored, ...qaInput } = body.qa ?? {};

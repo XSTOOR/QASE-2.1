@@ -1560,3 +1560,15 @@ test('Full review: invalid input creates nothing, and a failing part creation ro
 		await fixture.close();
 	}
 });
+
+test('Full review: a catalog device name from the QA launcher does not block the compliance part', async () => {
+	const fixture = await startFixture({ runTurn: async () => {} });
+	try {
+		const created = await fixture.request('/api/full-review/sessions', { method: 'POST', json: { targetUrl: 'https://shop.example/', authorizationConfirmed: true, device: 'iMac (27-inch Intel 2020)' } });
+		assert.equal(created.status, 201, await created.clone().text());
+		const parent = await body(created);
+		assert.deepEqual(parent.fullReview.children.map(child => child.mode), ['qa', 'sqa', 'founder']);
+	} finally {
+		await fixture.close();
+	}
+});
