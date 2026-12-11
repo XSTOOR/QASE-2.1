@@ -6,7 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createQaBrowser, VIEWPORTS } from './browser.js';
+import { createQaBrowser, secureEntryRedirect, VIEWPORTS } from './browser.js';
 
 async function site() {
 	const received = [];
@@ -28,6 +28,43 @@ async function site() {
 }
 
 const ENV = { ...process.env, NODE_ENV: 'test', QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1' };
+
+test('an HTTPS entry redirect can select its exact www alias over TLS', () => {
+	const entry = new URL('https://www.site.example/');
+	assert.equal(secureEntryRedirect(entry, 'http://site.example/app?q=1').href, 'https://site.example/app?q=1');
+	for (const destination of ['http://other.example/', 'https://site.example.evil.test/', 'https://user@site.example/', 'http://site.example:81/', 'ftp://site.example/']) {
+		assert.equal(secureEntryRedirect(entry, destination), undefined);
+	}
+});
+
+test('the page opened by discovery can be reopened from the canonical and historical addresses', async () => {
+	const targetUrl = 'https://www.site.example/';
+	const browser = await createQaBrowser({ session: { targetUrl }, env: { ...ENV, QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: 'www.site.example,site.example' } });
+	try {
+		const { page, log } = await browser.openPage(VIEWPORTS.desktop);
+		let lookups = 0;
+		page.request.get = async (url, options) => {
+			assert.equal(url, targetUrl);
+			assert.equal(options.maxRedirects, 0);
+			lookups++;
+			return { status: () => 301, headers: () => ({ location: 'http://site.example/' }), dispose: async () => {} };
+		};
+		const visits = [];
+		await page.route('**/*', route => {
+			visits.push(route.request().url());
+			return route.fulfill({ contentType: 'text/html', body: '<main>Canonical site</main>' });
+		});
+		await browser.goto(page, targetUrl, log);
+		assert.equal(page.url(), 'https://site.example/');
+		await browser.goto(page, page.url(), log);
+		await browser.goto(page, 'http://site.example/about', log);
+		assert.deepEqual(visits, ['https://site.example/', 'https://site.example/', 'https://site.example/about']);
+		assert.equal(lookups, 1);
+		assert.equal(browser.inScope(page.url()), true);
+		assert.equal(browser.inScope('http://site.example/about'), false);
+		assert.equal(browser.inScope('https://another.site.example/'), false);
+	} finally { await browser.close(); }
+});
 
 test('interaction never sends writes, but GraphQL queries and page loads still work', { timeout: 60_000 }, async () => {
 	const target = await site();

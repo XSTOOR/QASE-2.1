@@ -8,7 +8,7 @@
  */
 import { runPresentationLabel } from './runPresentation.js';
 import { buildFindingFixPrompt } from './fixPromptBuilder.js';
-import { renderResultsSummary } from './resultsSummary.js';
+import { renderResultsSummary, scenarioOutcomes, OUTCOME_LABEL } from './resultsSummary.js';
 
 export const isQaEvidenceRun = session => session?.mode === 'qa' && session.hybrid?.version === 2;
 
@@ -79,7 +79,7 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 		workspace.append(notice);
 	}
 
-	// Every check as Passed, Failed or Blocked, with its evidence.
+	// Every scenario keeps its recorded outcome and evidence.
 	// The chosen filter and open checks survive live refreshes.
 	const previous = root.querySelector('.rs');
 	const summaryView = renderResultsSummary(session, { document: doc, onFinding, filter: previous?.querySelector('.rs-filter.is-on')?.dataset.outcome, open: [...(previous?.querySelectorAll('.rs-row details[open]') ?? [])].map(node => node.closest('.rs-row').dataset.checkId) });
@@ -368,22 +368,19 @@ function presentPlan(root, session, { error, retry, onFindings }) {
 }
 
 const COVERAGE_ORDER = [['passed', 'Passed'], ['failed', 'Failed'], ['blocked', 'Blocked'], ['inconclusive', 'Inconclusive'], ['not_executed', 'Not run'], ['not_applicable', 'N/A'], ['unsupported', 'Unsupported']];
-const SCENARIO_LABEL = { pending: 'Queued', running: 'Running', passed: 'Passed', failed: 'Issues', blocked: 'Blocked', inconclusive: 'Inconclusive', not_applicable: 'N/A', unsupported: 'Unsupported', not_executed: 'Not run' };
 
 /** The dynamic plan: scenarios as they are planned, revised and executed. */
 function scenarioCard(create, session, { live } = {}) {
 	const state = session.hybrid ?? {};
-	const scenarios = state.plan?.scenarios ?? session.report?.qaEngine?.plan?.scenarios ?? [];
+	const { scenarios, counts } = scenarioOutcomes(session);
 	if (!scenarios.length) return undefined;
 	const revisions = state.plan?.revisions ?? session.report?.qaEngine?.plan?.revisions ?? [];
 	const card = create('section', 'qp-card qx-scenarios');
 	const head = create('div', 'qp-card-head');
 	head.append(create('h3', '', 'Test plan'), create('span', 'qp-card-note', `${scenarios.length} scenarios · ${revisions.length > 1 ? `revised ${revisions.length - 1}×` : 'from observation'}${live ? ' · live' : ''}`));
 	card.append(head);
-	const counts = {};
-	for (const item of scenarios) counts[item.state] = (counts[item.state] ?? 0) + 1;
 	const chips = create('div', 'qx-chips');
-	for (const [key, text] of Object.entries(SCENARIO_LABEL)) if (counts[key]) { const chip = create('span', `qx-chip qx-${key}`, `${counts[key]} ${text}`); chips.append(chip); }
+	for (const [key, text] of Object.entries(OUTCOME_LABEL)) if (counts[key]) { const chip = create('span', `qx-chip qx-${key}`, `${counts[key]} ${text}`); chips.append(chip); }
 	card.append(chips);
 	const list = create('ol', 'qx-list');
 	const order = { running: 0, failed: 1, blocked: 2, inconclusive: 3, pending: 4, passed: 5, not_executed: 6, not_applicable: 7, unsupported: 8 };
@@ -395,7 +392,7 @@ function scenarioCard(create, session, { live } = {}) {
 		const body = create('div', 'qx-row-body');
 		body.append(create('span', 'qx-row-title', item.title));
 		if (item.reason && item.state !== 'passed') body.append(create('span', 'qx-row-reason', item.reason));
-		const tag = create('span', 'qx-row-state', SCENARIO_LABEL[item.state] ?? item.state);
+		const tag = create('span', 'qx-row-state', OUTCOME_LABEL[item.state] ?? item.state);
 		if (item.revision > 1) body.append(create('span', 'qx-row-new', `added in revision ${item.revision}`));
 		row.append(dot, body, tag);
 		list.append(row);
@@ -441,7 +438,7 @@ export function createQaEvidenceWorkspace({ api, plan, report, ...actions }) {
 
 	function render() {
 		if (!session) return;
-		const snapshot = JSON.stringify([session.id, session.status, session.statusDetail, session.report?.ts, session.findings?.length, session.hybrid?.phases, session.hybrid?.coverage, session.hybrid?.plan?.summary, (session.hybrid?.plan?.scenarios ?? []).map(item => item.state[0]).join(''), session.hybrid?.capabilities, session.hybrid?.gate, session.hybrid?.limitations, session.hybrid?.signedIn, session.hybrid?.candidates, evidence?.dismissed?.length, error]);
+		const snapshot = JSON.stringify([session.id, session.status, session.statusDetail, session.report?.ts, session.findings?.length, session.hybrid?.phases, session.hybrid?.coverage, session.hybrid?.plan?.summary, (session.hybrid?.plan?.scenarios ?? []).map(item => item.state).join(''), session.hybrid?.capabilities, session.hybrid?.gate, session.hybrid?.limitations, session.hybrid?.signedIn, session.hybrid?.candidates, evidence?.dismissed?.length, error]);
 		if (snapshot === signature) return;
 		signature = snapshot;
 		const options = { ...actions, error, retry: () => schedule(0) };

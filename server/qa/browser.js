@@ -102,6 +102,21 @@ export function allowedOrigins(targetUrl, env = process.env) {
 	return origins;
 }
 
+// A redirect from the declared HTTPS entry may identify its www/apex alias.
+// Navigate to the alias over TLS even if the server advertises plain HTTP.
+export function secureEntryRedirect(entry, location) {
+	if (!location || entry.protocol !== 'https:' || entry.port || entry.username || entry.password) return;
+	if (!URL.canParse(location, entry)) return;
+	const destination = new URL(location, entry);
+	if (!['http:', 'https:'].includes(destination.protocol) || destination.port || destination.username || destination.password) return;
+	const sameHostDowngrade = destination.hostname === entry.hostname && destination.protocol === 'http:';
+	const wwwAlias = entry.hostname === 'www.' + destination.hostname || destination.hostname === 'www.' + entry.hostname;
+	if (!sameHostDowngrade && !wwwAlias) return;
+	destination.protocol = 'https:';
+	if (!destination.hash) destination.hash = entry.hash;
+	return destination;
+}
+
 function originAllowed(url, origins) {
 	let parsed;
 	try { parsed = new URL(url); } catch { return false; }
@@ -221,6 +236,8 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		}
 	} else browser = await launchEngine(engine, headless);
 	const origins = allowedOrigins(session.targetUrl, env);
+	const entry = new URL(session.targetUrl);
+	let entryRedirect;
 	const showCursor = env.QASE_AGENT_CURSOR !== 'false';
 	// The existing browser policy keeps private-network (SSRF) protection and
 	// scheme rules identical to every other QASE mode. Verdicts are cached per origin.
@@ -374,11 +391,39 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		return { page, log };
 	}
 
+	async function resolveEntryRedirect(page, timeoutMs) {
+		if (!await policyAllows(entry.href, true)) return;
+		// Some entry points return 405 to HEAD. Inspect the first GET response
+		// without following the server's redirect or sending credentials to its host.
+		const res = await page.request.get(entry.href, { maxRedirects: 0, timeout: timeoutMs });
+		try {
+			if (![301, 302, 303, 307, 308].includes(res.status())) return;
+			const alias = secureEntryRedirect(entry, res.headers().location);
+			if (alias && await policyAllows(alias.href, false)) {
+				origins.add(alias.origin);
+				return alias;
+			}
+		} finally { await res.dispose(); }
+	}
+
 	/** Navigates and waits for a settled render. Returns the main response or undefined. */
 	async function goto(page, url, log, { timeoutMs = 30000, quietMs } = {}) {
 		let response;
 		try {
+			const requested = new URL(url);
+			if (entry.protocol === 'https:' && !entry.port && (requested.href === entry.href || secureEntryRedirect(entry, url))) {
+				entryRedirect ??= resolveEntryRedirect(page, timeoutMs).catch(() => undefined);
+				const alias = await entryRedirect;
+				if (alias && requested.href === entry.href) url = alias.href;
+				else if (alias && requested.hostname === alias.hostname && requested.protocol === 'http:' && !requested.port && !requested.username && !requested.password) {
+					requested.protocol = 'https:';
+					url = requested.href;
+				}
+			}
 			response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+			if (!originAllowed(page.url(), origins) && !(await policy.evaluateNavigation(page.url())).allowed) {
+				throw new Error('Navigation ended outside the selected site at ' + new URL(page.url()).origin);
+			}
 		} catch (error) {
 			if (log) log.navigationError = String(error.message).split('\n')[0].slice(0, 300);
 			throw error;

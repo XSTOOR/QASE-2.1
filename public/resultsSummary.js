@@ -1,22 +1,31 @@
 /**
- * Results summary for QA-engine runs: every check as Passed, Failed or
- * Blocked, with the evidence behind each result.
+ * Results summary for QA-engine runs: every saved scenario outcome, with the evidence behind each result.
  *
  * A check is one plan scenario. Its evidence is what the engine recorded for
  * it (what was checked, why it was blocked), how long it took, and the verified
  * findings it produced, each with its screenshot.
  */
 
-/** Scenario states → the three results people read, plus checks that did not run. */
-const OUTCOME = {
-	passed: 'passed', not_applicable: 'passed',
-	failed: 'failed',
-	blocked: 'blocked', inconclusive: 'blocked', unsupported: 'blocked',
-	not_executed: 'skipped',
-	pending: 'pending', running: 'running'
+/** Plan and Results use the engine's saved scenario states, including live runs. */
+export const OUTCOME_LABEL = {
+	pending: 'Queued', running: 'Running', passed: 'Passed', failed: 'Failed', blocked: 'Blocked',
+	inconclusive: 'Inconclusive', not_applicable: 'N/A', unsupported: 'Unsupported', not_executed: 'Not run'
 };
-export const OUTCOME_LABEL = { failed: 'Failed', blocked: 'Blocked', passed: 'Passed', skipped: 'Not run', running: 'Running', pending: 'Up next' };
-const OUTCOME_ORDER = ['failed', 'blocked', 'running', 'passed', 'skipped', 'pending'];
+const OUTCOME_ORDER = ['failed', 'blocked', 'inconclusive', 'running', 'passed', 'not_applicable', 'unsupported', 'not_executed', 'pending'];
+
+export function scenarioOutcomes(session) {
+	const live = session?.hybrid?.plan?.scenarios ?? [];
+	const saved = session?.report?.qaEngine?.plan?.scenarios;
+	let scenarios = live;
+	if (saved) {
+		// Older reports omit fields such as the screenshot ID from their final plan.
+		const details = new Map(live.map(item => [item.id, item]));
+		scenarios = saved.map(item => ({ ...details.get(item.id), ...item }));
+	}
+	const counts = Object.fromEntries(OUTCOME_ORDER.map(key => [key, 0]));
+	for (const item of scenarios) counts[item.state] = (counts[item.state] ?? 0) + 1;
+	return { scenarios, counts };
+}
 
 function pathOf(url) {
 	try { const parsed = new URL(url); return `${parsed.pathname}${parsed.search}` || '/'; } catch { return url ?? ''; }
@@ -32,7 +41,7 @@ const UNIT_LABEL = {
 
 /** The summary: counts, then one row per check with its evidence and findings. */
 export function resultsSummaryModel(session) {
-	const scenarios = session?.hybrid?.plan?.scenarios ?? session?.report?.qaEngine?.plan?.scenarios ?? [];
+	const { scenarios, counts } = scenarioOutcomes(session);
 	const findings = session?.findings ?? [];
 	const byScenario = new Map();
 	for (const finding of findings) {
@@ -43,12 +52,8 @@ export function resultsSummaryModel(session) {
 	}
 	const checks = scenarios.map(item => {
 		const linked = byScenario.get(item.id) ?? [];
-		// A check that produced a verified finding failed, whatever state it ended in.
-		let outcome = linked.length ? 'failed' : OUTCOME[item.state] ?? 'pending';
-		// "failed" with nothing verified: its candidates are still being verified (live),
-		// or verification dismissed them all (finished), so the check passed.
+		const outcome = item.state;
 		const verifying = outcome === 'failed' && !linked.length && !session?.report;
-		if (outcome === 'failed' && !linked.length) outcome = verifying ? 'running' : 'passed';
 		const ms = Number.isFinite(item.startedAt) && Number.isFinite(item.endedAt) ? item.endedAt - item.startedAt : undefined;
 		return {
 			id: item.id,
@@ -57,7 +62,7 @@ export function resultsSummaryModel(session) {
 			page: item.page ?? item.start ?? item.targets?.[0],
 			outcome,
 			verifying,
-			reason: outcome === 'passed' || linked.length ? undefined : item.reason,
+			reason: outcome === 'passed' ? undefined : item.reason,
 			evidence: item.evidence ?? [],
 			workflow: item.workflow === true,
 			screenshot: item.artifactId,
@@ -66,7 +71,6 @@ export function resultsSummaryModel(session) {
 		};
 	});
 	checks.sort((a, b) => OUTCOME_ORDER.indexOf(a.outcome) - OUTCOME_ORDER.indexOf(b.outcome) || (b.workflow - a.workflow) || (b.findings.length - a.findings.length));
-	const counts = Object.fromEntries(OUTCOME_ORDER.map(key => [key, checks.filter(check => check.outcome === key).length]));
 	return { total: checks.length, counts, checks };
 }
 
@@ -97,20 +101,19 @@ export function renderResultsSummary(session, { document: doc = globalThis.docum
 	head.append(create('h3', '', 'Results summary'), create('span', 'rs-total', `${model.total} checks`));
 	card.append(head);
 
-	const shown = ['failed', 'blocked', 'passed', ...(model.counts.skipped ? ['skipped'] : []), ...(model.counts.running + model.counts.pending ? ['running'] : [])];
-	let filter = initial && shown.includes(initial) ? initial : model.counts.failed ? 'failed' : model.counts.blocked ? 'blocked' : 'passed';
+	const shown = OUTCOME_ORDER.filter(key => model.counts[key] > 0);
+	let filter = shown.includes(initial) ? initial : shown[0];
 	const tabs = create('div', 'rs-filters');
 	tabs.setAttribute('role', 'tablist');
 	tabs.setAttribute('aria-label', 'Show checks');
 	const list = create('ol', 'rs-list');
 	const buttons = new Map();
-	const count = key => key === 'running' ? model.counts.running + model.counts.pending : model.counts[key];
 	for (const key of shown) {
 		const button = create('button', 'rs-filter');
 		button.type = 'button';
 		button.dataset.outcome = key;
 		button.setAttribute('role', 'tab');
-		button.append(create('strong', '', String(count(key))), create('span', '', key === 'running' ? 'In progress' : OUTCOME_LABEL[key]));
+		button.append(create('strong', '', String(model.counts[key])), create('span', '', OUTCOME_LABEL[key]));
 		button.onclick = () => { filter = key; draw(); };
 		buttons.set(key, button);
 		tabs.append(button);
@@ -198,7 +201,7 @@ export function renderResultsSummary(session, { document: doc = globalThis.docum
 			button.setAttribute('aria-selected', String(key === filter));
 			button.classList.toggle('is-on', key === filter);
 		}
-		const matches = model.checks.filter(check => filter === 'running' ? ['running', 'pending'].includes(check.outcome) : check.outcome === filter);
+		const matches = model.checks.filter(check => check.outcome === filter);
 		list.replaceChildren(...matches.map(row));
 		if (!matches.length) list.append(create('li', 'rs-empty', filter === 'failed' ? 'No check failed.' : filter === 'blocked' ? 'No check was blocked.' : 'Nothing here yet.'));
 	}

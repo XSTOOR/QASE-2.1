@@ -16,11 +16,11 @@ const run = (overrides = {}) => ({
 	...overrides
 });
 
-test('each check gets one result: a verified finding fails it, dismissed candidates pass it', () => {
+test('each check gets one result: its persisted verdict survives missing or dismissed findings', () => {
 	const model = resultsSummaryModel(run());
 	const by = Object.fromEntries(model.checks.map(check => [check.id, check.outcome]));
-	assert.deepEqual(by, { 'page_audit:/': 'failed', 'forms:/': 'passed', links: 'passed', 'injection:/': 'blocked', offline: 'passed', 'explore:1': 'skipped' });
-	assert.deepEqual(model.counts, { failed: 1, blocked: 1, running: 0, passed: 3, skipped: 1, pending: 0 });
+	assert.deepEqual(by, { 'page_audit:/': 'failed', 'forms:/': 'failed', links: 'passed', 'injection:/': 'blocked', offline: 'not_applicable', 'explore:1': 'not_executed' });
+	assert.deepEqual(model.counts, { failed: 2, blocked: 1, running: 0, passed: 1, not_executed: 1, not_applicable: 1, unsupported: 0, inconclusive: 0, pending: 0 });
 	assert.equal(model.total, 6);
 });
 
@@ -35,14 +35,27 @@ test('failed checks come first and carry their evidence, findings and screenshot
 	assert.equal(blocked.reason, 'The page needs a sign-in.');
 });
 
-test('while running, a check with unverified candidates shows as verifying, not failed', () => {
+test('while running, a check with unverified candidates retains its saved state and verification detail', () => {
 	const model = resultsSummaryModel(run({ status: 'running', report: undefined, findings: [] }));
 	const forms = model.checks.find(check => check.id === 'forms:/');
-	assert.equal(forms.outcome, 'running');
+	assert.equal(forms.outcome, 'failed');
 	assert.equal(forms.verifying, true);
-	assert.equal(model.counts.failed, 0);
+	assert.equal(model.counts.failed, 2);
 });
 
 test('no plan, no summary', () => {
 	assert.equal(resultsSummaryModel({}).total, 0);
+});
+
+test('recorded Drytis distribution survives a stale live projection and unlinked findings', () => {
+	const distribution = { passed: 7, failed: 6, inconclusive: 17, not_applicable: 1 };
+	const scenarios = Object.entries(distribution).flatMap(([state, count]) =>
+		Array.from({ length: count }, (_, i) => ({ id: state + i, state })));
+	const model = resultsSummaryModel(run({ report: { qaEngine: { plan: { scenarios } } } }));
+	assert.equal(model.total, 31);
+	for (const [state, count] of Object.entries(distribution)) {
+		assert.equal(model.counts[state], count);
+		assert.equal(model.checks.filter(row => row.outcome === state).length, count);
+	}
+	assert.equal(model.counts.blocked, 0);
 });
