@@ -13,6 +13,7 @@ import { environmentEmulationOptions } from './browserstackProvider.js';
 import { resolveEngine } from './browserEngines.js';
 import { engineForEnvironment } from './runRuntime.js';
 import { startQaLab } from './qa/fixtureSite.js';
+import { emulatedTouchDetected } from './qa/browser.js';
 import { runQaEngine } from './qa/engine.js';
 import { qaModelSettings } from './qa/models.js';
 import { runSqaEngine, createSqaRunState } from './sqa/engine.js';
@@ -61,7 +62,7 @@ function assertDeviceRun(session, environment) {
 	assert.equal(facts.launchedEngineId, engineForEnvironment(environment), 'the engine of the selected browser ran');
 	assert.match(facts.userAgent ?? '', UA_PLATFORM[environment.platform], 'the site saw the device\'s own user agent');
 	assert.equal(facts.viewport?.width, emulation.viewport.width, 'the device viewport was applied');
-	assert.equal(facts.maxTouchPoints > 0, Boolean(emulation.hasTouch), 'touch matches the device');
+	assert.equal(emulatedTouchDetected(facts), Boolean(emulation.hasTouch), 'touch matches the device');
 	const limitations = JSON.stringify(session.hybrid?.limitations ?? session.sqa?.limitations ?? session.founder?.limitations ?? []);
 	assert.doesNotMatch(limitations, /does not fully match/, 'the browser that ran matches the selection');
 	assert.ok(session.messages.some(message => String(message.text ?? '').includes(environment.browser)), 'the conversation names the selected browser');

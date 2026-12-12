@@ -28,7 +28,7 @@ import { request } from 'playwright';
 import { generateEnvironments } from '../server/environmentCatalog.js';
 import { environmentEmulationOptions } from '../server/browserstackProvider.js';
 import { resolveEngine } from '../server/browserEngines.js';
-import { createQaBrowser, primaryProfile } from '../server/qa/browser.js';
+import { createQaBrowser, emulatedTouchDetected, primaryProfile } from '../server/qa/browser.js';
 import { engineForEnvironment, checkRuntimeIdentity, RuntimeUnavailableError } from '../server/runRuntime.js';
 import { createSqaTestServer } from './sqa-test-runtime.mjs';
 
@@ -142,7 +142,8 @@ for (const combo of combos) {
 		if (!identity.ok) fail(combo, 'browser', identity.note);
 		if (facts.viewport?.width !== emulation.viewport.width) fail(combo, 'browser', `viewport width ${facts.viewport?.width}, expected ${emulation.viewport.width}`);
 		if (Math.abs((facts.devicePixelRatio ?? 0) - (emulation.deviceScaleFactor ?? 1)) > 0.01) fail(combo, 'browser', `pixel ratio ${facts.devicePixelRatio}, expected ${emulation.deviceScaleFactor ?? 1}`);
-		if (Boolean(emulation.hasTouch) !== (facts.maxTouchPoints > 0)) fail(combo, 'browser', `touch points ${facts.maxTouchPoints}, touch expected ${Boolean(emulation.hasTouch)}`);
+		row.touchSignals = { maxTouchPoints: facts.maxTouchPoints, coarsePointer: facts.coarsePointer, anyPointerCoarse: facts.anyPointerCoarse };
+		if (Boolean(emulation.hasTouch) !== emulatedTouchDetected(facts)) fail(combo, 'browser', `touch signals ${JSON.stringify(row.touchSignals)}, touch expected ${Boolean(emulation.hasTouch)}`);
 
 		const { page, log } = await browser.openPage(profile);
 		await browser.goto(page, target, log, { quietMs: 200 });

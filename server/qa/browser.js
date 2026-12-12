@@ -216,6 +216,13 @@ export function runtimePlan(session, dependencies) {
 	return resolveRunRuntime({ environment: session.environmentSnapshot, engine: session.engine ?? 'chromium', permissionScenario: session.permissionScenario }, dependencies);
 }
 
+// On WebKit and Firefox, emulated touch can deliver taps while maxTouchPoints
+// stays at zero. Keep the raw value and check the page's pointer signals too.
+export function emulatedTouchDetected(facts) {
+	return facts.coarsePointer === true || facts.anyPointerCoarse === true
+		|| (facts.launchedEngineId === 'chromium' && facts.maxTouchPoints > 0);
+}
+
 export async function createQaBrowser({ session, allowWrites = false, publishFrame, onBlocked, env = process.env, headless = env.QASE_HEADLESS !== 'false' } = {}) {
 	// One plan for every mode: the engine follows the selected browser, an
 	// unrunnable selection is refused, a branded binary or device farm is used
@@ -721,6 +728,8 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 					viewport: { width: window.innerWidth, height: window.innerHeight },
 					devicePixelRatio: window.devicePixelRatio,
 					maxTouchPoints: navigator.maxTouchPoints,
+					coarsePointer: matchMedia('(pointer: coarse)').matches,
+					anyPointerCoarse: matchMedia('(any-pointer: coarse)').matches,
 					platform: navigator.platform,
 					orientation: matchMedia('(orientation: landscape)').matches ? 'landscape' : 'portrait'
 				}));
