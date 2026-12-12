@@ -13,6 +13,7 @@ const environment = { envId:'ENV-UI-FIXTURE', active:true, platform:'windows', d
 
 // Real dashboard + HTTP handlers, isolated in-memory storage and a stub model.
 const sessions = new Map();
+let founderState;
 const vaults = new Map();
 const turns = [];
 const listeners = new Map();
@@ -23,6 +24,9 @@ const services = {
 	tenantContext,
 	feedback: { async create(input){ return input; }, async get(){ return null; }, async list(){ return []; }, async update(){ return null; }, async remove(){ return null; }, async stats(){ return { total: 0, byCategory: {}, byStatus: {}, byRating: {} }; }, async forRun(){ return null; } },
 	runs: {
+		async aggregateFindings(){ return [...sessions.values()].flatMap(session => session.findings); },
+		async getFounderProjectState(){ return founderState; },
+		async saveFounderProjectState(state){ founderState = state; },
 		load(){}, async create(title = 'New test run', options = {}) { const s = {id:randomUUID(),title,mode:'qa',createdAt:Date.now(),updatedAt:Date.now(),status:'idle',messages:[],activities:[],findings:[],todos:[],secretNames:[],...options};sessions.set(s.id,s);return s; },
 		get:id=>sessions.get(id), list:()=>[...sessions.values()], async delete(id){return sessions.delete(id);},
 		async commit(s,type,payload){publish(s,type,payload);},
@@ -61,8 +65,13 @@ const output = path.resolve(process.env.QASE_SYSTEM_UI_OUTPUT||'test-results/sys
 const browser=await chromium.launch();const errors=[],checks=[];
 let page;
 const failedResponses=[];
+async function stubOptionalBoards(page) {
+ await page.route('**/api/matrix-runs',route=>route.fulfill({json:{runs:[]}}));
+ await page.route('**/api/device-runtime/devices',route=>route.fulfill({json:{devices:[]}}));
+}
 try{
  page=await browser.newPage({viewport:{width:1440,height:1000}});
+ await stubOptionalBoards(page);
  page.on('response',async response=>{if(response.status()>=400)failedResponses.push({path:new URL(response.url()).pathname,status:response.status(),error:await response.json().then(value=>value.error).catch(()=>undefined)});});
  await page.addInitScript(envId=>localStorage.setItem('qase.activeTestEnvironment',JSON.stringify({envId})),environment.envId);
  page.on('pageerror',error=>errors.push(error.message));
@@ -76,7 +85,7 @@ try{
   assert.equal(await page.locator(`#${mode}-submit`).isDisabled(),true);
   await page.locator(`#${mode}-target-url`).fill(targetUrl);
   if(mode==='sqa'){
-   await page.locator('#sqa-customize > summary').click();
+   await page.locator('#sqa-context').waitFor({state:'visible'});
    await page.locator('#sqa-focus').fill('Online courses for school children; parents create the accounts.');
    await page.locator('#sqa-regions').fill('United States');
   }
@@ -111,6 +120,7 @@ try{
 
  // Restored selections can finish loading after all form inputs are complete.
  const delayed=await browser.newPage({viewport:{width:1440,height:1000}});
+ await stubOptionalBoards(delayed);
  delayed.on('pageerror',error=>errors.push(error.message));
  await delayed.route('**/api/profile',route=>route.fulfill({json:{email:'fixture@example.test',displayName:'Fixture owner',profile:{timezone:'Asia/Kolkata'}}}));
  await delayed.route('**/api/memory*',route=>route.fulfill({json:[]}));
@@ -190,6 +200,7 @@ try{
   checks.push(`${mode}: actual saved fixture report reload, Markdown/PDF HTTP exports, desktop/mobile render`);
  }
  assert.deepEqual(errors,[]);
+ assert.deepEqual(failedResponses,[], 'The launcher must load without failed HTTP requests.');
  const result={passed:true,checks,pageErrors:errors,reportReplay:launchOnly?'not requested':'passed',execution:launchOnly?'Real launch handlers and SSE with injected execution; no live-model qualification':'Injected frontend services; reports from separately recorded live-model fixtures'};
  fs.writeFileSync(path.join(output,'result.json'),JSON.stringify(result,null,2));
  console.log(JSON.stringify(result,null,2));

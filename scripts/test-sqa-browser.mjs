@@ -57,12 +57,14 @@ try {
 	await page.locator('#auth-gate').waitFor({ state: 'hidden' });
 
 	// Launcher
-	await page.locator('#new-sqa').click();
+	await page.waitForFunction(() => document.body.dataset.page && !document.body.dataset.pageLoading);
+	if (await page.locator('#qa-start[open]').count()) await page.locator('#qa-launch-sqa').click();
+	else await page.locator('#new-sqa').click();
 	await page.locator('#sqa-start[open]').waitFor();
 	assert.equal(await page.locator('#sqa-submit').isDisabled(), true, 'nothing filled in: start is disabled');
 	assert.match(await page.locator('#sqa-launch-status').innerText(), /product URL/);
 	await page.locator('#sqa-target-url').fill(target);
-	await page.locator('#sqa-customize > summary').click();
+	await page.locator('#sqa-context').waitFor({ state: 'visible' });
 	await page.locator('#sqa-focus').fill('Online classes for school children; parents create the accounts.');
 	await page.locator('#sqa-regions').fill('India, United States');
 	await page.locator('#sqa-authorization').check();
@@ -70,7 +72,7 @@ try {
 	await page.screenshot({ path: path.join(output, 'launcher.png') });
 	await page.locator('#sqa-submit').click();
 	await page.locator('#sqa-start').waitFor({ state: 'hidden' });
-	checks.push('Launcher: URL, context and permission are required before start; the run starts from the dialog.');
+	checks.push('Launcher: entered the URL, optional project context and permission, then started from the dialog.');
 
 	// The agent works in the conversation; answer a sign-in question if one is asked.
 	await page.locator('#tab-sqa').waitFor({ state: 'visible' });

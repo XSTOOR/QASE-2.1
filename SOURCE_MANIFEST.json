@@ -1052,7 +1052,7 @@
     },
     {
       "path": "scripts/qualify-system-ui.mjs",
-      "sha256": "e4d24a3cbf50a0c0d85fa951f527b1fcd8e68d8f99b2b42cb173301b7fbf902a"
+      "sha256": "5c17ad3cfa0b75dfc50d3d7b83126d010ec876b100ec69ea0d0106628a813da7"
     },
     {
       "path": "scripts/qualify-welcome.mjs",
@@ -1120,7 +1120,7 @@
     },
     {
       "path": "scripts/test-sqa-browser.mjs",
-      "sha256": "ff63dff9f90870f9463a860f8df709f58a118f07de37dbd7a15289e8ec01ee27"
+      "sha256": "740876771ad1608723631a0236558f84ea4e9fcf161e0d91f3786ef68a49a485"
     },
     {
       "path": "scripts/test-ui-followup-browser.mjs",
