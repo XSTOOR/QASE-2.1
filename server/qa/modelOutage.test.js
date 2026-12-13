@@ -62,3 +62,45 @@ test('a single failure does not pause the model', async () => {
 		assert.deepEqual(events, []);
 	} finally { globalThis.setTimeout = originalSetTimeout; }
 });
+
+test('reasoner waits only between allowed attempts, including the final budgeted call', async () => {
+	const waits = [];
+	const original = globalThis.setTimeout;
+	globalThis.setTimeout = (fn, ms, ...args) => { waits.push(ms); return original(fn, 0, ...args); };
+	try {
+		const { models } = setup([503, 503, 503]);
+		assert.equal(await models.chat([]), undefined);
+		assert.deepEqual(waits, [1500, 3000]);
+		waits.length = 0;
+		const settings = qaModelSettings({ QASE_API_KEY: 'fixture', QASE_QA_REASONER_CALLS: '1' }, {});
+		const limited = createQaModels({ settings, fetchImpl: async () => new Response('', { status: 503 }) });
+		assert.equal(await limited.chat([]), undefined);
+		assert.equal(limited.state.reasoner.calls, 1);
+		assert.deepEqual(waits, []);
+	} finally { globalThis.setTimeout = original; }
+});
+
+test('JEV stops after three failures, recovers on a later action and preserves the triage reserve', async () => {
+	let clock = 1000;
+	const events = [];
+	const settings = qaModelSettings({ JEV_API_KEY: 'fixture', QASE_QA_JEV_CALLS: '5', QASE_QA_JEV_TRIAGE_RESERVE: '1' }, {});
+	const models = createQaModels({ settings, now: () => clock, onOutage: event => events.push(event),
+		fetchImpl: async () => models.state.jev.calls <= 3 ? new Response('', { status: 503 })
+			: Response.json({ answers: { tool: { type: 'choice', choice: 'next' } }, usage: { input_tokens: 10, output_tokens: 2 } }) });
+	const action = () => models.decide({}, { tool: { type: 'choice', instructions: 'Select a tool.', criteria: { next: 'Next', skip: 'Skip' } } }, { purpose: 'action' });
+	assert.equal(await action(), undefined);
+	assert.equal(await action(), undefined);
+	clock += 59_999;
+	assert.equal(await action(), undefined);
+	assert.equal(models.state.jev.calls, 3);
+	assert.equal(models.state.jev.lastError, 'JEV HTTP 503');
+	clock++;
+	assert.equal((await action()).tool.choice, 'next');
+	assert.deepEqual(events.map(event => [event.role, event.down]), [['jev', true], ['jev', false]]);
+	assert.equal(models.state.jev.calls, 4);
+	assert.equal(models.state.jev.failures, 3);
+	assert.equal(models.state.jev.inputTokens, 10);
+	assert.equal(models.state.jev.outputTokens, 2);
+	assert.equal(models.jevActionsAvailable(), false);
+	assert.equal(models.jevAvailable(), true);
+});

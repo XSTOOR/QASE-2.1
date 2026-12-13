@@ -312,8 +312,8 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	const onOutage = ({ role, down, error, retryInMs, downForMs }) => {
 		const name = role === 'jev' ? 'JEV' : 'The reasoning model (the brain)';
 		outageNotes.push(down
-			? `${name} is not responding (${error ?? 'no answer'}). I'll keep testing with the automated checks and try it again in ${Math.round(retryInMs / 60_000) || 1} min; AI journeys wait until it is back.`
-			: `${name} is back after ${Math.max(1, Math.round(downForMs / 60_000))} min; AI testing continues.`);
+			? `${name} is not responding (${error ?? 'no answer'}). Other checks can continue. QASE can retry after ${Math.round(retryInMs / 60_000) || 1} min if the run still needs this model and has budget.`
+			: `${name} responded again after ${Math.max(1, Math.round(downForMs / 60_000))} min.`);
 		if (down) state.modelOutages = (state.modelOutages ?? 0) + 1;
 	};
 	const sayOutages = async () => { while (outageNotes.length) await say(outageNotes.shift(), { kind: 'qa-step' }).catch(() => {}); };
@@ -870,6 +870,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			const runDecision = async decision => {
 				const check = decision.check ?? first;
 				await runScenario(check, deadline, async () => {
+					check.modelGap = decision.modelGap;
 					if (decision.dialog) return decision.dialog;
 					if (!decision.execute) return { tested: 0, inconclusive: decision.reason };
 					const dialog = await dialogProof(page);
@@ -1443,6 +1444,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					const timeout = AbortSignal.timeout(Math.max(1, Math.min(45000, Math.ceil(deadline - Date.now()))));
 					plan.toolPriority = await prioritizePageTools(plan.scenarios, models, signal ? AbortSignal.any([signal, timeout]) : timeout);
 					const { source, order, reason } = plan.toolPriority;
+					if (source === 'deterministic' && baseModels.state.reasoner.enabled && order.length) {
+						limitation('plan', 'The reasoning model did not supply a usable plan. QASE kept the original check order.');
+					}
+					await sayOutages();
 					await activityLog.note('Page tool priority', [source, order.join(' → '), reason].filter(Boolean).join(' · '), { toolName: 'qa_plan' });
 				}
 				return plan.scenarios.length + ' scoped checks';
@@ -1605,6 +1610,8 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	if (stopped()) limitation(state.phase, 'Stopped by the user before the plan finished; the report covers the work completed until then.', true);
 	closeOutPlan(plan, stopped() ? 'Stopped by the owner before this scenario ran.' : !loaded ? 'The target could not be loaded.' : 'The run time budget ended before this scenario ran.');
 	const notRun = plan.scenarios.filter(item => item.state === 'not_executed');
+	const missedActions = plan.scenarios.filter(item => item.modelGap && item.state === 'inconclusive');
+	if (missedActions.length) limitation('execute', `JEV could not select an action for ${plural(missedActions.length, 'check')}. Those checks remain inconclusive. See the individual checks for the reason.`, true);
 	if (notRun.length && loaded) limitation('execute', `${plural(notRun.length, 'planned scenario')} did not run (${notRun.slice(0, 4).map(item => item.title).join('; ')}${notRun.length > 4 ? '…' : ''}).`, true);
 	for (const [id] of STAGES) if ((!state.phases[id] || ['pending', 'running'].includes(state.phases[id].status)) && !['triage', 'publish'].includes(id)) state.phases[id] = { status: 'skipped', detail: stopped() ? 'Stopped by user' : 'Not reached' };
 	if (stopped() && session.status === 'awaiting_input') await runStore.setStatus(session, 'running', 'Publishing the results');
@@ -1663,7 +1670,12 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			state.coverage.interactions += clicks - previous;
 			state.coverage.navigationClicks = clicks;
 		}
+		const reportFailures = baseModels.state.reasoner.failures;
 		const refined = scoped && !scoped.standard ? {} : await refineWithReasoner({ models, target: session.targetUrl, findings: result.findings, checks: scoped?.standard ? plan.scenarios : undefined, coverage: state.coverage, limitations: state.limitations, signal: AbortSignal.timeout(150_000) }).catch(() => ({}));
+		if (!refined.summary && (baseModels.state.reasoner.failures > reportFailures || baseModels.temporarilyDown('reasoner'))) {
+			limitation('publish', 'The reasoning model was unavailable for the report. QASE summarized the recorded checks and findings directly.');
+		}
+		await sayOutages();
 		const published = [];
 		for (const [index, item] of result.findings.entries()) {
 			const fix = refined.fixes?.get(index) ?? item.fix ?? DEFAULT_FIX[item.category] ?? DEFAULT_FIX.functional;

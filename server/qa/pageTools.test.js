@@ -170,7 +170,12 @@ test('an invented section, skip or stale selection cannot dispatch an action', a
 
 test('a failed JEV request leaves the final call for triage and executes nothing', async () => {
 	const { args, requests, actions } = harness({ status: 503 });
-	assert.equal((await dispatchNavigationSection(args)).status, 'blocked');
+	const failure = await dispatchNavigationSection(args);
+	assert.equal(failure.status, 'blocked');
+	assert.match(failure.reason, /JEV HTTP 503/);
+	const exhausted = await dispatchNavigationSection(args);
+	assert.match(exhausted.reason, /budget/i);
+	assert.doesNotMatch(exhausted.reason, /503|unavailable/);
 	assert.equal(requests.length, 1);
 	assert.equal(args.models.jevActionsAvailable(), false);
 	assert.equal(args.models.jevAvailable(), true);

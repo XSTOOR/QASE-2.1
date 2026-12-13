@@ -188,7 +188,7 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 		const list = create('ul', 'qe-list');
 		const reasoner = models.reasoner ?? {}, jev = models.jev ?? {};
 		list.append(create('li', '', `Reasoning model ${reasoner.model ?? ''}: ${reasoner.enabled === false ? 'not configured' : `${reasoner.calls ?? 0} calls${reasoner.failures ? `, ${reasoner.failures} failed` : ''}`}`));
-		list.append(create('li', '', `JEV ${jev.model ?? ''}: ${jev.enabled === false ? 'not configured' : `${jev.calls ?? 0} verification calls${jev.failures ? `, ${jev.failures} failed` : ''}`}`));
+		list.append(create('li', '', `JEV ${jev.model ?? ''}: ${jev.enabled === false ? 'not configured' : `${jev.calls ?? 0} calls${jev.failures ? `, ${jev.failures} failed` : ''}`}`));
 		card.append(list);
 		technical.append(card);
 	}

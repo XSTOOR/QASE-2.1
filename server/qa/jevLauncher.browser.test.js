@@ -50,6 +50,7 @@ async function launch(page, base, url, tests, scopes, goal = '') {
 
 test('URL-only launch selects page tools through JEV and retains standard checks', { timeout: 240000 }, t => verifyDefaultLaunch(t, false));
 test('URL-only four-page rehearsal reconciles fixture events and over 40 saved outcomes', { timeout: 240000 }, t => verifyDefaultLaunch(t, true));
+test('URL-only launcher saves explicit gaps without dispatching tools during a model outage', { timeout: 240000 }, t => verifyDefaultLaunch(t, true, { outage: true }));
 
 async function verifyRehearsalEvidence(page, run, checks, summary) {
 	const api = '/api/sessions/' + run.id + '/artifacts';
@@ -112,7 +113,7 @@ async function verifyRehearsalEvidence(page, run, checks, summary) {
 	assert.equal(mobileShots, 6);
 }
 
-async function verifyDefaultLaunch(t, rehearsal) {
+async function verifyDefaultLaunch(t, rehearsal, { outage = false } = {}) {
 	const events = [], decisions = [], order = ['forms', 'scroll', 'layout', 'navigation'];
 	const target = await serve(t, rehearsal ? pageToolsFixture(event => events.push(event)) : (req, res) => {
 		events.push(req.method + ' ' + req.url);
@@ -131,6 +132,10 @@ async function verifyDefaultLaunch(t, rehearsal) {
 		for await (const part of req) body += part;
 		const request = JSON.parse(body);
 		res.setHeader('Content-Type', 'application/json');
+		if (outage) {
+			decisions.push(request.messages ? 'reasoner' : 'jev');
+			return res.writeHead(503).end('{}');
+		}
 		if (request.messages) {
 			const planning = request.messages[0].content.includes('Plan the order');
 			const content = JSON.stringify(planning ? { order } : { summary: 'Fixture report.' });
@@ -160,6 +165,37 @@ async function verifyDefaultLaunch(t, rehearsal) {
 	const run = await launch(page, runtime.base, target + (rehearsal ? '/about-first' : '/'));
 	const qa = run.report.qaEngine;
 	assert.equal(run.selectedTests.length, 8);
+	if (outage) {
+		assert.equal(run.report.verdict, 'partial');
+		assert.equal(qa.plan.toolPriority.source, 'deterministic');
+		for (const role of ['reasoner', 'jev']) {
+			const count = decisions.filter(item => item === role).length;
+			assert.ok(count >= 3 && count <= 4, JSON.stringify(decisions));
+			assert.equal(qa.models[role].calls, count);
+			assert.equal(qa.models[role].failures, count);
+		}
+		const missed = qa.plan.scenarios.filter(c => ['forms', 'navigation', 'layout', 'scroll'].includes(c.unit) && c.state !== 'blocked');
+		assert.ok(missed.some(c => c.unit === 'navigation'));
+		for (const check of missed) {
+			assert.equal(check.state, 'inconclusive', check.id);
+			assert.match(check.reason, /JEV HTTP 503/);
+			assert.equal(check.tested, 0);
+			assert.equal(check.toolResult, undefined);
+		}
+		assert.ok(!events.some(e => /^(POST |GET \/clicked\/|GET \/event\/(invalid|malformed|corrected))/.test(e)));
+		assert.ok(qa.plan.scenarios.some(c => c.unit === 'page_audit' && c.tested));
+		assert.ok(run.report.notCovered.some(line => line.includes('original check order')));
+		assert.ok(run.report.notCovered.some(line => line.includes('for ' + missed.length + ' checks')));
+		assert.ok(run.report.notCovered.some(line => line.includes('unavailable for the report')));
+		await page.goto(runtime.base + '/#/runs/' + run.id + '/results');
+		await page.reload();
+		const summary = page.locator('.rs:visible').first();
+		await summary.locator('.rs-filter[data-outcome=inconclusive]').click();
+		const row = summary.locator('.rs-row[data-check-id="navigation:/about-first"]');
+		if (!await row.locator('details[open]').count()) await row.locator('summary').click();
+		assert.match(await row.innerText(), /JEV HTTP 503/);
+		return;
+	}
 	const planning = run.hybrid.phases.find(phase => phase.id === 'plan');
 	assert.equal(planning.status, 'done', planning.detail);
 	assert.equal(run.hybrid.coverage.navigationClicks, rehearsal ? 4 : 1);

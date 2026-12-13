@@ -68,8 +68,13 @@ function unit(value, fallback) {
 }
 
 const sleep = (ms, signal) => new Promise((resolve, reject) => {
-	const timer = setTimeout(resolve, ms);
-	signal?.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+	signal?.throwIfAborted();
+	const abort = () => { clearTimeout(timer); reject(signal.reason); };
+	const timer = setTimeout(() => {
+		signal?.removeEventListener('abort', abort);
+		resolve();
+	}, ms);
+	signal?.addEventListener('abort', abort, { once: true });
 });
 
 function retryable(error) {
@@ -240,7 +245,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 				} catch (error) {
 					if (signal?.aborted) throw signal.reason;
 					recordFailure('reasoner', error, purpose, attempt);
-					if (!retryable(error)) return undefined;
+					if (!retryable(error) || !reasonerAvailable() || attempt === 2) return undefined;
 					await sleep(1500 * 2 ** attempt, signal);
 				}
 			}

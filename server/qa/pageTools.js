@@ -76,7 +76,16 @@ export async function choosePageTool({
 	}
 	cancellation.throwIfAborted();
 	if (!choices.size) return { status: 'not_applicable', reason: 'No eligible visible target matched this check.' };
-	if (models.driver !== 'jev' || !models.jevActionsAvailable()) return blocked('JEV is unavailable or its action budget is exhausted.');
+	const unavailable = reason => ({ ...blocked(reason), modelGap: true });
+	const failureReason = () => {
+		const status = /^JEV HTTP \d{3}$/.test(models.state?.jev?.lastError) ? models.state.jev.lastError : 'JEV did not respond';
+		return status + '. No browser action was dispatched for this check.';
+	};
+	if (models.driver !== 'jev' || models.state?.jev?.enabled === false) return unavailable('JEV action selection is disabled.');
+	if (!models.jevActionsAvailable()) {
+		if (models.temporarilyDown?.('jev')) return unavailable(failureReason());
+		return unavailable('The JEV action budget is exhausted.');
+	}
 	// A single explicit JEV choice can schedule these two read-only checks.
 	// They retain independent identities, budgets, evidence and checkpoints.
 	const layout = choices.get('layout_document');
@@ -93,6 +102,7 @@ export async function choosePageTool({
 	const available = [...choices].map(([id, { count }]) => ({ id, targets: count }));
 	const preferred = priorities?.map(unit => available.find(({ id }) => choices.get(id).tool === unit || choices.get(id).next?.tool === unit)?.id).find(Boolean)
 		?? (choices.has('navigation_header') ? 'navigation_header' : undefined);
+	const failures = models.state?.jev?.failures;
 	const answers = await models.decide({
 		task: 'Schedule one listed QA tool or pair on the current page. The browser has already inspected the page.',
 		available, preferred
@@ -100,6 +110,7 @@ export async function choosePageTool({
 		tool: { type: 'choice', criteria, instructions: 'Select one available ID with a positive target count. Prefer the preferred ID when present. The browser will execute the check. Skip only when no target is available.' }
 	}, { purpose: 'action', signal: cancellation });
 	cancellation.throwIfAborted();
+	if (!answers && models.state?.jev?.failures > failures) return unavailable(failureReason());
 	const choice = answers?.tool;
 	const entry = choice?.type === 'choice' && choices.get(choice.choice);
 	if (!entry) return blocked(choice?.choice === 'skip' ? 'JEV declined the available sections.' : 'JEV did not return a valid tool selection.');
