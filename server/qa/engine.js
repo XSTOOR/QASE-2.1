@@ -1715,7 +1715,8 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		triaged = true;
 	}
 	try { await runStore.updateActivity(session, triageActivity, { status: 'done', summary: state.phases.triage.detail }); } catch { /* best effort */ }
-	if (!result.stats.verifiedBy?.length && result.stats.merged) limitation('triage', `Neither JEV nor the reasoning model was available to verify candidates (${baseModels.state.jev.lastError ?? baseModels.state.reasoner.lastError ?? 'no model configured'}); findings were selected by detector confidence.`);
+	// Browser proof for some candidates must not hide model outages for the rest.
+	if (result.stats.modelFallback) limitation('triage', `Neither JEV nor the reasoning model was available to verify ${plural(result.stats.modelFallback, 'candidate')} (${baseModels.state.jev.lastError ?? baseModels.state.reasoner.lastError ?? 'no model configured'}). QASE used detector confidence for those candidates.`);
 	if (model.graph.auth.detected && !state.signedIn) limitation('signin', `The site has sign-in; pages behind it were not tested${model.graph.auth.blockedReason ? `: ${model.graph.auth.blockedReason}` : '.'}`, true);
 	if (blocked.writes && !state.allowWrites) limitation('forms', `QASE blocked ${blocked.writes} write request${blocked.writes === 1 ? '' : 's'} during interaction so no data was changed; server-side handling of submitted data was not tested.`);
 
@@ -1735,7 +1736,9 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		else scenario.reason = `${plural(scenario.findings, 'confirmed finding')}.`;
 	}
 	const verifier = result.stats.verifiedBy?.map(by => ({ browser: 'Browser checks', jev: 'JEV', reasoner: 'The reasoning model' })[by]).filter(Boolean).join(' and ');
-	await say(verifier
+	await say(verifier && result.stats.modelFallback
+		? `QASE used ${verifier} for verification and fell back to detector confidence for ${plural(result.stats.modelFallback, 'candidate')} during model unavailability. **${result.findings.length} confirmed**, ${result.dismissed.length} dismissed.`
+		: verifier
 		? `${verifier} checked ${plural(result.stats.merged ?? 0, 'possible issue')} (duplicates across pages and viewports merged): **${result.findings.length} confirmed** at a ${Math.round((result.stats.threshold ?? 0.7) * 100)}% threshold, ${result.dismissed.length} dismissed as false positives, test side-effects or not certain enough${result.stats.escalated ? `; ${result.stats.escalated} verdict(s) between ${Math.round((result.stats.band ?? 0.5) * 100)}% and ${Math.round((result.stats.threshold ?? 0.7) * 100)}% got the brain's second opinion` : ''}${result.stats.secondLook ? `; the brain checked ${plural(result.stats.secondLook, 'doubted visual result')} against its screenshot` : ''}.`
 		: `I grouped ${plural(result.stats.merged ?? 0, 'possible issue')} and kept the ${result.findings.length} backed by high-confidence automated checks (no model was available to verify the rest).`, { id: `qa-step-triage-${state.startedAt}` });
 

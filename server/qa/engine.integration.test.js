@@ -112,6 +112,7 @@ test('engine still completes with a report when both models fail', { timeout: 42
 		assert.ok(session.findings.length > 5, 'deterministic detectors still report');
 		assert.ok(session.report.notCovered.some(line => /exploratory testing was unavailable/i.test(line)));
 		assert.ok(session.report.notCovered.some(line => /Neither JEV nor the reasoning model/i.test(line)));
+		assert.ok(session.report.qaEngine.triage.modelFallback > 0);
 	} finally { await lab.close(); }
 });
 

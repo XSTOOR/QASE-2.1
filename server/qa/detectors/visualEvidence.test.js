@@ -65,7 +65,10 @@ test('scroll-driven text is rechecked in view after its class and colour change'
 		'<span id="word" class="dim">Moving label</span><div style="height:1500px"></div>' +
 		'<script>window.addEventListener("scroll",()=>{if(word.getBoundingClientRect().top<400)word.classList.remove("dim")})</script>');
 	assert.ok(!result.kinds.includes('page.low_contrast'));
-	assert.match(result.visualEvidence.join(' '), /Moving label.*21:1/);
+	// Pixel samples include antialiased edges, which vary by platform and font.
+	const evidence = result.visualEvidence.join(' ');
+	const ratio = Number(/Moving label” measured ([\d.]+):1 on screen after settling/.exec(evidence)?.[1]);
+	assert.ok(ratio >= 4.5 && ratio <= 21, evidence);
 	assert.equal(result.visualGap, undefined);
 });
 

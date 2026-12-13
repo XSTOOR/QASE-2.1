@@ -132,7 +132,7 @@ export async function triage({ candidates, models, context, signal, deadline = I
 		? 'Computed colours and two rendered measurements agreed below the required contrast.'
 		: 'The main role was absent on both browser inspections of each affected page.' };
 	const merged = [...browserVerified, ...mergeCandidates(review)].sort((a, b) => severityRank(a.severity) - severityRank(b.severity) || b.confidence - a.confidence);
-	const stats = { candidates: candidates.length, merged: merged.length, verifiedBy: new Set(), unverified: 0 };
+	const stats = { candidates: candidates.length, merged: merged.length, verifiedBy: new Set(), unverified: 0, modelFallback: 0 };
 	if (browserVerified.length) stats.verifiedBy.add('browser');
 	// High-confidence deterministic checks with exact evidence do not need a model's opinion,
 	// but they still get one when there is budget, so severity can be graded.
@@ -152,7 +152,11 @@ export async function triage({ candidates, models, context, signal, deadline = I
 			if (verdicts) by = 'reasoner';
 		}
 		if (by) stats.verifiedBy.add(by);
-		if (!verdicts) { log('No verifier available for a triage batch; using deterministic confidence.'); continue; }
+		if (!verdicts) {
+			stats.modelFallback += batch.length;
+			log('No verifier available for a triage batch; using deterministic confidence.');
+			continue;
+		}
 		batch.forEach((item, index) => {
 			const verdict = verdicts[index];
 			if (verdict?.probability !== undefined) item.verification = { probability: verdict.probability, severity: verdict.severity, by, reason: verdict.reason };

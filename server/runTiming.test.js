@@ -96,10 +96,12 @@ test('pause freeze: active duration does not advance while paused', async () => 
 	assert.equal(activeDurationSeconds(session), frozen, 'elapsed frozen while paused');
 });
 
-test('interrupted pauses the timer instead of closing it', async () => {
+test('interrupted pauses the timer instead of closing it', t => {
+	let now = Date.now();
+	t.mock.method(Date, 'now', () => now);
 	const session = freshSession();
 	applyStatusTiming(session, 'running');
-	await new Promise(resolve => setTimeout(resolve, 30));
+	now += 2500;
 	applyStatusTiming(session, 'interrupted');
 	// Stuck / interrupted must PAUSE, not complete or cancel: elapsed is
 	// frozen at the interruption point and the run stays resumable.
@@ -107,12 +109,16 @@ test('interrupted pauses the timer instead of closing it', async () => {
 	assert.equal(session.cancelledAt, undefined, 'interrupted never cancels');
 	assert.ok(Number.isFinite(session.pausedAt), 'pausedAt set on interruption');
 	const frozen = activeDurationSeconds(session);
-	await new Promise(resolve => setTimeout(resolve, 50));
+	assert.equal(frozen, 2);
+	now += 5000;
 	assert.equal(activeDurationSeconds(session), frozen, 'elapsed frozen while interrupted');
 	// Recovery resumes from the frozen value and accumulates the gap.
 	applyStatusTiming(session, 'running');
 	assert.equal(session.pausedAt, undefined);
-	assert.ok(session.pausedSeconds >= 0.05, 'interruption gap excluded from active time');
+	assert.equal(session.pausedSeconds, 5, 'interruption gap excluded from active time');
+	assert.equal(activeDurationSeconds(session), frozen);
+	now += 1000;
+	assert.equal(activeDurationSeconds(session), frozen + 1);
 	applyStatusTiming(session, 'done');
 	assert.ok(session.completedAt, 'completes after interruption');
 });

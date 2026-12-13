@@ -89,6 +89,7 @@ test('triage: JEV verdicts promote or dismiss; detector severity moves at most o
 	assert.equal(result.findings[0].severity, 'medium', 'graded info → detector severity drops one step only');
 	assert.deepEqual(result.dismissed.map(item => item.title), ['Maybe misaligned']);
 	assert.deepEqual(result.stats.verifiedBy, ['jev']);
+	assert.equal(result.stats.modelFallback, 0);
 });
 
 test('triage without any model falls back to detector confidence', async () => {
@@ -99,6 +100,7 @@ test('triage without any model falls back to detector confidence', async () => {
 	], models, context: { target: 'https://x.test/' } });
 	assert.deepEqual(result.findings.map(item => item.title), ['Broken']);
 	assert.equal(result.stats.unverified, 2);
+	assert.equal(result.stats.modelFallback, 2);
 });
 
 test('verdicts are deterministic', () => {
