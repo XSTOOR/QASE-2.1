@@ -169,9 +169,11 @@ async function verifyDefaultLaunch(t, rehearsal) {
 	assert.ok((await row.locator('img').getAttribute('src')).endsWith('/' + blocked.artifactId));
 	await page.reload();
 	await page.locator('#tab-plan').click();
-	const rows = page.locator('.qx-scenarios:visible .qx-row');
-	await rows.first().waitFor();
-	assert.deepEqual((await rows.evaluateAll(items => items.map(el => [el.dataset.checkId, el.dataset.state]))).sort(), expected);
+	// The dashboard can replace the plan card between a visibility wait and
+	// evaluateAll. Resolve the visible card and read all rows in one operation.
+	const plan = page.locator('.qx-scenarios:visible');
+	const snapshot = await plan.evaluate(card => Array.from(card.querySelectorAll('.qx-row'), el => [el.dataset.checkId, el.dataset.state]));
+	assert.deepEqual(snapshot.sort(), expected);
 	assert.ok(!events.some(e => e.startsWith('POST ')), events.join(', '));
 }
 

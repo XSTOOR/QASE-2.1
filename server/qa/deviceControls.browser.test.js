@@ -8,13 +8,13 @@ import { testForms } from './detectors/forms.js';
 
 const env = { NODE_ENV: 'test', QASE_AGENT_CURSOR: 'false', QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1' };
 
-async function setup(t, engine) {
+async function setup(t, engine, onScreenMismatch) {
 	const events = [];
 	const server = createServer(pageToolsFixture(event => events.push(event)));
 	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 	t.after(() => { server.closeAllConnections(); server.close(); });
 	const targetUrl = 'http://127.0.0.1:' + server.address().port + '/about-first';
-	const browser = await createQaBrowser({ session: { engine, targetUrl }, env });
+	const browser = await createQaBrowser({ session: { engine, targetUrl }, env, onScreenMismatch });
 	t.after(() => browser.close());
 	assert.equal(browser.engine, engine);
 	return { browser, targetUrl, events };
@@ -57,6 +57,22 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
 		assert.deepEqual(events.filter(event => event.startsWith('GET /clicked/')), ['GET /clicked/1', 'GET /clicked/2']);
 	});
 }
+
+test('an altered screen size is reported once without replacing the actual viewport', { timeout: 30000 }, async t => {
+	const differences = [];
+	const { browser, targetUrl } = await setup(t, 'chromium', event => differences.push(event));
+	for (const profile of [VIEWPORTS.desktop, VIEWPORTS.mobile]) {
+		const { page, log } = await browser.openPage(profile);
+		if (profile.hasTouch) await page.addInitScript(() => {
+			Object.defineProperties(window.screen, { width: { value: 1680 }, height: { value: 1050 } });
+		});
+		await browser.goto(page, targetUrl, log, { quietMs: 200 });
+		await browser.goto(page, targetUrl, log, { quietMs: 200 });
+		assert.deepEqual(page.viewportSize(), profile.viewport);
+		await page.close();
+	}
+	assert.deepEqual(differences, [{ viewport: VIEWPORTS.mobile.viewport, screen: { width: 1680, height: 1050 } }]);
+});
 
 test('form validation uses taps on touch profiles and never submits a corrected address', { timeout: 30000 }, async t => {
 	const { browser, targetUrl, events } = await setup(t, 'chromium');

@@ -2300,7 +2300,7 @@
     },
     {
       "path": "server/qa/browser.js",
-      "sha256": "8d0c455961ab4331866fe5e551a266ac76b1a96313dc339b0ba921b32b71bd4c"
+      "sha256": "eb14ee34a0e227061f145db62a65703731a6de3a78cbae450c6f56a36ffc23e3"
     },
     {
       "path": "server/qa/browser.test.js",
@@ -2372,7 +2372,7 @@
     },
     {
       "path": "server/qa/deviceControls.browser.test.js",
-      "sha256": "c1561549185d07710654c0d34bd03e3fa6f102c866bae36e2977494b9d9905fc"
+      "sha256": "2737adf77fd641d8050edca27f8bf6a6fc922f4de21b0b3ede1a5f6a944de915"
     },
     {
       "path": "server/qa/dialogRecovery.browser.test.js",
@@ -2384,7 +2384,7 @@
     },
     {
       "path": "server/qa/engine.js",
-      "sha256": "73da2270a80feac5f60b404e78cd8676214c788e8cabf0b3cccb1c8198fce928"
+      "sha256": "37e50041c974581ccc654c048e55879ae28c0ef94b9bbf78864ae4e55223fcaf"
     },
     {
       "path": "server/qa/executors.js",
@@ -2420,7 +2420,7 @@
     },
     {
       "path": "server/qa/jevLauncher.browser.test.js",
-      "sha256": "c214e65276e063997bc7b4985a48bad1bae467da782ee1043c8a9502b603a661"
+      "sha256": "d406bfe0e75dc894ff634f644af0cc89a18a52f4e0258c49ffc7cced53126e79"
     },
     {
       "path": "server/qa/mobileOverflowClick.test.js",

@@ -223,7 +223,7 @@ export function emulatedTouchDetected(facts) {
 		|| (facts.launchedEngineId === 'chromium' && facts.maxTouchPoints > 0);
 }
 
-export async function createQaBrowser({ session, allowWrites = false, publishFrame, onBlocked, env = process.env, headless = env.QASE_HEADLESS !== 'false' } = {}) {
+export async function createQaBrowser({ session, allowWrites = false, publishFrame, onBlocked, onScreenMismatch, env = process.env, headless = env.QASE_HEADLESS !== 'false' } = {}) {
 	// One plan for every mode: the engine follows the selected browser, an
 	// unrunnable selection is refused, a branded binary or device farm is used
 	// when available (server/runRuntime.js).
@@ -417,6 +417,21 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	}
 
 	/** Navigates and waits for a settled render. Returns the main response or undefined. */
+	// Read the site's screen values, since they can differ from a blank probe
+	// even when the browser successfully applies the requested viewport.
+	const inspectedScreens = new Set();
+	async function inspectScreen(page) {
+		if (plan.remote || !onScreenMismatch) return;
+		const viewport = page.viewportSize();
+		if (!viewport) return;
+		const key = viewport.width + 'x' + viewport.height;
+		if (inspectedScreens.has(key)) return;
+		const screen = await page.evaluate(() => ({ width: window.screen.width, height: window.screen.height })).catch(() => null);
+		if (!screen || !Number.isFinite(screen.width) || !Number.isFinite(screen.height) || inspectedScreens.has(key)) return;
+		inspectedScreens.add(key);
+		if (screen.width !== viewport.width || screen.height !== viewport.height) onScreenMismatch({ viewport, screen });
+	}
+
 	async function goto(page, url, log, { timeoutMs = 30000, quietMs } = {}) {
 		let response;
 		try {
@@ -439,6 +454,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 			throw error;
 		}
 		await settle(page, { ...(quietMs ? { quietMs } : {}), load: true });
+		await inspectScreen(page);
 		if (log && response) {
 			let headers = {};
 			try { headers = await response.allHeaders(); } catch { /* headers unavailable */ }

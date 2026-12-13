@@ -1254,6 +1254,8 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		await runStore.setStatus(session, 'running', 'Testing the site');
 		browser = await createQaBrowser({
 			session, allowWrites: !scoped && state.allowWrites === true, env,
+			onScreenMismatch: ({ viewport, screen }) => limitation('observe',
+				`The browser reported a ${screen.width}×${screen.height} screen for the ${viewport.width}×${viewport.height} emulated viewport. Checks that depend on screen dimensions may differ on the selected device.`),
 			publishFrame: frame => { try { runStore.publish?.(session, 'frame', { frame }); } catch { /* live view is best effort */ } },
 			onBlocked: event => {
 				if (event.kind === 'write_blocked') blocked.writes++;
