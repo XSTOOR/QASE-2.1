@@ -97,18 +97,48 @@ async function arm(page, id) {
 			}
 		}
 		const record = { visibleNow, positions, mutations: 0, events: [], frames: [], url: location.href, scrollWidth: document.documentElement.clientWidth, start: performance.now() };
+		// Time the response of the panel this control actually opens. A progress
+		// bar or a looping illustration may run for seconds after the UI is ready.
+		const panelIds = (trigger?.getAttribute('aria-controls') || trigger?.getAttribute('popovertarget') || '').split(/\s+/).filter(Boolean);
+		const panels = () => panelIds.map(key => document.getElementById(key)).filter(Boolean);
+		const displayed = element => {
+			const r = element.getBoundingClientRect();
+			if (!r.width || !r.height || r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight) return false;
+			for (let node = element; node; node = node.parentElement) {
+				const s = getComputedStyle(node);
+				if (s.visibility === 'hidden' || Number(s.opacity) < 0.05) return false;
+			}
+			return true;
+		};
+		record.onClick = event => {
+			if (!trigger?.contains(event.target)) return;
+			record.clickedAt = performance.now();
+			record.waitingForPanel = panelIds.length > 0 && !panels().some(displayed);
+		};
+		document.addEventListener('click', record.onClick, true);
 		record.observer = new MutationObserver(list => { record.mutations += list.length; });
 		record.observer.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
 		const describe = node => node?.nodeType === 1 ? `${node.tagName.toLowerCase()}${node.id ? '#' + node.id : ''}${node.classList?.length ? '.' + [...node.classList].slice(0, 2).join('.') : ''}` : '';
 		record.listener = event => {
-			if (record.events.length > 200) return;
+			if (record.clickedAt == null || record.events.length > 200) return;
+			const panelAnimation = panels().includes(event.target);
+			if (!panelAnimation && !trigger?.contains(event.target) && !panels().some(panel => panel.contains(event.target))) return;
 			const s = event.target?.nodeType === 1 ? getComputedStyle(event.target) : null;
-			record.events.push({ type: event.type, property: event.propertyName, name: event.animationName, target: describe(event.target), t: Math.round(performance.now() - record.start),
+			record.events.push({ type: event.type, panelAnimation, property: event.propertyName, name: event.animationName, target: describe(event.target), t: Math.round(performance.now() - record.start),
 				duration: s ? (event.type.startsWith('transition') ? s.transitionDuration : s.animationDuration) : undefined, iterations: s?.animationIterationCount });
 		};
 		for (const type of ['transitionrun', 'transitionend', 'animationstart', 'animationend']) document.addEventListener(type, record.listener, true);
 		let last = performance.now();
-		const tick = now => { if (record.frames.length < 400) record.frames.push(now - last); last = now; if (!record.stopped) requestAnimationFrame(tick); };
+		const tick = now => {
+			if (record.stopped) return;
+			if (record.clickedAt != null && record.frames.length < 400) record.frames.push(now - last);
+			if (record.waitingForPanel) {
+				if (panels().some(displayed)) record.waitingForPanel = false;
+				else record.hiddenMs = Math.max(0, Math.round(now - record.clickedAt));
+			}
+			last = now;
+			requestAnimationFrame(tick);
+		};
 		requestAnimationFrame(tick);
 		window.__qaseInteraction = record;
 		return Boolean(trigger);
@@ -122,6 +152,7 @@ async function inspect(page, id) {
 		if (!record) return null;
 		record.stopped = true;
 		record.observer.disconnect();
+		document.removeEventListener('click', record.onClick, true);
 		for (const type of ['transitionrun', 'transitionend', 'animationstart', 'animationend']) document.removeEventListener(type, record.listener, true);
 		const trigger = document.querySelector(`[data-qase-trigger="${id}"]`);
 		const vw = innerWidth, vh = innerHeight;
@@ -149,7 +180,7 @@ async function inspect(page, id) {
 			expandedAfter: trigger?.getAttribute('aria-expanded'), triggerPresent: Boolean(trigger),
 			region: region ? { x: Math.round(region.left + scrollX), y: Math.round(region.top + scrollY), width: Math.round(region.width), height: Math.round(region.height), left: region.left, right: region.right, top: region.top, bottom: region.bottom } : null,
 			regionSelector: describe(main), regionText: (main?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 80),
-			events: record.events, frames: record.frames.slice(2)
+			events: record.events, frames: record.frames.slice(2), hiddenMs: record.hiddenMs ?? 0
 		};
 		if (main) {
 			const s = getComputedStyle(main);
@@ -352,10 +383,9 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 		// Loading spinners and other infinite animations are not open/close transitions.
 		const starts = result.events.filter(event => (event.type === 'transitionrun' || event.type === 'animationstart')
 			&& event.iterations !== 'infinite' && !SPINNER.test(`${event.target} ${event.name ?? ''}`));
-		const longest = Math.max(0, ...starts.map(event => seconds(event.duration)));
-		if (longest >= 1) {
-			add('slow_animation', { severity: longest >= 1.5 ? 'medium' : 'low', confidence: 0.75, title: `"${trigger.label}" animation takes ${longest.toFixed(1)} s`,
-				actual: `The ${starts.find(event => seconds(event.duration) === longest)?.property ?? 'animation'} transition on ${starts.find(event => seconds(event.duration) === longest)?.target} lasts ${longest.toFixed(2)} s.`,
+		if (result.hiddenMs >= 1000 && result.events.some(event => event.panelAnimation)) {
+			add('slow_animation', { severity: result.hiddenMs >= 1500 ? 'medium' : 'low', confidence: 0.75, title: `"${trigger.label}" is slow to show its panel`,
+				actual: `The controlled panel was still out of view ${result.hiddenMs} ms after the click and an animation was observed on that panel.`,
 				expected: 'Menus and panels respond within about 300 ms.' });
 		}
 		const layoutAnimated = [...new Set(starts.filter(event => event.property && LAYOUT_PROPERTIES.test(event.property) && seconds(event.duration) >= 0.15).map(event => `${event.target} (${event.property})`))];

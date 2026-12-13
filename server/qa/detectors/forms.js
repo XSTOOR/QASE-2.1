@@ -17,6 +17,27 @@ export const FORM_FIX = {
 
 const FILLER = { tel: '5551234567', number: '7', url: 'https://example.com', date: '2030-01-15', email: 'qa.tester@example.com', text: 'QASE Test', search: 'test' };
 
+// Keep observations about the field, never its value. A corrected address
+// verifies client-side recovery only. Do not submit it or infer a save.
+export async function emailRecovery(field, emptyRejected, { fillInvalid = false } = {}) {
+	const invalid = 'not-an-email', corrected = 'qa.tester@example.test';
+	const evidence = [emptyRejected ? 'Empty email showed a required field error.' : 'The empty email error was not verified.'];
+	if (fillInvalid) await field.fill(invalid, { timeout: 2000 }).catch(() => {});
+	const rejected = await field.evaluate((el, value) => el.value === value && el.willValidate &&
+		el.validity.typeMismatch && Boolean(el.validationMessage), invalid, { timeout: 1500 }).catch(() => false);
+	evidence.push(rejected ? 'Malformed email showed a format error.' : 'The malformed email error was not verified.');
+	let recovered = false;
+	if (rejected) {
+		await field.fill(corrected, { timeout: 2000 }).catch(() => {});
+		await field.blur({ timeout: 1500 }).catch(() => {});
+		recovered = await field.evaluate((el, value) => el.value === value && el.willValidate &&
+			el.validity.valid && !el.validationMessage && el.getAttribute('aria-invalid') !== 'true'
+			&& el.getClientRects().length > 0, corrected, { timeout: 1500 }).catch(() => false);
+	}
+	evidence.push(recovered ? 'Corrected email cleared the field error without submitting.' : 'Could not verify that correcting the email cleared the error.');
+	return { evidence, verified: Boolean(emptyRejected && rejected && recovered) };
+}
+
 async function inventory(page) {
 	return page.evaluate(() => [...document.forms].slice(0, 6).map((form, index) => {
 		form.setAttribute('data-qase-form', String(index));
@@ -55,30 +76,50 @@ async function feedback(page, formIndex) {
  * Tests the forms on one page. `blocked()` returns the count of blocked
  * write requests so far; `reload()` restores the page.
  */
-export async function testForms(page, { url, viewport, browser, blocked, reload, save, limit = 3 }) {
-	const out = [];
+export async function testForms(page, { url, viewport, browser, blocked, reload, save, guard = async () => undefined, limit = 3 }) {
+	const out = [], evidence = [];
+	let inconclusive;
 	const forms = (await inventory(page)).filter(form => form.visible && form.fields.length && form.role !== 'search').slice(0, limit);
 	let tested = 0;
 	for (const form of forms) {
+		const dialog = await guard();
+		if (dialog) return { ...dialog, candidates: out, inventory: [] };
+		if (form.index !== forms[0].index) await inventory(page);
 		tested++;
 		const base = { url, viewport, category: 'forms', selector: `form:nth-of-type(${form.index + 1})` };
 		const submit = async () => {
 			const before = blocked();
 			const startUrl = page.url();
-			await browser.interact(async () => {
+			const dialog = await guard();
+			if (dialog) return { dialog };
+			const activated = await browser.interact(async () => {
 				const button = page.locator(`[data-qase-form="${form.index}"] button:not([type=button]):not([type=reset]), [data-qase-form="${form.index}"] input[type=submit]`).first();
-				if (form.hasSubmit && await button.count()) await revealInLayout(button), await button.click({ timeout: 8000 }).catch(() => {});
-				else await page.locator(`[data-qase-field="${form.fields[0].id}"]`).press('Enter', { timeout: 8000 }).catch(() => {});
+				if (form.hasSubmit && await button.count()) {
+					await revealInLayout(button);
+					await button.click({ timeout: 8000 });
+				} else await page.locator(`[data-qase-field="${form.fields[0].id}"]`).press('Enter', { timeout: 8000 });
 				// Wait for a (blocked) submission or a navigation, bounded; slow machines need more than a fixed delay.
 				for (let waited = 0; waited < 3000 && blocked() === before && page.url() === startUrl; waited += 150) await page.waitForTimeout(150);
 				await page.waitForTimeout(300);
-			});
+				return true;
+			}).catch(() => false);
+			if (!activated) return { dialog: await guard(), unavailable: true };
 			return { attempted: blocked() > before || page.url() !== startUrl && form.method === 'get', state: await feedback(page, form.index) };
 		};
 		const hasRequired = form.fields.some(field => field.required);
 
 		// 1. Empty submission.
 		const empty = await submit();
+		if (empty.dialog) return { ...empty.dialog, candidates: out, inventory: [] };
+		if (empty.unavailable) {
+			inconclusive = 'Could not activate the form with empty fields.';
+			continue;
+		}
+		const emailField = form.fields.find(field => field.emailLike && field.tag === 'input');
+		const recover = form.role === 'data' && emailField?.type === 'email' && emailField.required;
+		const email = recover && page.locator(`[data-qase-field="${emailField.id}"]`);
+		const emptyRejected = recover && !empty.attempted && await email.evaluate(el =>
+			el.validity.valueMissing && Boolean(el.validationMessage), undefined, { timeout: 1500 }).catch(() => false);
 		const emptyFeedback = (empty.state.nativeInvalid ?? 0) + (empty.state.ariaInvalid ?? 0) + (empty.state.messages?.length ?? 0) > 0;
 		if (empty.attempted && !emptyFeedback && (hasRequired || form.role === 'login' || form.fields.length >= 2)) {
 			const bytes = await page.screenshot({ type: 'jpeg', quality: 60 }).catch(() => undefined);
@@ -97,9 +138,15 @@ export async function testForms(page, { url, viewport, browser, blocked, reload,
 		await reload();
 
 		// 2. Malformed email.
-		const emailField = form.fields.find(field => field.emailLike && field.tag === 'input');
 		if (emailField) {
-			await (await inventory(page)); // re-tag after reload
+			const dialog = await guard();
+			if (dialog) return { ...dialog, candidates: out, inventory: [] };
+			const reloaded = (await inventory(page))[form.index];
+			if (!reloaded || reloaded.role !== form.role || reloaded.action !== form.action ||
+				!reloaded.fields.some(field => field.id === emailField.id && field.type === emailField.type && field.name === emailField.name)) {
+				inconclusive = 'The form changed after reload. The email check could not be completed.';
+				continue;
+			}
 			for (const field of form.fields) {
 				const value = field.id === emailField.id ? 'not-an-email' : field.tag === 'select' ? undefined : FILLER[field.type] ?? FILLER.text;
 				if (field.type === 'password') continue;
@@ -108,6 +155,11 @@ export async function testForms(page, { url, viewport, browser, blocked, reload,
 				else await locator.fill(value, { timeout: 6000 }).catch(() => {});
 			}
 			const malformed = await submit();
+			if (malformed.dialog) return { ...malformed.dialog, candidates: out, inventory: [] };
+			if (malformed.unavailable) {
+				inconclusive = 'Could not activate the form with a malformed address.';
+				continue;
+			}
 			const emailState = await page.evaluate(id => {
 				const field = document.querySelector(`[data-qase-field="${id}"]`);
 				return field ? { valid: field.validity.valid, ariaInvalid: field.getAttribute('aria-invalid') === 'true' } : {};
@@ -118,6 +170,13 @@ export async function testForms(page, { url, viewport, browser, blocked, reload,
 					actual: 'With "not-an-email" in the email field the form was submitted (QASE blocked the request) without any validation message.',
 					expected: 'Malformed email addresses are rejected before submission.', steps: [`Open ${url}`, 'Enter "not-an-email" in the email field', 'Fill the other fields', 'Submit'],
 					fix: FORM_FIX.invalid_email_accepted, data: { key: `email:${form.action}:${emailField.name}` } }));
+			}
+			if (recover) {
+				const dialog = await guard();
+				if (dialog) return { ...dialog, candidates: out, inventory: [] };
+				const recovery = await browser.interact(() => emailRecovery(email, emptyRejected));
+				evidence.push(...recovery.evidence);
+				if (!recovery.verified || malformed.attempted) inconclusive = 'Could not verify all three email validation steps.';
 			}
 			await reload();
 		}
@@ -131,5 +190,5 @@ export async function testForms(page, { url, viewport, browser, blocked, reload,
 			}
 		}
 	}
-	return { candidates: out, tested, inventory: forms.map(form => ({ role: form.role, method: form.method, action: form.action, fields: form.fields.length })) };
+	return { candidates: out, tested, evidence, inconclusive, inventory: forms.map(form => ({ role: form.role, method: form.method, action: form.action, fields: form.fields.length })) };
 }

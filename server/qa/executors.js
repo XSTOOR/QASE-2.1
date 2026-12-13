@@ -350,14 +350,34 @@ async function seo(ctx, scenario) {
 		} catch { /* unreachable pages are reported elsewhere */ }
 	}
 	for (const [title, urls] of titles) if (urls.length > 1) candidates.push(candidate({ detector: 'seo.duplicate_title', category: 'content', severity: 'low', confidence: 0.7, url: urls[0], viewport: ctx.profile.name, title: `${urls.length} pages share the title "${title.slice(0, 60)}"`, actual: `Same <title> on ${urls.map(pathOf).join(', ')}.`, expected: 'Each page has a unique, descriptive title.', steps: urls.slice(0, 3).map(url => `Open ${url}`), data: { key: title } }));
-	for (const [path, detector] of [['/robots.txt', 'seo.robots_blocks_all'], ['/sitemap.xml', 'seo.sitemap_missing']]) {
+	const entry = new URL(ctx.origin);
+	const observed = URL.canParse(ctx.observedEntryUrl) ? new URL(ctx.observedEntryUrl) : undefined;
+	const alias = observed?.protocol === 'https:' && !entry.port && !observed.port &&
+		(entry.hostname === 'www.' + observed.hostname || observed.hostname === 'www.' + entry.hostname);
+	const origin = alias && ctx.browser?.inScope(observed.href) ? observed.origin : entry.origin;
+	const robots = new URL('/robots.txt', origin);
+	const declared = new Set();
+	try {
+		const response = await ctx.fetchImpl(robots.href, { signal: AbortSignal.timeout(6000) });
+		const text = response.ok ? (await response.text()).slice(0, 50_000) : (await response.body?.cancel?.(), '');
+		evidence.push(`${robots.href}: HTTP ${response.status}`);
+		if (/user-agent:\s*\*[\s\S]*?\n\s*disallow:\s*\/\s*(\n|$)/i.test(text)) candidates.push(candidate({ detector: 'seo.robots_blocks_all', category: 'content', severity: 'medium', confidence: 0.6, url: robots.href, viewport: ctx.profile.name, title: 'robots.txt blocks the whole site', actual: '"Disallow: /" for all user agents.', expected: 'Only private areas are disallowed.', steps: [`Open ${robots.href}`], data: { key: '/robots.txt' } }));
+		for (const match of text.matchAll(/^\s*sitemap:\s*([^\s#]+)/gim)) {
+			if (URL.canParse(match[1], robots)) declared.add(new URL(match[1], robots).href);
+		}
+	} catch { evidence.push(`Could not verify ${robots.href}.`); }
+	for (const href of (declared.size ? [...declared].slice(0, 8) : [new URL('/sitemap.xml', origin).href])) {
+		const map = new URL(href);
+		if (map.origin !== origin || map.username || map.password) {
+			evidence.push('An external or credentialed sitemap was declared and left unverified.');
+			continue;
+		}
 		try {
-			const response = await ctx.fetchImpl(`${ctx.origin}${path}`, { signal: AbortSignal.timeout(6000) });
-			const text = response.ok ? (await response.text()).slice(0, 50_000) : (await response.body?.cancel?.(), '');
-			evidence.push(`${path}: HTTP ${response.status}`);
-			if (path === '/robots.txt' && /user-agent:\s*\*[\s\S]*?\n\s*disallow:\s*\/\s*(\n|$)/i.test(text)) candidates.push(candidate({ detector, category: 'content', severity: 'medium', confidence: 0.6, url: `${ctx.origin}${path}`, viewport: ctx.profile.name, title: 'robots.txt blocks the whole site', actual: '"Disallow: /" for all user agents.', expected: 'Only private areas are disallowed.', steps: [`Open ${ctx.origin}${path}`], data: { key: path } }));
-			if (path === '/sitemap.xml' && response.status === 404) candidates.push(candidate({ detector, category: 'content', severity: 'info', confidence: 0.7, url: `${ctx.origin}${path}`, viewport: ctx.profile.name, title: 'No sitemap.xml', actual: '/sitemap.xml answers 404.', expected: 'A sitemap lists the public pages.', steps: [`Open ${ctx.origin}${path}`], data: { key: path } }));
-		} catch { /* optional */ }
+			const response = await ctx.fetchImpl(href, { signal: AbortSignal.timeout(6000), redirect: 'manual' });
+			await response.body?.cancel?.();
+			evidence.push(`${map.origin}${map.pathname}: HTTP ${response.status}${response.status >= 300 && response.status < 400 ? ' (redirect destination unverified)' : ''}`);
+			if (declared.has(href) && response.status === 404) candidates.push(candidate({ detector: 'seo.sitemap_missing', category: 'content', severity: 'low', confidence: 0.9, url: robots.href, viewport: ctx.profile.name, title: 'Declared sitemap returns HTTP 404', actual: `robots.txt declares ${map.pathname}, which returned HTTP 404.`, expected: 'Each declared sitemap is reachable.', steps: [`Open ${robots.href}`, 'Follow its sitemap declaration.'], data: { key: map.pathname } }));
+		} catch { evidence.push(`Could not verify the sitemap at ${map.pathname}.`); }
 	}
 	evidence.unshift(`Read metadata of ${tested} public page(s); ${[...titles.values()].filter(urls => urls.length > 1).length} duplicated title(s).`);
 	return { candidates, tested, evidence };

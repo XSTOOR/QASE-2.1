@@ -31,7 +31,8 @@ export function routeTemplate(url) {
 }
 
 /** Tags navigation-like controls on the page; returns their labels. Runs in the page. */
-function tagNavControls(max) {
+function tagNavControls({ max, reserved }) {
+	const owned = new Set(reserved);
 	const visible = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 6 && r.height > 6 && r.bottom > 0 && r.top < innerHeight && s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.1; };
 	const label = el => (el.getAttribute('aria-label') || el.innerText || el.title || el.getAttribute('data-tooltip') || el.querySelector('[class*=label i], span')?.innerText || '').replace(/\s+/g, ' ').trim();
 	const inRegion = el => {
@@ -57,6 +58,7 @@ function tagNavControls(max) {
 		const text = label(el);
 		if (!text || text.length > 40) continue;
 		const href = el.getAttribute('href');
+		if (el.matches('a[href]') && owned.has(JSON.stringify([el.href, text]))) continue;
 		if (href && /^(https?:)?\/\//.test(href) && !href.startsWith(location.origin)) continue;
 		const key = `${text}|${href ?? ''}`;
 		if (seen.has(key)) continue;
@@ -145,7 +147,7 @@ export function toggled(before, after) {
  * open(url) → { page, log } handles sign-in and pop-ups; prepare(page) clears
  * pop-ups; onView(view) receives { kind, url, from, label, heading, appeared }.
  */
-export async function discoverViews({ browser, open, prepare = async () => [], starts, inScope, deadline, maxScreens = 12, maxControls = 24, maxSubControls = 8, knownTemplates = new Set(), knownPopupTexts = [], onView = () => {}, progress = () => {}, stats = {}, memory } = {}) {
+export async function discoverViews({ browser, open, prepare = async () => [], starts, inScope, deadline, maxScreens = 12, maxControls = 24, maxSubControls = 8, reservedLinks, knownTemplates = new Set(), knownPopupTexts = [], onView = () => {}, progress = () => {}, stats = {}, memory } = {}) {
 	const queue = starts.map(url => ({ url, depth: 0 }));
 	const templates = new Set(knownTemplates);
 	for (const item of starts) templates.add(routeTemplate(item));
@@ -174,10 +176,18 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 		if (visitedBases.has(baseTemplate)) continue;
 		visitedBases.add(baseTemplate);
 		let page, log;
-		try { ({ page, log } = await open(base)); } catch { continue; }
+		try { ({ page, log } = await open(base)); }
+		catch (error) {
+			if (error.dialog) throw error;
+			continue;
+		}
 		try {
 			await clear(page);
 			const baseUrl = page.url();
+			// The scoped navigator owns initial links. Keep the UI walk for buttons,
+			// panels and newly revealed controls, including links absent at launch.
+			const reserved = reservedLinks ? (await reservedLinks(page)).map(link => JSON.stringify([link.href, link.label])) : [];
+			const tag = () => page.evaluate(tagNavControls, { max: maxControls, reserved }).catch(() => []);
 			const done = new Set();
 			// Return to the base screen without reloading when possible.
 			const restore = async () => {
@@ -194,7 +204,7 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 			const initial = new Set();
 			let resets = 0;
 			for (let round = 0; round < maxControls && Date.now() < deadline; round++) {
-				let controls = await page.evaluate(tagNavControls, maxControls).catch(() => []);
+				let controls = await tag();
 				if (!round) for (const item of controls) initial.add(`${item.label}|${item.region}`);
 				if (sharedChrome.size) for (const item of controls) if (sharedChrome.has(`${item.label}|${item.region}`)) done.add(`${item.label}|${item.region}`);
 				let control = controls.find(item => !done.has(`${item.label}|${item.region}`) && !subLabels.has(item.label) && !DESTRUCTIVE.test(item.label));
@@ -205,7 +215,7 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 					resets++; stats.reloads++;
 					await browser.goto(page, baseUrl, log, { quietMs: 700 }).catch(() => {});
 					await clear(page);
-					controls = await page.evaluate(tagNavControls, maxControls).catch(() => []);
+					controls = await tag();
 					control = controls.find(item => !done.has(`${item.label}|${item.region}`) && !subLabels.has(item.label) && !DESTRUCTIVE.test(item.label));
 				}
 				if (!control) break;
@@ -260,7 +270,7 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 						// Re-tag (the panel may have re-rendered); re-open the parent if it closed.
 						let tagged = await page.evaluate(tagPanelControls, [sub.label]).catch(() => []);
 						if (!tagged.length) {
-							const again = (await page.evaluate(tagNavControls, maxControls).catch(() => [])).find(item => item.label === parent);
+							const again = (await tag()).find(item => item.label === parent);
 							if (again) { await page.locator(`[data-qase-nav="${again.index}"]`).first().click({ timeout: 3000 }).catch(() => {}); await browser.settle(page, { quietMs: 600 }).catch(() => {}); }
 							tagged = await page.evaluate(tagPanelControls, [sub.label]).catch(() => []);
 						}
@@ -305,7 +315,7 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 					await page.keyboard.press('Escape').catch(() => {});
 					await page.waitForTimeout(250);
 					if (await stillOpen()) {
-						const again = (await page.evaluate(tagNavControls, maxControls).catch(() => [])).find(item => item.label === control.label);
+						const again = (await tag()).find(item => item.label === control.label);
 						if (again) { await page.locator(`[data-qase-nav="${again.index}"]`).first().click({ timeout: 1500 }).catch(() => {}); await page.waitForTimeout(300); }
 					}
 				}

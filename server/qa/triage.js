@@ -113,7 +113,8 @@ export async function triage({ candidates, models, context, signal, deadline = I
 	const stats = { candidates: candidates.length, merged: merged.length, verifiedBy: new Set(), unverified: 0 };
 	// High-confidence deterministic checks with exact evidence do not need a model's opinion,
 	// but they still get one when there is budget, so severity can be graded.
-	const queue = merged.slice(0, 120);
+	// An explicit owner-supplied path and a recorded final document are directly comparable.
+	const queue = merged.filter(item => item.detector !== 'navigation.wrong_destination').slice(0, 120);
 	for (let start = 0; start < queue.length; start += BATCH) {
 		const batch = queue.slice(start, start + BATCH);
 		if (Date.now() >= deadline) break;

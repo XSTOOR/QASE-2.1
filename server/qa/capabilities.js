@@ -37,7 +37,7 @@ const SAFETY = { read: 'read-only', probe: 'non-destructive probe', write: 'writ
 const TABLE = [
 	// Functional (1–22)
 	['page_load', 'Pages load', 'functional', ['observe', 'page_audit'], ['page.unreachable', 'page.blank_page', 'page.http_error_page'], { pass: 'Every discovered page returns 2xx/3xx and renders content.', fail: 'A page fails to load, is blank, or returns 5xx.' }],
-	['navigation', 'Navigation menus', 'functional', ['page_audit', 'interactions'], ['motion.dead_control', 'page.broken_anchor'], { applies: 'navigation', pass: 'Navigation links and controls lead somewhere and respond.', fail: 'A navigation control does nothing or points to a missing anchor.' }],
+	['navigation', 'Navigation menus', 'functional', ['page_audit', 'interactions', 'navigation'], ['motion.dead_control', 'page.broken_anchor', 'navigation.wrong_destination'], { applies: 'navigation', pass: 'The tested navigation controls responded.', fail: 'A navigation control did not respond or opened the wrong destination.' }],
 	['internal_links', 'Internal links', 'functional', ['links'], ['links.broken'], { pass: 'Every internal link resolves (2xx/3xx).', fail: 'An internal link returns 4xx/5xx.' }],
 	['external_links', 'External links', 'functional', ['links'], ['links.broken'], { applies: 'external_links', pass: 'External links resolve.', fail: 'An external link is dead.' }],
 	['deep_links', 'Deep links and direct routes', 'functional', ['page_audit'], ['page.unreachable', 'page.http_error_page'], { pass: 'Each route opens directly from its URL.', fail: 'A route only works when reached by clicking.' }],
@@ -201,7 +201,7 @@ const TABLE = [
 	['dom_idle_stability', 'DOM stays still when idle', 'dom', ['dom_idle'], ['page.idle_dom_churn'], { pass: 'An untouched page makes fewer than 40 DOM changes a second.', fail: 'The page keeps rewriting its DOM with nobody using it.' }],
 	['dom_leaks', 'No DOM leaks from repeated use', 'dom', ['interactions'], ['motion.dom_leak'], { applies: 'menus', pass: 'Opening and closing a control returns the page to the same element count.', fail: 'Each open and close adds elements that are never removed.' }],
 	['dom_after_interaction', 'DOM stays valid after interactions', 'dom', ['interactions'], ['motion.dom_invalid_after_open'], { applies: 'menus', pass: 'Opened menus and dialogs keep ids unique and references resolvable.', fail: 'Opening a control creates duplicate ids or references to missing elements.' }],
-	['idle_animations', 'Animations stop when not visible', 'motion', ['dom_idle'], ['page.offscreen_animation', 'page.idle_animation_loop'], { pass: 'No infinite animation runs on hidden or off-screen elements, and no animation loop runs while nothing moves.', fail: 'Animations keep running where nobody can see them.' }],
+	['idle_animations', 'Idle animation activity', 'motion', ['dom_idle'], ['page.idle_animation_loop'], { pass: 'No excessive idle animation-frame loop detected. See the idle check for off-screen animation warnings.', fail: 'An animation-frame loop runs while nothing visible moves.' }],
 	// Content, SEO, PWA, i18n, platform (135–140)
 	['seo_meta', 'Title and meta description', 'content', ['seo'], ['page.missing_title', 'seo.'], { pass: 'Every page has a unique title and a description.', fail: 'Titles or descriptions are missing or duplicated.' }],
 	['seo_indexing', 'Robots, canonical and sitemap', 'content', ['seo'], ['seo.robots_', 'seo.canonical_', 'seo.sitemap_'], { pass: 'robots.txt/sitemap are consistent and no page is accidentally noindex.', fail: 'Indexing is blocked by mistake.' }],
@@ -266,7 +266,8 @@ export function capabilityCoverage({ graph, units, findings = [], dismissed = []
 		const row = { number: capability.number, id: capability.id, name: capability.name, group: capability.group, support: capability.support, safety: capability.safety };
 		const fail = findings.filter(item => matches(item.detector, capability.detectors) && unitMatchesViewport(capability, item, viewportsTested));
 		// Applicability first: "unsupported" means the app has it and QASE cannot run it here.
-		const applies = applicability(capability, graph);
+		// A scoped navigation check can use links in main or footer without a nav landmark.
+		const applies = capability.id === 'navigation' && units.has('navigation') ? { applicable: true } : applicability(capability, graph);
 		if (!applies.applicable) return { ...row, state: 'not_applicable', reason: applies.reason };
 		if (capability.support === 'unsupported') return { ...row, state: 'unsupported', reason: capability.prerequisite };
 		if (capability.access === 'signed_in' && !signedIn) return { ...row, state: 'blocked', reason: graph?.auth?.blockedReason ?? 'Needs a signed-in session; no verified session was available.' };

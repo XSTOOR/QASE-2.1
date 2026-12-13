@@ -455,7 +455,8 @@ test('DOM and idle-animation checks find seeded defects and stay quiet on a clea
 		const idle = await testIdle(page, { url, viewport: 'desktop', ms: 2000 });
 		const idleIds = detectors(idle.candidates);
 		assert.ok(idleIds.has('page.idle_dom_churn'), `idle churn found (${idle.measured.mutations} changes)`);
-		assert.ok(idleIds.has('page.offscreen_animation'), 'off-screen infinite animation found');
+		assert.ok(!idleIds.has('page.offscreen_animation'));
+		assert.match(idle.warnings.join(' '), /off-screen content/);
 		const reload = async () => { await browser.goto(page, url, log, { quietMs: 400 }).catch(() => {}); };
 		const interactions = await testInteractions(page, { url, viewport: 'desktop', browser, reload, save: async () => undefined, limit: 4, deadline: Date.now() + 60_000 });
 		const leak = interactions.candidates.find(item => item.detector === 'motion.dom_leak');

@@ -57,6 +57,7 @@ export function resultsSummaryModel(session) {
 		const ms = Number.isFinite(item.startedAt) && Number.isFinite(item.endedAt) ? item.endedAt - item.startedAt : undefined;
 		return {
 			id: item.id,
+			unit: item.unit,
 			title: item.title,
 			kind: UNIT_LABEL[item.unit] ?? item.unit,
 			page: item.page ?? item.start ?? item.targets?.[0],
@@ -66,8 +67,10 @@ export function resultsSummaryModel(session) {
 			evidence: item.evidence ?? [],
 			workflow: item.workflow === true,
 			screenshot: item.artifactId,
+			controls: item.navigation?.runId === session.id && item.navigation?.checkId === item.id
+				? item.navigation?.controls : undefined,
 			ms,
-			findings: linked.map(finding => ({ id: finding.id, title: finding.title, severity: finding.severity, artifactId: finding.artifactId, actual: finding.actual, retest: finding.lastRetest?.result }))
+			findings: linked.map(finding => ({ id: finding.id, title: finding.title, severity: finding.severity, artifactId: finding.artifactId, expected: finding.expected, actual: finding.actual, retest: finding.lastRetest?.result }))
 		};
 	});
 	checks.sort((a, b) => OUTCOME_ORDER.indexOf(a.outcome) - OUTCOME_ORDER.indexOf(b.outcome) || (b.workflow - a.workflow) || (b.findings.length - a.findings.length));
@@ -118,6 +121,33 @@ export function renderResultsSummary(session, { document: doc = globalThis.docum
 		buttons.set(key, button);
 		tabs.append(button);
 	}
+	// Group only unresolved observations. Jump to the original row so that a
+	// screenshot and its check keep the same run attribution after a refresh.
+	const review = model.checks.filter(check => check.outcome === 'inconclusive');
+	for (const [label, units] of [['Link destinations', ['navigation']], ['Layout and scrolling', ['layout', 'scroll']]]) {
+		const checks = review.filter(check => units.includes(check.unit));
+		if (!checks.length) continue;
+		const group = create('details', 'rs-review');
+		group.append(create('summary', 'rs-label', label + ' to review (' + checks.length + ')'));
+		for (const check of checks) {
+			const openCheck = create('button', 'qe-link', check.title);
+			openCheck.type = 'button';
+			openCheck.dataset.checkId = check.id;
+			openCheck.onclick = () => {
+				filter = 'inconclusive';
+				draw();
+				const entry = [...list.children].find(item => item.dataset.checkId === check.id);
+				entry.querySelector('details').open = true;
+				entry.querySelector('summary').focus();
+				entry.scrollIntoView({ block: 'nearest' });
+			};
+			const line = create('div', 'rs-meta');
+			line.append(openCheck);
+			if (check.reason) line.append(doc.createTextNode(' · ' + check.reason));
+			group.append(line);
+		}
+		card.append(group);
+	}
 	card.append(tabs, list);
 
 	function row(check) {
@@ -149,8 +179,27 @@ export function renderResultsSummary(session, { document: doc = globalThis.docum
 			for (const line of check.evidence) evidence.append(create('li', '', line));
 			body.append(label, evidence);
 		}
+		if (check.controls?.length > 1) {
+			const links = create('ol', 'rs-evidence rs-links');
+			for (const control of check.controls) {
+				const status = control.verdict === 'passed' ? 'Passed' : control.verdict === 'failed' ? 'Failed' : 'Needs review';
+				const observed = [control.actual, control.status && 'HTTP ' + control.status, control.heading].filter(Boolean).join(' · ');
+				const line = create('li', '', control.section + ' · ' + control.label + ' → ' + (observed || 'Destination unverified') + ' · ' + status);
+				if (control.artifactId) {
+					const shot = create('a', '', 'Screenshot');
+					shot.href = '/api/sessions/' + encodeURIComponent(session.id) + '/artifacts/' + encodeURIComponent(control.artifactId);
+					shot.target = '_blank';
+					shot.rel = 'noopener';
+					shot.setAttribute('aria-label', 'Screenshot for ' + control.label + ' in ' + control.section);
+					line.append(doc.createTextNode(' · '), shot);
+				}
+				if (control.reason) line.append(create('div', 'rs-meta', control.reason));
+				links.append(line);
+			}
+			body.append(create('p', 'rs-label', 'Link destinations'), links);
+		}
 		if (check.screenshot && !check.findings.some(finding => finding.artifactId === check.screenshot)) {
-			body.append(create('p', 'rs-label', check.workflow ? 'The page after a reload' : 'Screenshot'));
+			body.append(create('p', 'rs-label', check.workflow ? 'The page after a reload' : 'Screenshot · ' + check.title));
 			const image = create('img', 'rs-shot');
 			image.loading = 'lazy';
 			image.alt = `Screenshot: ${check.title}`;
@@ -172,7 +221,8 @@ export function renderResultsSummary(session, { document: doc = globalThis.docum
 					top.append(retest);
 				}
 				issue.append(top);
-				if (finding.actual) issue.append(create('p', '', finding.actual));
+				if (finding.expected) issue.append(create('p', '', 'Expected — ' + finding.expected));
+				if (finding.actual) issue.append(create('p', '', 'Observed — ' + finding.actual));
 				if (finding.artifactId) {
 					const image = create('img', 'rs-shot');
 					image.loading = 'lazy';

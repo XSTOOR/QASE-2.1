@@ -290,19 +290,31 @@ export function pageAudit(options = {}) {
 		// circle of another undersized target (centres closer than 24px).
 		// Inline links in sentences are exempt.
 		const centres = controls.map(element => { const r = element.getBoundingClientRect(); return { element, x: r.left + r.width / 2, y: r.top + r.height / 2, r, under: (r.width < 24 || r.height < 24) && r.width > 0 && r.height > 0 }; });
+		const hit = (element, x, y) => element.contains(document.elementFromPoint(x, y));
+		const conflicts = [];
 		const small = centres.filter(({ element, x, y, under }) => {
 			if (element.tagName === 'A' && element.closest('p')) return false;
-			if (!under) return false;
-			return centres.some(other => {
+			if (!under || !hit(element, x, y)) return false;
+			const neighbour = centres.find(other => {
 				if (other.element === element || other.element.contains(element) || element.contains(other.element) || !other.r.width || !other.r.height) return false;
 				const toRect = Math.max(other.r.left - x, 0, x - other.r.right) ** 2 + Math.max(other.r.top - y, 0, y - other.r.bottom) ** 2;
-				return toRect < 12 * 12 || (other.under && (other.x - x) ** 2 + (other.y - y) ** 2 < 24 * 24);
+				if (other.under && (other.x - x) ** 2 + (other.y - y) ** 2 < 24 * 24 && hit(other.element, other.x, other.y)) return true;
+				if (toRect >= 12 * 12) return false;
+				// A box behind a sticky header can overlap the circle on paper.
+				// Require an actual pointer target within the overlap.
+				const left = Math.max(x - 12, other.r.left), right = Math.min(x + 12, other.r.right);
+				const top = Math.max(y - 12, other.r.top), bottom = Math.min(y + 12, other.r.bottom);
+				return [left + 0.1, (left + right) / 2, right - 0.1].some(px =>
+					[top + 0.1, (top + bottom) / 2, bottom - 0.1].some(py =>
+						(px - x) ** 2 + (py - y) ** 2 < 144 && hit(other.element, px, py)));
 			});
+			if (neighbour) conflicts.push(cssPath(neighbour.element));
+			return Boolean(neighbour);
 		}).map(item => item.element);
 		if (small.length) add({ kind: 'small_touch_targets', severity: 'low', confidence: 0.8,
 			title: `${small.length} touch target${small.length === 1 ? ' is' : 's are'} smaller than 24×24px`,
-			actual: `Examples: ${small.slice(0, 5).map(element => `${cssPath(element)} (${Math.round(element.getBoundingClientRect().width)}×${Math.round(element.getBoundingClientRect().height)})`).join('; ')}.`,
-			expected: 'Touch targets are at least 24×24 CSS pixels (WCAG 2.5.8), ideally 44×44.',
+			actual: small.slice(0, 5).map((element, i) => `${cssPath(element)} (${Math.round(element.getBoundingClientRect().width)}×${Math.round(element.getBoundingClientRect().height)}) is too close to ${conflicts[i]}`).join('; '),
+			expected: 'Touch targets are at least 24×24 CSS pixels or have sufficient spacing from adjacent targets.',
 			selector: cssPath(small[0]), examples: small.slice(0, 8).map(cssPath), key: 'small_touch_targets', siteWide: true });
 	}
 
@@ -516,7 +528,9 @@ export function pageAudit(options = {}) {
 	if (/lorem ipsum/i.test(bodyText)) add({ kind: 'placeholder_copy', severity: 'low', confidence: 0.9, title: 'Placeholder "Lorem ipsum" copy is visible',
 		actual: 'The page still contains Lorem ipsum filler text.', expected: 'Real copy replaces placeholder text before release.', selector: 'body', key: 'lorem' });
 	const imagesVisible = images.some(visible);
-	if (bodyText.trim().length < 20 && !imagesVisible && !document.querySelector('canvas,video,svg')) add({ kind: 'blank_page', severity: 'high', confidence: 0.8,
+	const visibleHeading = bodyText.trim().length < 20 && [...document.querySelectorAll('h1,h2,h3,h4,h5,h6,[role=heading]')]
+		.some(el => visible(el) && el.innerText?.trim());
+	if (bodyText.trim().length < 20 && !visibleHeading && !imagesVisible && !document.querySelector('canvas,video,svg')) add({ kind: 'blank_page', severity: 'high', confidence: 0.8,
 		title: 'Page renders blank', actual: `The page shows almost no content (${bodyText.trim().length} characters of text).`, expected: 'The page renders its content.', selector: 'body', key: 'blank_page' });
 	if (!document.title.trim()) add({ kind: 'missing_title', severity: 'low', confidence: 0.95, title: 'Page has no title', actual: 'The <title> element is empty or missing.',
 		expected: 'Each page has a descriptive title (shown in tabs, bookmarks and search results).', selector: 'title', key: 'missing_title' });

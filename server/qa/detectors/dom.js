@@ -109,23 +109,21 @@ async function watchIdle(ms) {
 export async function testIdle(page, { url, viewport, ms = 2500 }) {
 	const out = [];
 	const measured = await page.evaluate(watchIdle, ms).catch(() => undefined);
-	if (!measured) return { candidates: out, measured };
+	const warnings = [];
+	if (!measured) return { candidates: out, warnings, measured };
 	const base = { url, viewport, steps: [`Open ${url} at the ${viewport} viewport`, `Leave the page untouched for ${measured.seconds} s`] };
 	const perSecond = measured.mutations / measured.seconds;
 	if (perSecond >= 40) out.push(candidate({ ...base, detector: 'page.idle_dom_churn', category: 'performance', severity: perSecond >= 200 ? 'medium' : 'low', confidence: 0.75,
 		title: `The page keeps rewriting its DOM while idle (${Math.round(perSecond)} changes/s)`,
 		actual: `With no user input, ${measured.mutations} DOM changes happened in ${measured.seconds} s. Most active: ${measured.hot.join(', ') || 'unknown'}. This costs CPU and battery and can reset focus, selection and screen-reader position.`,
 		expected: 'An idle page changes its DOM only for real updates (a clock tick, a new message), not continuously.', fix: DOM_FIX.idle_dom_churn, data: { key: 'idle_dom_churn' } }));
-	// Only animations that keep the browser painting off-screen are worth a finding.
+	// The running timeline is observable. CPU cost and actual repaints are not measured here.
 	const hidden = measured.infinite.filter(item => !item.visible && !item.cheap);
-	if (hidden.length) out.push(candidate({ ...base, detector: 'page.offscreen_animation', category: 'animation', severity: 'low', confidence: 0.7,
-		title: `${hidden.length} infinite animation${hidden.length === 1 ? ' keeps' : 's keep'} running where nobody can see ${hidden.length === 1 ? 'it' : 'them'}`,
-		actual: `Running on hidden or off-screen elements and animating ${[...new Set(hidden.flatMap(item => item.props ?? []))].slice(0, 4).join(', ') || 'paint properties'}, which makes the browser repaint for nothing: ${[...new Set(hidden.map(item => `${item.target} (${item.name})`))].slice(0, 5).join(', ')}.`,
-		expected: 'Infinite animations pause when their element is hidden or off-screen.', fix: DOM_FIX.offscreen_animation, data: { key: 'offscreen_animation' } }));
+	if (hidden.length) warnings.push(`Warning: infinite animation running on hidden or off-screen content at ${new URL(url).pathname}: ${hidden.slice(0, 5).map(item => `${item.name} (${item.props.join(', ')})`).join('; ')}. Performance impact was not measured.`);
 	const visibleMotion = measured.infinite.some(item => item.visible) || measured.movingMedia;
 	if (measured.rafCalls >= 30 * measured.seconds && !visibleMotion) out.push(candidate({ ...base, detector: 'page.idle_animation_loop', category: 'performance', severity: 'low', confidence: 0.6,
 		title: 'A JavaScript animation loop runs while nothing on screen moves',
 		actual: `requestAnimationFrame was called ${measured.rafCalls} times in ${measured.seconds} s (≈${Math.round(measured.rafCalls / measured.seconds)}/s) with no visible animation, video or canvas.`,
 		expected: 'Animation-frame loops stop when nothing is animating.', fix: DOM_FIX.idle_animation_loop, data: { key: 'idle_animation_loop' } }));
-	return { candidates: out, measured };
+	return { candidates: out, warnings, measured };
 }

@@ -384,9 +384,10 @@ function scenarioCard(create, session, { live } = {}) {
 	card.append(chips);
 	const list = create('ol', 'qx-list');
 	const order = { running: 0, failed: 1, blocked: 2, inconclusive: 3, pending: 4, passed: 5, not_executed: 6, not_applicable: 7, unsupported: 8 };
-	for (const item of [...scenarios].sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9)).slice(0, 40)) {
+	for (const item of [...scenarios].sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9))) {
 		const row = create('li', 'qx-row');
 		row.dataset.state = item.state;
+		row.dataset.checkId = item.id;
 		const dot = create('span', 'qx-dot');
 		dot.setAttribute('aria-hidden', 'true');
 		const body = create('div', 'qx-row-body');
@@ -398,7 +399,6 @@ function scenarioCard(create, session, { live } = {}) {
 		list.append(row);
 	}
 	card.append(list);
-	if (scenarios.length > 40) card.append(create('p', 'qp-card-note', `…and ${scenarios.length - 40} more in the report.`));
 	return card;
 }
 

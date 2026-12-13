@@ -255,7 +255,8 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 
 		/** JEV decisions; returns an answers object or undefined. */
 		async decide(context, questions, { signal, purpose } = {}) {
-			for (let attempt = 0; attempt < 2 && jevAvailable(); attempt++) {
+			const available = purpose === 'action' ? jevActionsAvailable : jevAvailable;
+			for (let attempt = 0; attempt < 2 && available(); attempt++) {
 				signal?.throwIfAborted();
 				state.jev.calls++;
 				try {
@@ -265,7 +266,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 				} catch (error) {
 					if (signal?.aborted) throw signal.reason;
 					recordFailure('jev', error, purpose ?? 'decision', attempt);
-					if (!retryable(error)) return undefined;
+					if (!retryable(error) || !available() || attempt === 1) return undefined;
 					await sleep(2000, signal);
 				}
 			}

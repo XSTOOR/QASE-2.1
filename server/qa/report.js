@@ -21,24 +21,66 @@ function deterministicSummary({ target, findings, coverage, verdict }) {
 	const counts = bySeverity(findings);
 	const parts = SEVERITIES.filter(severity => counts[severity]).map(severity => `${counts[severity]} ${severity}`);
 	const top = findings.slice(0, 3).map(item => item.title).join('; ');
-	const scope = `${coverage.pages} page${coverage.pages === 1 ? '' : 's'} across ${coverage.viewports.length} viewport${coverage.viewports.length === 1 ? '' : 's'}, ${coverage.interactions} interactive controls, ${coverage.forms} forms and ${coverage.securityChecks} security checks`;
+	const scope = coverage.selectedTools ? 'the selected checks (' + coverage.selectedTools.join(', ') + ')' : `${coverage.pages} page${coverage.pages === 1 ? '' : 's'} across ${coverage.viewports.length} viewport${coverage.viewports.length === 1 ? '' : 's'}, ${coverage.interactions} interactive controls, ${coverage.forms} forms and ${coverage.securityChecks} security checks`;
 	if (verdict === 'blocked') return `QASE could not load ${target}, so no testing was possible. See the limitations for the exact error.`;
+	if (coverage.selectedTools && verdict === 'partial') return 'The selected checks could not be fully verified. See the individual checks for details.';
 	if (!findings.length) return `QASE tested ${scope} on ${target} and found no defects that passed verification.`;
 	return `QASE tested ${scope} on ${target} and confirmed ${findings.length} defect${findings.length === 1 ? '' : 's'} (${parts.join(', ')}). Most important: ${top}.`;
 }
 
 /** Optional: let the reasoner write the summary and sharpen fix guidance. */
-export async function refineWithReasoner({ models, target, findings, coverage, limitations = [], signal }) {
-	if (!models.reasonerAvailable() || !findings.length) return {};
-	const list = findings.slice(0, 30).map((item, index) => `${index}. [${item.severity}] ${item.title} — ${item.actual.slice(0, 300)}${item.selector ? ` (element ${item.selector})` : ''}${item.fix ? `\n   Current guidance: ${item.fix.slice(0, 300)}` : ''}`).join('\n');
+export async function refineWithReasoner({ models, target, findings, checks, coverage, limitations = [], signal }) {
+	if (!models.reasonerAvailable() || (!findings.length && !checks?.length)) return {};
+	const results = {};
+	const failures = checks?.filter(check => check.state === 'failed').length;
+	for (const check of checks ?? []) {
+		const counts = (results[check.unit] ??= {});
+		counts[check.state] = (counts[check.state] ?? 0) + 1;
+	}
+	const byId = new Map(checks?.map(check => [check.id, check]));
+	// Send page counts without leaking paths. A shared finding is evidence
+	// only for the distinct pages on which the linked checks failed.
+	let partialPageEvidence = false;
+	const linkedChecks = item => {
+		const counts = {};
+		const pages = new Set();
+		for (const id of new Set(item.scenarioIds ?? [item.scenarioId])) {
+			const check = byId.get(id);
+			if (!check || check.state !== 'failed') continue;
+			counts[check.unit] = (counts[check.unit] ?? 0) + 1;
+			if (check.page) pages.add(check.page);
+		}
+		if (checks && pages.size < coverage?.pages) partialPageEvidence = true;
+		if (!Object.keys(counts).length) return '';
+		const extent = pages.size ? ' Verified on ' + pages.size + ' distinct page(s).' : '';
+		return ' (linked checks ' + JSON.stringify(counts) + ')' + extent;
+	};
+	const clicks = coverage?.navigationClicks;
+	const requests = coverage?.linksChecked;
+	const linkNote = Number.isInteger(clicks) && Number.isInteger(requests)
+		? `The browser clicked ${clicks} navigation controls. The link checker requested ${requests} distinct URLs.`
+		: '';
+	const outcomes = checks ? linkNote + ' The plan has ' + checks.length + ' checks and ' + failures + ' unique failed checks. Multiple findings can share a single failed check. Never add finding counts together. Recorded check outcomes by unit. Each finding can explain multiple failed checks. Use the linked check counts in each finding. Do not treat those failures as additional bugs or gaps. Give numeric page counts separately for each finding where available. Avoid blanket language such as "all pages" and "every page". Never extrapolate beyond the evidence. Navigation clicks are included in interactions. A click confirms an action, not the intended destination. Mention unresolved checks separately from confirmed bugs. Group uncertain destinations and layout observations for manual review. Describe blockers in plain language. Do not infer the content of screenshots. ' + JSON.stringify(results) + '\n' : '';
+	const list = findings.slice(0, 30).map((item, index) => `${index}. [${item.severity}] ${item.title}${linkedChecks(item)} — ${item.actual.slice(0, 300)}${item.selector ? ` (element ${item.selector})` : ''}${item.fix ? `\n   Current guidance: ${item.fix.slice(0, 300)}` : ''}`).join('\n');
 	const result = await models.json([
 		{ role: 'system', content: 'You write the conclusion of a website QA report and precise fix guidance for developers. Only describe the confirmed findings listed; mention what could not be tested. Answer JSON only: {"summary":"3-5 sentence executive summary for a product owner","recommendations":["top priorities, most important first, max 6"],"fixes":[{"index":0,"fix":"specific, actionable fix guidance (2-4 sentences): likely root cause, what to change, how to verify"}]}' },
-		{ role: 'user', content: `Site: ${target}\nCoverage: ${JSON.stringify(coverage)}\nNot covered: ${limitations.map(item => item.message).join(' | ') || 'nothing'}\nConfirmed findings:\n${list}` }
+		{ role: 'user', content: `Site: ${target}\n${outcomes}Coverage: ${JSON.stringify(coverage)}\nNot covered: ${limitations.map(item => item.message).join(' | ') || 'nothing'}\nConfirmed findings:\n${list}` }
 	], { maxTokens: 9000, signal, purpose: 'report' });
 	if (!result || typeof result !== 'object') return {};
+	const summary = typeof result.summary === 'string' ? result.summary.slice(0, 3000) : '';
+	const overstatesScope = partialPageEvidence && /\b(?:all|every|each)(?:\s+[\w-]+){0,3}\s+pages?\b/i.test(summary);
+	const inconclusive = checks?.filter(check => check.state === 'inconclusive').length;
+	const wrongCount = checks && [...summary.matchAll(/\b(\d+)\s+(?:failed (?:checks?|scenarios?)|(?:checks?|scenarios?) failed)\b/gi)]
+		.some(match => Number(match[1]) !== failures);
+	// Two controls can point to the same URL. Do not turn a smaller count
+	// of URL probes into an unsupported claim of missed navigation coverage.
+	const ambiguousLinks = checks && linkNote && clicks > requests
+		&& [...summary.matchAll(/\b(\d+) links? (?:were |was )?(?:checked|tested|clicked)\b/gi)].some(match => Number(match[1]) === requests);
 	const fixes = new Map((Array.isArray(result.fixes) ? result.fixes : []).filter(item => Number.isInteger(item?.index) && typeof item.fix === 'string').map(item => [item.index, item.fix.slice(0, 2500)]));
 	return {
-		summary: typeof result.summary === 'string' ? result.summary.slice(0, 3000) : undefined,
+		summary: overstatesScope || wrongCount || ambiguousLinks
+			? `QASE recorded ${checks.length} check${checks.length === 1 ? '' : 's'}. ${failures} failed and ${inconclusive} ${inconclusive === 1 ? 'was' : 'were'} inconclusive. QASE confirmed ${findings.length} distinct finding${findings.length === 1 ? '' : 's'}.${ambiguousLinks ? ' ' + linkNote : ''}`
+			: summary || undefined,
 		recommendations: Array.isArray(result.recommendations) ? result.recommendations.filter(item => typeof item === 'string').slice(0, 6).map(item => item.slice(0, 500)) : undefined,
 		fixes
 	};
@@ -49,7 +91,7 @@ export function buildReport({ session, findings, dismissed, coverage, limitation
 	// The completion gate overrides a clean verdict: an incomplete run is never a "pass".
 	const coverageGaps = limitations.some(item => item.affectsCoverage) || (adaptive && adaptive.gate.status !== 'complete');
 	const verdict = adaptive?.gate.status === 'blocked' ? 'blocked' : verdictFor({ findings: sorted, loaded, coverageGaps });
-	const covered = [
+	const covered = coverage.selectedTools ? (adaptive?.plan.scenarios ?? []).filter(item => item.tested).map(item => item.title) : [
 		`${coverage.pages} page${coverage.pages === 1 ? '' : 's'} crawled and audited (${coverage.viewports.join(', ')})`,
 		'Layout: overlapping text, obscured controls, clipped text, horizontal overflow, broken/distorted images',
 		`Interactions and animation: ${coverage.interactions} toggles, menus, dialogs and accordions${coverage.hoverMenus ? `, ${coverage.hoverMenus} hover submenus` : ''}; reduced-motion behaviour`,
@@ -96,7 +138,13 @@ const GROUP_LABEL = { functional: 'Functional', auth: 'Authentication & authoriz
 export function adaptiveReport({ session, findings, dismissed, coverage, limitations, models, triageStats, verdict, adaptive, recommendations }) {
 	const { gate, plan, graph, observation, coverageRows, routing, routingSummary, authEvents = [], signedIn, blocked } = adaptive;
 	const counts = Object.fromEntries(Object.keys(STATE_LABEL).map(state => [state, coverageRows.filter(row => row.state === state).length]));
-	const scenarios = plan.scenarios.map(item => ({ id: item.id, title: item.title, unit: item.unit, state: item.state, reason: item.reason, origin: item.origin, revision: item.revision, tested: item.tested ?? 0, findings: item.findings ?? 0, evidence: item.evidence ?? [] }));
+	const scenarios = plan.scenarios.map(item => ({
+		id: item.id, title: item.title, unit: item.unit, state: item.state, reason: item.reason, origin: item.origin, revision: item.revision,
+		tested: item.tested ?? 0, findings: item.findings ?? 0, evidence: item.evidence ?? [],
+		...(item.artifactId ? { artifactId: item.artifactId } : {}),
+		...(item.toolResult ? { toolResult: item.toolResult } : {}),
+		...(item.navigation ? { navigation: item.navigation, artifactId: item.artifactId } : {})
+	}));
 	const byGroup = group => findings.filter(item => coverageRows.some(row => row.group === group && row.findingIds?.includes(item.id)));
 	const findingLine = item => `[${item.severity}] ${item.title} — ${pathOf(item.url)}`;
 	const pageRows = Object.entries(graph.pages).slice(0, 80).map(([url, page]) => ({ url: pathOf(url), title: page.heading || page.title || '', auth: page.auth ?? 'public', status: page.status ?? 200, discoveredBy: page.discoveredBy, findings: findings.filter(item => item.url === url).length, features: Object.entries(page.features ?? {}).filter(([key, value]) => typeof value === 'number' && value > 0 && !['links', 'controls', 'headings'].includes(key)).map(([key]) => key) }));
@@ -112,7 +160,7 @@ export function adaptiveReport({ session, findings, dismissed, coverage, limitat
 		section('auth', '6. Authentication', [graph.auth.detected ? `Sign-in detected (${[graph.auth.passwordForm ? 'password form' : '', graph.auth.identifierStep ? 'two-step' : '', graph.auth.loginLinks?.length ? 'sign-in link' : '', graph.auth.sso?.length ? `SSO: ${graph.auth.sso.join(', ')}` : ''].filter(Boolean).join(', ') || 'entry point'}).` : 'No authentication detected.', signedIn ? `Signed in and verified: ${graph.auth.verifiedBy ?? 'session check'}${graph.auth.steps?.length ? `; steps: ${graph.auth.steps.join(' → ')}` : ''}.` : graph.auth.blockedReason ? `Not signed in: ${graph.auth.blockedReason}` : '', graph.auth.reauthentications ? `Session expired and was re-authenticated ${graph.auth.reauthentications} time(s).` : '', ...authEvents.slice(0, 12).map(event => `${new Date(event.ts).toISOString().slice(11, 19)} ${event.kind}${event.url ? ` at ${event.url}` : ''}${event.ok !== undefined ? ` → ${event.ok ? 'ok' : 'failed'}` : ''}${event.steps ? ` (${event.steps.join(' → ')})` : ''}`), 'Credentials were read from the run vault only; they never appear in prompts, logs, screenshots or this report.']),
 		section('plan', '7. Test plan and revisions', [`${plan.scenarios.length} scenarios in ${plan.revisions.length} revision(s).`, ...plan.revisions.map(item => `Revision ${item.revision} — ${item.trigger}: +${item.added.length}`)]),
 		section('scenarios', '8. Scenario results', scenarios.map(item => `${STATE_LABEL[item.state] ?? item.state} · ${item.title}${item.reason ? ` — ${item.reason}` : ''}`)),
-		section('capabilities', `9. Capability matrix (${CAPABILITY_COUNT} categories)`, [`${Object.entries(counts).map(([state, n]) => `${STATE_LABEL[state]} ${n}`).join(' · ')}`]),
+		section('capabilities', coverage.selectedTools ? '9. Selected check coverage' : `9. Capability matrix (${CAPABILITY_COUNT} categories)`, [`${Object.entries(counts).map(([state, n]) => `${STATE_LABEL[state]} ${n}`).join(' · ')}`]),
 		section('severity', '10. Findings by severity', SEVERITIES.map(severity => `${severity}: ${findings.filter(item => item.severity === severity).length}`)),
 		section('findings', '11. Findings', findings.slice(0, 40).map(findingLine)),
 		section('evidence', '12. Evidence index', findings.slice(0, 40).map(item => `${item.title}: ${item.artifactId ? `screenshot ${item.artifactId}; ` : ''}${(item.steps ?? []).length} step(s); ${String(item.evidence ?? '').split('\n')[0].slice(0, 160)}`)),
@@ -138,7 +186,7 @@ export function adaptiveReport({ session, findings, dismissed, coverage, limitat
 		completion: gate,
 		capabilityMatrix: coverageRows,
 		capabilitySummary: { total: coverageRows.length, ...counts },
-		plan: { revisions: plan.revisions, scenarios },
+		plan: { revisions: plan.revisions, scenarios, ...(plan.toolPriority ? { toolPriority: plan.toolPriority } : {}) },
 		applicationGraph: { pages: pageRows, transitions: graph.transitions.length, roles: graph.roles, features: Object.fromEntries(Object.entries(graph.features).filter(([, n]) => n > 0)), auth: { detected: graph.auth.detected, signedIn, identifierStep: graph.auth.identifierStep, reauthentications: graph.auth.reauthentications ?? 0, blockedReason: graph.auth.blockedReason, verifiedBy: graph.auth.verifiedBy } },
 		observation,
 		routing: { summary: routingSummary, decisions: routing.decisions.slice(-120) },

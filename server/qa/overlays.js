@@ -11,6 +11,56 @@
  */
 import { revealInLayout } from './viewportAlign.js';
 
+// Read-only page tools may clear a dialog, but must never choose a transaction,
+// submit a form or grant consent. Inspect the top layer again after each click.
+function blockingLayer() {
+	const visible = el => {
+		const r = el.getBoundingClientRect(), style = getComputedStyle(el);
+		return r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight
+			&& style.visibility === 'visible' && style.opacity !== '0' && style.pointerEvents !== 'none';
+	};
+	const modal = 'dialog[open], [aria-modal=true], [role=dialog], [role=alertdialog]';
+	const layers = [...document.querySelectorAll(modal + ', [class*=cookie i], [id*=cookie i], [class*=consent i], [class*=modal i]')]
+		.filter(el => visible(el) && (el.matches(modal) || getComputedStyle(el).position === 'fixed'));
+	const front = el => {
+		const r = el.getBoundingClientRect();
+		return el.contains(document.elementFromPoint((Math.max(0, r.left) + Math.min(innerWidth, r.right)) / 2,
+			(Math.max(0, r.top) + Math.min(innerHeight, r.bottom)) / 2));
+	};
+	const layer = layers.reverse().find(front);
+	if (!layer) return null;
+	const controls = [...layer.querySelectorAll('button, input[type=button], [role=button]')];
+	const allowed = /^(?:close(?: (?:window|dialog|popup|modal))?|dismiss|skip(?: tour)?|not now|no,? thanks|×|✕|✖|x|reject all|only necessary|necessary only|use necessary cookies only)$/i;
+	const choice = controls.find(el => {
+		if (!visible(el) || !front(el) || el.matches(':disabled,[aria-disabled=true]') || el.closest('a[href]') ||
+			(el.form && el.type !== 'button') || el.hasAttribute('formaction')) return false;
+		const labels = [el.getAttribute('aria-label'), el.innerText, el.tagName === 'INPUT' && el.value, el.title]
+			.filter(Boolean).map(text => text.trim().replace(/\s+/g, ' ')).filter(Boolean);
+		return labels.length && labels.every(text => allowed.test(text));
+	});
+	return { layer, choice };
+}
+
+export async function clearBlockingDialogs(page) {
+	const blocked = 'A dialog covers the page. Close it or choose an option yourself, then retry this check.';
+	for (let round = 0; round <= 3; round++) {
+		const handle = await page.evaluateHandle(blockingLayer);
+		try {
+			if (await handle.evaluate(value => !value)) return;
+			if (round === 3) return blocked;
+			const button = (await handle.getProperty('choice')).asElement();
+			if (!button) return blocked;
+			const layer = (await handle.getProperty('layer')).asElement();
+			const url = page.url();
+			await button.click({ timeout: 1800 });
+			await page.waitForFunction(el => !el.isConnected || !el.getClientRects().length ||
+				getComputedStyle(el).visibility === 'hidden', layer, { timeout: 1500 });
+			if (page.url() !== url) return 'Closing a dialog changed the page. Check the destination before retrying.';
+		} catch { return blocked; }
+		finally { await handle.dispose(); }
+	}
+}
+
 const DISMISS = /^(skip( tour| for now)?|close|dismiss|no,? thanks|not now|maybe later|later|got it|ok(ay)?|continue|×|✕|✖|x|cancel|done|reject( all)?|decline|only (necessary|essential)|necessary only|use necessary cookies only|don'?t allow|block)$/i;
 const NEVER = /\b(accept|agree|allow all|subscribe|sign ?up|buy|upgrade|start (free )?trial|delete|remove|log ?out|sign ?out|pay)\b/i;
 

@@ -11,6 +11,8 @@ import { chromium } from 'playwright';
 import { withToday, todayIso } from './models.js';
 import { auditPage } from './detectors/page.js';
 import { testIdle } from './detectors/dom.js';
+import { testInteractions } from './detectors/interactions.js';
+import { EXECUTORS } from './executors.js';
 
 let browser;
 test.before(async () => { browser = await chromium.launch(); });
@@ -34,14 +36,22 @@ test('every model call is told today\'s date, so this year\'s dates are not "in 
 	assert.equal(todayIso(at), '2026-12-04');
 });
 
-test('off-screen animations of transform/opacity are cheap and not reported; paint-heavy ones are', async () => {
+test('a visible destination heading is content, a hidden heading cannot rescue a blank page', async () => {
+	const blank = detectors => detectors.some(id => id.endsWith('blank_page'));
+	assert.equal(blank(await audit('<h1>About us</h1>')), false);
+	assert.equal(blank(await audit('<h1 hidden>About us</h1>')), true);
+});
+
+test('paint-heavy off-screen animations are warnings, compositor animations stay quiet', async () => {
 	const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
 	await page.setContent(`<style>@keyframes spin{to{transform:rotate(360deg)}} @keyframes glow{50%{box-shadow:0 0 20px red}}
 		.a{animation:spin 1s infinite;width:20px;height:20px} .b{animation:glow 1s infinite;width:20px;height:20px}</style>
 		<div style="height:3000px"></div><div class="a"></div>`);
-	assert.ok(!(await testIdle(page, { url: 'https://site.test/', viewport: 'desktop', ms: 400 })).candidates.some(item => item.detector === 'page.offscreen_animation'));
+	assert.deepEqual((await testIdle(page, { url: 'https://site.test/', viewport: 'desktop', ms: 400 })).warnings, []);
 	await page.setContent(`<style>@keyframes glow{50%{box-shadow:0 0 20px red}} .b{animation:glow 1s infinite;width:20px;height:20px}</style><div style="height:3000px"></div><div class="b"></div>`);
-	assert.ok((await testIdle(page, { url: 'https://site.test/', viewport: 'desktop', ms: 400 })).candidates.some(item => item.detector === 'page.offscreen_animation'));
+	const result = await testIdle(page, { url: 'https://site.test/', viewport: 'desktop', ms: 400 });
+	assert.deepEqual(result.candidates, []);
+	assert.match(result.warnings.join(' '), /Warning:.*glow \(boxShadow\)/);
 	await page.close();
 });
 
@@ -55,6 +65,45 @@ test('hash-route links ("#essay/slug") are not broken in-page links; a missing #
 	const body = target => `<main><h1>Blog</h1><p>${'Text '.repeat(60)}</p><a href="#${target}">Read the essay</a></main>`;
 	assert.ok(!(await audit(body('essay/there-is-no-such-thing'))).includes('page.broken_anchor'));
 	assert.ok((await audit(body('pricing-table'))).includes('page.broken_anchor'));
+});
+
+test('a tall button underneath a fixed header is not a neighbour of its 22px-high link', async () => {
+	const html = '<button style="position:absolute;top:0;left:0;width:380px;height:50px">Buy</button><header style="position:fixed;inset:0 0 auto;height:50px;background:white"><a href="/" style="display:block;width:360px;height:22px">Home</a></header>';
+	assert.ok(!(await audit(html, { touch: true, width: 820 })).includes('page.small_touch_targets'));
+});
+
+test('a six-second progress bar on a responsive control is harmless, a delayed panel reveal is detected', async () => {
+	for (const delayed of [false, true]) {
+		const page = await browser.newPage();
+		try {
+			const html = `<style>@keyframes fill {to{transform:scaleX(1)}} @keyframes reveal {0%,95%{opacity:0}100%{opacity:1}}
+			#meter{display:block;height:2px}.active #meter{animation:fill 6s linear both}
+			${delayed ? '#panel:not([hidden]){animation:reveal 1.45s linear both}' : ''}</style>
+			<button aria-controls="panel" onclick="document.body.classList.add('active');document.querySelector('#panel').hidden=false">Show details<span id="meter"></span></button>
+			<section hidden id="panel">Account details</section>`;
+			const reload = () => page.setContent(html);
+			await reload();
+			const result = await testInteractions(page, { url: 'https://site.test/', viewport: 'desktop', browser: { interact: callback => callback() }, reload, save: async () => undefined, loaders: false, limit: 1 });
+			assert.equal(result.tested, 1);
+			assert.equal(result.candidates.some(candidate => candidate.detector === 'motion.slow_animation'), delayed);
+		} finally { await page.close(); }
+	}
+});
+
+test('SEO checks the observed WWW alias and distinguishes a missing declared map from a missing default', async () => {
+	const origin = 'https://www.site.test', canonical = 'https://site.test';
+	for (const [declares, status, issue] of [[true, 200, false], [true, 404, true], [false, 404, false]]) {
+		const requests = [];
+		const mapPath = declares ? '/index-map.xml' : '/sitemap.xml';
+		const result = await EXECUTORS.seo({ origin, observedEntryUrl: canonical + '/', browser: { inScope: url => new URL(url).origin === canonical },
+			profile: { name: 'desktop' }, fetchImpl: async url => {
+				requests.push(url);
+				if (url.endsWith('/robots.txt')) return new Response(declares ? 'Sitemap: ' + canonical + mapPath : '');
+				return new Response('', { status });
+			} }, { targets: [] });
+		assert.deepEqual(requests, [canonical + '/robots.txt', canonical + mapPath]);
+		assert.equal(result.candidates.some(c => c.detector === 'seo.sitemap_missing'), issue);
+	}
 });
 
 test('a long flat legal page is not an "excessive DOM"', async () => {
