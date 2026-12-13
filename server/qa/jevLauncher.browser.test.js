@@ -168,6 +168,9 @@ async function verifyDefaultLaunch(t, rehearsal) {
 	assert.match(await row.innerText(), /dialog covers/);
 	assert.ok((await row.locator('img').getAttribute('src')).endsWith('/' + blocked.artifactId));
 	await page.reload();
+	// Plan is visible in the initial HTML. Wait for the saved Results route
+	// to finish selecting its tab before switching away from it.
+	await summary.waitFor();
 	await page.locator('#tab-plan').click();
 	// The dashboard can replace the plan card between a visibility wait and
 	// evaluateAll. Resolve the visible card and read all rows in one operation.

@@ -2420,7 +2420,7 @@
     },
     {
       "path": "server/qa/jevLauncher.browser.test.js",
-      "sha256": "d406bfe0e75dc894ff634f644af0cc89a18a52f4e0258c49ffc7cced53126e79"
+      "sha256": "119c2d50ed6fb1409250db283379b5767e55870a77afbde6ba62820fad3286ef"
     },
     {
       "path": "server/qa/mobileOverflowClick.test.js",
