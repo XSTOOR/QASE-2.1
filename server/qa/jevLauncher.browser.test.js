@@ -203,7 +203,9 @@ async function verifyDefaultLaunch(t, rehearsal, { outage = false } = {}) {
 	assert.deepEqual(qa.plan.toolPriority, { source: 'reasoner', order });
 	assert.equal(qa.tokens.byTask.planning.reasonerCalls, 1);
 	assert.equal(qa.tokens.byTask.report.reasonerCalls, 1);
-	assert.equal(run.report.summary, 'Fixture report.');
+	assert.ok(run.report.summary.includes('QASE recorded ' + qa.plan.scenarios.length + ' checks'));
+	assert.ok(run.report.summary.includes(rehearsal ? '3 matched, 0 failed and 1 remains unverified' : '1 matched, 0 failed and 0 remain unverified'));
+	assert.doesNotMatch(run.report.summary, /Fixture report/);
 	assert.equal(decisions[0].state.preferred, 'forms_document');
 	const checks = qa.plan.scenarios;
 	const units = checks.map(c => c.unit);

@@ -14,7 +14,9 @@ export function navigationSections({ label, section: requested, inventory = fals
 		if (link.origin !== location.origin || !/^https?:$/.test(link.protocol) || link.username || link.password) continue;
 		const target = link.target || document.querySelector('base[target]')?.target;
 		if ((target && target !== '_self') || link.search || link.hash || link.pathname === location.pathname) continue;
-		const text = (link.getAttribute('aria-label') || link.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 160);
+		// Keep the full label for scope checks and revalidation. A card's action
+		// (including unsafe wording) may occur after the report's 160 characters.
+		const text = (link.getAttribute('aria-label') || link.innerText || '').trim().replace(/\s+/g, ' ');
 		if (!text || (label && text.toLowerCase() !== label.toLowerCase())) continue;
 		let path;
 		try { path = decodeURIComponent(link.pathname); } catch { continue; }
@@ -24,7 +26,8 @@ export function navigationSections({ label, section: requested, inventory = fals
 			: link.closest('footer,[role=contentinfo]') ? 'footer'
 			: link.closest('nav,[role=navigation]') ? 'navigation' : 'main';
 		counts[section] = (counts[section] ?? 0) + 1;
-		if (inventory || section === requested) links.push({ index, section, label: text, href: link.href });
+		if (inventory || section === requested) links.push({ index, section, label: text.slice(0, 160), href: link.href,
+			...(text.length > 160 ? { fullLabel: text } : {}) });
 	}
 	if (inventory) return { links, truncated: anchors.length > 400 };
 	return requested ? links : counts;
@@ -128,8 +131,21 @@ export async function choosePageTool({
 			await onSelection?.(selection);
 			cancellation.throwIfAborted();
 			if (!['pending', 'running'].includes(check.state) || stale()) return blocked('Page or scope changed before dispatch.');
-			const result = await adapters[selection.tool].execute(selection, { page, signal: cancellation, deadline, filter });
-			cancellation.throwIfAborted();
+			// An internal deadline can interrupt link N+1 while N already has
+			// evidence. Accept only a matching snapshot made before expiry.
+			// An owner cancellation always wins, including during timeout recovery.
+			let progress, result;
+			const onProgress = tool === 'navigation' ? snapshot => {
+				if (!cancellation.aborted && snapshot.runId === runId && snapshot.checkId === checkId) progress = snapshot;
+			} : undefined;
+			try {
+				result = await adapters[selection.tool].execute(selection, { page, signal: cancellation, deadline, filter, onProgress });
+				cancellation.throwIfAborted();
+			} catch (error) {
+				signal?.throwIfAborted();
+				if (!stop.aborted || !progress) throw error;
+				result = progress;
+			}
 			if (!result || result.runId !== runId || result.checkId !== selection.checkId) return blocked('Tool returned no matching run and check evidence.');
 			const queued = [];
 			const origin = new URL(sourceUrl).origin;

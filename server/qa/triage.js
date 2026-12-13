@@ -109,12 +109,35 @@ async function visualSecondLook(models, items, context, signal) {
 }
 
 export async function triage({ candidates, models, context, signal, deadline = Infinity, log = () => {}, onDecision = () => {}, threshold = 0.7, escalationBand = [0.5, threshold] }) {
-	const merged = mergeCandidates(candidates).sort((a, b) => severityRank(a.severity) - severityRank(b.severity) || b.confidence - a.confidence);
+	// Partition before title-based merging. An unverified observation from a
+	// different page must never inherit another page's browser proof.
+	const measured = [], review = [];
+	for (const item of candidates) {
+		const proof = item.data?.landmark;
+		const verified = item.source === 'detector' && item.detector === 'keyboard.no_main'
+			&& item.url && item.url === item.data?.key && item.evidence && proof?.stableDocument === true
+			&& proof.before === 0 && proof.after === 0 && proof.tabs > 0 && proof.status >= 200 && proof.status < 300;
+		// Only treat contrast as deterministic when the computed opaque
+		// colours and both independent pixel samples agree.
+		const samples = item.data?.contrastProof;
+		const contrast = item.source === 'detector' && item.detector === 'page.low_contrast'
+			&& item.artifactId && item.evidence && Array.isArray(samples) && samples.length > 0
+			&& samples.every(({ readings, ratio, required, opaque }) => opaque && [3, 4.5].includes(required)
+				&& Number.isFinite(ratio) && ratio >= 1 && ratio < required && readings?.length === 2
+				&& readings.every(r => Number.isFinite(r) && r < required && Math.abs(r - ratio) < 0.001));
+		(verified || contrast ? measured : review).push(item);
+	}
+	const browserVerified = mergeCandidates(measured);
+	for (const item of browserVerified) item.verification = { by: 'browser', probability: 1, reason: item.detector === 'page.low_contrast'
+		? 'Computed colours and two rendered measurements agreed below the required contrast.'
+		: 'The main role was absent on both browser inspections of each affected page.' };
+	const merged = [...browserVerified, ...mergeCandidates(review)].sort((a, b) => severityRank(a.severity) - severityRank(b.severity) || b.confidence - a.confidence);
 	const stats = { candidates: candidates.length, merged: merged.length, verifiedBy: new Set(), unverified: 0 };
+	if (browserVerified.length) stats.verifiedBy.add('browser');
 	// High-confidence deterministic checks with exact evidence do not need a model's opinion,
 	// but they still get one when there is budget, so severity can be graded.
 	// An explicit owner-supplied path and a recorded final document are directly comparable.
-	const queue = merged.filter(item => item.detector !== 'navigation.wrong_destination').slice(0, 120);
+	const queue = merged.filter(item => !browserVerified.includes(item) && item.detector !== 'navigation.wrong_destination').slice(0, 120);
 	for (let start = 0; start < queue.length; start += BATCH) {
 		const batch = queue.slice(start, start + BATCH);
 		if (Date.now() >= deadline) break;

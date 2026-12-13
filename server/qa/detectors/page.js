@@ -115,10 +115,9 @@ async function hiddenAfterScroll(page) {
  * element is screenshotted and the darkest and lightest pixel bands give the
  * rendered contrast. Claims the pixels disprove are dropped.
  */
-async function measureRenderedContrast(page, selector) {
+async function measureRenderedContrast(page, target) {
 	try {
-		const locator = page.locator(selector).first();
-		const bytes = await locator.screenshot({ type: 'png', timeout: 3000, animations: 'disabled' });
+		const bytes = await target.screenshot({ type: 'png', timeout: 2000 });
 		return await page.evaluate(async base64 => {
 			const image = new Image();
 			image.src = `data:image/png;base64,${base64}`;
@@ -134,25 +133,87 @@ async function measureRenderedContrast(page, selector) {
 			if (values.length < 16) return undefined;
 			values.sort((a, b) => a - b);
 			const low = values[Math.floor(values.length * 0.03)], high = values[Math.floor(values.length * 0.97)];
-			return Math.round(((high + 0.05) / (low + 0.05)) * 100) / 100;
+			return (high + 0.05) / (low + 0.05);
 		}, bytes.toString('base64'));
 	} catch { return undefined; }
 }
 
-async function verifyContrast(issue, page) {
+// Position the same node where a reader would see it. Scroll-driven reveals
+// can leave dim text at the lower edge even after the page stops moving.
+async function readContrast(page, item) {
+	const target = await page.evaluateHandle(({ selector }) => {
+		const matches = document.querySelectorAll(selector);
+		return matches.length === 1 ? matches[0] : null;
+	}, item);
+	try {
+		if (!target.asElement()) return;
+		const readings = [];
+		for (const fraction of [1 / 3, 1 / 4]) {
+			await target.evaluate((el, fraction) => {
+				const r = el.getBoundingClientRect();
+				window.scrollTo({ top: scrollY + r.top + r.height / 2 - innerHeight * fraction, behavior: 'instant' });
+			}, fraction);
+			await page.waitForTimeout(150);
+			if ((await page.evaluate(settleText, target))?.unsettled) return;
+			const box = await target.evaluate((el, label) => {
+				const current = el.getAttribute('aria-label') || el.innerText || el.value || el.alt || el.title || el.getAttribute('placeholder') || '';
+				if (!el.isConnected || current.replace(/\s+/g, ' ').trim().slice(0, 80) !== label) return;
+				const r = el.getBoundingClientRect();
+				if (r.width < 1 || r.height < 1 || r.bottom <= 0 || r.top >= innerHeight) return;
+				return { x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY), width: Math.round(r.width), height: Math.round(r.height) };
+			}, item.label);
+			if (!box) return;
+			const ratio = await measureRenderedContrast(page, target);
+			if (!Number.isFinite(ratio)) return;
+			readings.push(ratio);
+			if (ratio >= item.required || readings.length === 2) return { readings, box };
+		}
+	} finally { await target.dispose(); }
+}
+
+async function verifyContrast(issue, page, review) {
 	const confirmed = [];
 	for (const item of issue.measurements ?? []) {
-		const rendered = await measureRenderedContrast(page, item.selector);
+		const sample = await readContrast(page, item).catch(() => undefined);
 		// Text rarely fills its box, so rendered contrast can only under-state; a clearly
 		// higher rendered value means the computed colours were wrong.
-		if (rendered !== undefined && rendered >= item.required * 0.95) continue;
-		confirmed.push({ ...item, rendered });
+		if (!sample) {
+			review.gap = 'Could not verify text contrast on screen.';
+			continue;
+		}
+		const rendered = Math.max(...sample.readings);
+		if (rendered >= item.required) {
+			review.notes.add(`“${item.label.slice(0, 30)}” measured ${Number(rendered.toFixed(2))}:1 on screen after settling. The initial low contrast was not confirmed.`);
+			continue;
+		}
+		confirmed.push({ ...item, ...sample, rendered });
 	}
 	if (!confirmed.length) return undefined;
-	const describe = item => `"${item.label}" ${(item.rendered ?? item.ratio).toFixed(2)}:1 (needs ${item.required}:1${item.rendered !== undefined ? ', measured on screen' : ''})`;
+	const describe = item => `"${item.label.slice(0, 30)}" ${item.rendered.toFixed(2)}:1 (needs ${item.required}:1, measured on screen twice)`;
 	return { ...issue, title: `${confirmed.length} text element${confirmed.length === 1 ? ' has' : 's have'} insufficient colour contrast`,
+		rect: confirmed[0].box, contrastProof: confirmed.map(({ readings, ratio, required, opaque }) => ({ readings, ratio, required, opaque })),
 		actual: `Examples: ${confirmed.slice(0, 4).map(describe).join('; ')}.`, examples: confirmed.map(item => item.selector), selector: confirmed[0].selector,
-		severity: confirmed.some(item => (item.rendered ?? item.ratio) < 3) ? 'medium' : 'low', confidence: confirmed.every(item => item.rendered !== undefined) ? 0.9 : 0.7 };
+		severity: confirmed.some(item => item.rendered < 3) ? 'medium' : 'low', confidence: 0.9 };
+}
+
+// Observe finite text transitions without pausing the site or seeking its
+// animations. Ignore unrelated effects such as looping decorative spinners.
+async function settleText(target) {
+	const pending = () => (document.getAnimations?.() ?? []).filter(animation => {
+		const effect = animation.effect;
+		const node = effect?.target;
+		if (target && !node?.contains?.(target) && !target.contains(node)) return false;
+		if (!node?.getBoundingClientRect || animation.playState !== 'running'
+			|| !Number.isFinite(effect.getComputedTiming().endTime) || !node.textContent?.trim()) return false;
+		const r = node.getBoundingClientRect();
+		if (r.bottom <= 0 || r.top >= innerHeight || r.left >= innerWidth || r.right <= 0) return false;
+		return effect.getKeyframes().some(frame => Object.keys(frame).some(key =>
+			/^(?:color|backgroundColor|opacity|transform|translate|rotate|scale|clipPath|height|width|lineHeight|letterSpacing|fontSize|top|left|right|bottom)$/.test(key)));
+	});
+	const animations = pending();
+	if (!animations.length) return;
+	await Promise.race([Promise.allSettled(animations.map(a => a.finished)), new Promise(resolve => setTimeout(resolve, 1200))]);
+	return { count: animations.length, unsettled: pending().length > 0 };
 }
 
 /**
@@ -162,6 +223,7 @@ async function verifyContrast(issue, page) {
 export async function auditPage(page, { url, viewport, touch = false, log, save, maxScreens = 6 }) {
 	const candidates = [];
 	const seen = new Set();
+	const review = { notes: new Set() };
 	let metrics;
 	const height = await page.evaluate(() => document.documentElement.scrollHeight).catch(() => 0);
 	const step = page.viewportSize()?.height ?? 800;
@@ -172,8 +234,14 @@ export async function auditPage(page, { url, viewport, touch = false, log, save,
 		await page.waitForTimeout(screen === 0 ? 150 : 650);
 		let result;
 		const size = page.viewportSize();
-		try { result = await page.evaluate(pageAudit, { touch, mobileCheck: touch, viewportWidth: size?.width, viewportHeight: size?.height }); }
-		catch { continue; }
+		try {
+			const motion = await page.evaluate(settleText);
+			if (motion?.unsettled) review.gap = 'Text animation was still running at the verification deadline.';
+			else if (motion) review.notes.add(`Measured text after ${motion.count} finite animation(s) finished.`);
+			result = await page.evaluate(pageAudit, { touch, mobileCheck: touch, viewportWidth: size?.width, viewportHeight: size?.height, unsettled: motion?.unsettled });
+			for (const note of result.visualEvidence ?? []) review.notes.add(note);
+		}
+		catch { review.gap = 'Could not inspect every planned screen.'; continue; }
 		metrics ??= result.metrics;
 		for (const issue of result.issues) {
 			const key = `${issue.kind}|${issue.key ?? issue.selector}`;
@@ -203,13 +271,13 @@ export async function auditPage(page, { url, viewport, touch = false, log, save,
 	}
 
 	for (const entry of candidates) {
-		if (entry.issue.kind === 'low_contrast') entry.issue = await verifyContrast(entry.issue, page);
+		if (entry.issue.kind === 'low_contrast') entry.issue = await verifyContrast(entry.issue, page, review);
 	}
 	const out = [];
 	let shots = 0;
 	for (const { issue } of candidates.filter(entry => entry.issue)) {
 		let artifactId;
-		if (issue.rect && shots < 8 && ['high', 'medium'].includes(issue.severity)) {
+		if (issue.rect && shots < 8 && (['high', 'medium'].includes(issue.severity) || issue.kind === 'low_contrast')) {
 			const bytes = await highlight(page, issue.rect, issue.title);
 			if (bytes) { artifactId = await save(bytes, `${viewport}: ${issue.title}`); shots++; }
 		}
@@ -219,7 +287,7 @@ export async function auditPage(page, { url, viewport, touch = false, log, save,
 			evidence: [issue.otherSelector ? `Covering/other element: ${issue.otherSelector}` : '', issue.examples?.length ? `Affected: ${issue.examples.join(', ')}` : '', issue.rect ? `Position on page: x=${issue.rect.x}, y=${issue.rect.y}, ${issue.rect.width}×${issue.rect.height}px` : ''].filter(Boolean).join('\n'),
 			steps: [`Open ${url} at the ${viewport} viewport`, issue.rect ? `Scroll to y≈${issue.rect.y}px` : 'Look at the page', `Inspect ${issue.selector}`],
 			fix: FIX_GUIDANCE[issue.kind], artifactId,
-			data: { key: issue.key, siteWide: Boolean(issue.siteWide), ignoreSelector: Boolean(issue.ignoreSelector) }
+			data: { key: issue.key, siteWide: Boolean(issue.siteWide), ignoreSelector: Boolean(issue.ignoreSelector), contrastProof: issue.contrastProof }
 		}));
 	}
 
@@ -275,5 +343,5 @@ export async function auditPage(page, { url, viewport, touch = false, log, save,
 			title: 'HTTPS page loads insecure HTTP resources', url, viewport, actual: `Insecure resources: ${metrics.mixedContent.join(', ')}.`,
 			expected: 'Every resource on an HTTPS page is loaded over HTTPS.', fix: FIX_GUIDANCE.mixed_content, data: { key: 'mixed', siteWide: true } }));
 	}
-	return { candidates: out, metrics };
+	return { candidates: out, metrics, visualEvidence: [...review.notes].slice(0, 10), visualGap: review.gap };
 }

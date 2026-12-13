@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAppGraph } from './appGraph.js';
 import { createPlan, scenariosByPage, revisePlan, nextScenario } from './planner.js';
-import { engineOptions } from './engine.js';
+import { engineOptions, pageCheckSlice } from './engine.js';
 
 const OPTIONS = { secondaryPages: 4, interactionPages: 3, maxPages: 12, maxScenarios: 200 };
 
@@ -30,6 +30,14 @@ function drain(plan) {
 	}
 	return order;
 }
+
+test('a scoped navigation check leaves room for the rest of its page, including short budgets', () => {
+	const nav = { unit: 'navigation', scoped: true };
+	const mixed = [nav, { unit: 'forms' }, { unit: 'layout' }, { unit: 'scroll' }, { unit: 'page_audit' }, { unit: 'ui_map' }];
+	assert.equal(pageCheckSlice(nav, mixed, 90000), 22500);
+	assert.equal(pageCheckSlice(nav, mixed, 10000), 6000);
+	assert.equal(pageCheckSlice(nav, [nav], 90000), 90000);
+});
 
 test('page order is the default; QASE_QA_ORDER=unit keeps the previous order', () => {
 	assert.equal(engineOptions({}).order, 'page');

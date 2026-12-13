@@ -119,19 +119,29 @@ async function arm(page, id) {
 		record.observer = new MutationObserver(list => { record.mutations += list.length; });
 		record.observer.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
 		const describe = node => node?.nodeType === 1 ? `${node.tagName.toLowerCase()}${node.id ? '#' + node.id : ''}${node.classList?.length ? '.' + [...node.classList].slice(0, 2).join('.') : ''}` : '';
+		const active = new Set();
 		record.listener = event => {
 			if (record.clickedAt == null || record.events.length > 200) return;
 			const panelAnimation = panels().includes(event.target);
 			if (!panelAnimation && !trigger?.contains(event.target) && !panels().some(panel => panel.contains(event.target))) return;
 			const s = event.target?.nodeType === 1 ? getComputedStyle(event.target) : null;
+			const key = describe(event.target) + ':' + (event.propertyName || event.animationName);
+			if (event.type.endsWith('start') && s && (event.propertyName || s.animationIterationCount !== 'infinite')
+				&& !/spin|spinner|loader|loading|progress|skeleton|shimmer|pulse/i.test(key)) active.add(key);
+			if (event.type.endsWith('end') || event.type.endsWith('cancel')) active.delete(key);
 			record.events.push({ type: event.type, panelAnimation, property: event.propertyName, name: event.animationName, target: describe(event.target), t: Math.round(performance.now() - record.start),
 				duration: s ? (event.type.startsWith('transition') ? s.transitionDuration : s.animationDuration) : undefined, iterations: s?.animationIterationCount });
 		};
-		for (const type of ['transitionrun', 'transitionend', 'animationstart', 'animationend']) document.addEventListener(type, record.listener, true);
+		record.types = ['transitionrun', 'transitionstart', 'transitionend', 'transitioncancel', 'animationstart', 'animationend', 'animationcancel'];
+		for (const type of record.types) document.addEventListener(type, record.listener, true);
 		let last = performance.now();
+		let measuring = false;
 		const tick = now => {
 			if (record.stopped) return;
-			if (record.clickedAt != null && record.frames.length < 400) record.frames.push(now - last);
+			// Only intervals starting inside the control's own animation count.
+			// Ignore pre-click scrolling, background tabs and post-animation work.
+			if (measuring && !document.hidden && record.frames.length < 400) record.frames.push(now - last);
+			measuring = active.size > 0 && !document.hidden;
 			if (record.waitingForPanel) {
 				if (panels().some(displayed)) record.waitingForPanel = false;
 				else record.hiddenMs = Math.max(0, Math.round(now - record.clickedAt));
@@ -153,7 +163,7 @@ async function inspect(page, id) {
 		record.stopped = true;
 		record.observer.disconnect();
 		document.removeEventListener('click', record.onClick, true);
-		for (const type of ['transitionrun', 'transitionend', 'animationstart', 'animationend']) document.removeEventListener(type, record.listener, true);
+		for (const type of record.types) document.removeEventListener(type, record.listener, true);
 		const trigger = document.querySelector(`[data-qase-trigger="${id}"]`);
 		const vw = innerWidth, vh = innerHeight;
 		const describe = node => node?.nodeType === 1 ? (node.id ? `#${node.id}` : `${node.tagName.toLowerCase()}${node.classList?.length ? '.' + [...node.classList].slice(0, 2).join('.') : ''}`) : '';
@@ -180,7 +190,7 @@ async function inspect(page, id) {
 			expandedAfter: trigger?.getAttribute('aria-expanded'), triggerPresent: Boolean(trigger),
 			region: region ? { x: Math.round(region.left + scrollX), y: Math.round(region.top + scrollY), width: Math.round(region.width), height: Math.round(region.height), left: region.left, right: region.right, top: region.top, bottom: region.bottom } : null,
 			regionSelector: describe(main), regionText: (main?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 80),
-			events: record.events, frames: record.frames.slice(2), hiddenMs: record.hiddenMs ?? 0
+			events: record.events, frames: record.frames, hiddenMs: record.hiddenMs ?? 0
 		};
 		if (main) {
 			const s = getComputedStyle(main);
@@ -233,6 +243,40 @@ const seconds = value => {
 };
 const LAYOUT_PROPERTIES = /^(width|height|top|left|right|bottom|margin|padding|max-height|max-width|min-height)/;
 
+export function frameTiming(frames) {
+	const slow = frames.filter(ms => ms > 50).length;
+	const worst = Math.max(0, ...frames);
+	return { count: frames.length, slow, worst: Math.round(worst), suspect: slow >= 4 || worst > 150 };
+}
+
+// Repeat only a known disclosure, from its original closed state. Never
+// replay arbitrary buttons, links, submissions or a changed control.
+async function remeasure(page, trigger, browser, reload, url, limit, deadline) {
+	if (trigger.tag !== 'button' || trigger.expanded !== 'false' || !trigger.selector.startsWith('#')
+		|| Date.now() + 5000 >= deadline) return;
+	await reload();
+	if (page.url() !== url || Date.now() + 3000 >= deadline) return;
+	const matches = (await findTriggers(page, limit + 12)).filter(t => t.selector === trigger.selector
+		&& t.label === trigger.label && t.controls === trigger.controls && t.expanded === 'false' && t.tag === 'button');
+	if (matches.length !== 1) return;
+	const id = matches[0].id;
+	const control = page.locator('[data-qase-trigger="' + id + '"]');
+	if (!await control.evaluate(el => !el.form && !el.closest('form,a,[contenteditable=true]') && !el.hasAttribute('formaction')
+		&& el.getAttribute('aria-expanded') === 'false' && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1)) return;
+	const before = browser.blocked?.() ?? {};
+	if (!await arm(page, id)) return;
+	await browser.interact(async () => {
+		if (browser.activate) await browser.activate(control, { timeout: 2000 });
+		else await control.click({ timeout: 2000 });
+		await page.waitForTimeout(1500);
+	});
+	const result = await inspect(page, id);
+	const after = browser.blocked?.() ?? {};
+	if (page.url() !== url || result?.expandedAfter !== 'true' || !result.frames.length
+		|| after.write_blocked !== before.write_blocked || after.offsite_navigation !== before.offsite_navigation) return;
+	return frameTiming(result.frames);
+}
+
 async function regionVisible(page, selector) {
 	if (!selector) return false;
 	return page.evaluate(selector => {
@@ -253,6 +297,7 @@ async function regionVisible(page, selector) {
 export async function testInteractions(page, { url, viewport, browser, reload, save, limit = 8, deadline = Infinity, seen, loaders = true, touch = /mobile|tablet|phone|ipad|iphone|android/i.test(String(viewport)) }) {
 	const out = [];
 	const filmstrips = [];
+	const timings = [], suspects = [];
 	let tested = 0;
 	let leakChecks = 0;
 	// seen: controls already tested on an earlier page at this viewport (the shared header,
@@ -389,13 +434,13 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 				expected: 'Menus and panels respond within about 300 ms.' });
 		}
 		const layoutAnimated = [...new Set(starts.filter(event => event.property && LAYOUT_PROPERTIES.test(event.property) && seconds(event.duration) >= 0.15).map(event => `${event.target} (${event.property})`))];
-		const gaps = result.frames.filter(gap => gap > 50);
-		const worstGap = Math.max(0, ...result.frames);
-		if (starts.length && (gaps.length >= 4 || worstGap > 150)) {
-			add('janky_animation', { severity: 'medium', confidence: layoutAnimated.length ? 0.7 : 0.5, title: `"${trigger.label}" animation stutters`,
-				actual: `During the animation ${gaps.length} frames took longer than 50 ms (worst ${Math.round(worstGap)} ms) instead of ~16 ms.${layoutAnimated.length ? ` Layout properties are animated: ${layoutAnimated.slice(0, 3).join(', ')}.` : ''}`,
-				expected: 'Animations run at a steady 60 fps.' });
-		} else if (layoutAnimated.length) {
+		if (starts.length && result.frames.length) {
+			const timing = frameTiming(result.frames);
+			const name = viewport + ' · ' + trigger.label;
+			timings.push(name + ': ' + timing.count + ' animation intervals, ' + timing.slow + ' over 50 ms, worst ' + timing.worst + ' ms.');
+			if (timing.suspect) suspects.push({ trigger, timing, name, add });
+		}
+		if (layoutAnimated.length) {
 			add('layout_animation', { category: 'performance', severity: 'low', confidence: 0.7, title: `"${trigger.label}" animates layout properties`,
 				actual: `Animated layout properties: ${layoutAnimated.slice(0, 4).join(', ')}. These force layout every frame and stutter on slower devices.`,
 				expected: 'Animations use transform and opacity.' });
@@ -476,7 +521,20 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 		}
 	}
 	for (const key of testedKeys) seen?.add(key);
-	return { candidates: out, tested, filmstrips };
+	let timingGap;
+	for (const { trigger, timing, name, add } of suspects) {
+		const repeat = await remeasure(page, trigger, browser, reload, url, limit, deadline).catch(() => undefined);
+		if (!repeat) {
+			timingGap = 'An animation delay could not be safely rechecked without screenshots.';
+			timings.push(name + ': ' + timingGap);
+			continue;
+		}
+		timings.push(name + ': repeat without screenshots, worst ' + repeat.worst + ' ms. ' + (repeat.suspect ? 'Delay reproduced.' : 'Delay did not reproduce.'));
+		if (repeat.suspect) add('janky_animation', { severity: 'medium', confidence: 0.85, title: '“' + trigger.label + '” animation stutters',
+			actual: 'Slow animation frames reproduced on two openings. Worst interval ' + timing.worst + ' ms with captures and ' + repeat.worst + ' ms without captures.',
+			expected: 'The control animates smoothly without repeated frame stalls.' });
+	}
+	return { candidates: out, tested, filmstrips, timings, timingGap };
 }
 
 /** Desktop-only: hover navigation items that own a submenu. */

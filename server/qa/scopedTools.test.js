@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { refineWithReasoner } from './report.js';
+import { checkedSummary, refineWithReasoner } from './report.js';
 import { choosePageTool } from './pageTools.js';
 import { scopedRequest, scopedScenarios, scopedOutcome, standardChecks, prioritizePageTools } from './scopedTools.js';
 
@@ -134,6 +134,19 @@ test('one confirmed finding explains multiple failed keyboard checks without sen
 	assert.equal((await reply('Verified on three pages.')).summary, 'Verified on three pages.');
 });
 
+test('a summary cannot undercount unresolved checks after a partial navigation run', async () => {
+	const checks = ['navigation', 'keyboard', 'page_audit'].flatMap((unit, i) =>
+		Array.from({ length: [6, 3, 2][i] }, () => ({ unit, state: 'inconclusive' })));
+	const review = async summary => (await refineWithReasoner({ target: url, checks, findings: [],
+		models: { reasonerAvailable: () => true, json: async () => ({ summary }) }
+	})).summary;
+	for (const count of ['9 checks are unresolved', '9 inconclusive checks', '9 checks were inconclusive']) {
+		assert.match(await review(count), /11 were inconclusive/);
+	}
+	assert.equal(await review('11 checks are unresolved.'), '11 checks are unresolved.');
+	assert.equal(await review('6 navigation checks were inconclusive.'), '6 navigation checks were inconclusive.');
+});
+
 test('the report distinguishes link clicks from distinct URL requests', async () => {
 	const coverage = { navigationClicks: 4, linksChecked: 3 };
 	const checks = [{ unit: 'navigation', state: 'inconclusive' }];
@@ -144,6 +157,18 @@ test('the report distinguishes link clicks from distinct URL requests', async ()
 	const result = await refineWithReasoner({ models, target: url, findings: [], coverage, checks });
 	assert.match(result.summary, /4 navigation controls.*3 distinct URLs/);
 	assert.doesNotMatch(result.summary, /Only 3 links/);
+});
+
+test('a failed fragment, a successful HTTP request and an unverified animation remain separate', () => {
+	const checks = [{ unit: 'navigation', state: 'passed', navigation: { controls: [{ actual: '/ok', verdict: 'passed' }] } },
+		{ unit: 'interactions', state: 'inconclusive', reason: 'Animation timing inconclusive' },
+		{ unit: 'page_audit', tested: 1, state: 'failed' }];
+	const summary = checkedSummary(checks, [{ title: 'Missing #example section' }], { pages: 1, linksChecked: 1, visualReviews: 0 });
+	assert.match(summary, /1 passed, 1 failed and 1 was inconclusive/);
+	assert.match(summary, /Missing #example section/);
+	assert.match(summary, /Review 1 interaction check/);
+	assert.match(summary, /Browser page audits ran/);
+	assert.doesNotMatch(summary, /could not confirm|no broken links|Review 1 navigation/i);
 });
 
 test('a paired JEV choice produces two separate dispatches and rechecks scope for the second', async () => {

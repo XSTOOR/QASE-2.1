@@ -25,17 +25,19 @@ async function withPage(ctx, url, options, work) {
 async function keyboard(ctx, scenario) {
 	const candidates = [];
 	const evidence = [];
+	let inconclusive;
 	let tested = 0;
 	for (const url of scenario.targets) {
 		if (!timeLeft(ctx)) break;
-		await withPage(ctx, url, {}, async page => {
+		await withPage(ctx, url, {}, async (page, log) => {
+			const main = page.getByRole('main');
+			const before = await main.count();
 			const structure = await page.evaluate(() => {
 				const levels = [...document.querySelectorAll('h1, h2, h3, h4, h5, h6')].map(h => Number(h.tagName[1]));
 				let skip;
 				for (let i = 1; i < levels.length; i++) if (levels[i] - levels[i - 1] > 1) { skip = `h${levels[i - 1]} → h${levels[i]}`; break; }
-				const navLinks = document.querySelectorAll('nav a, header a').length;
 				const focusables = [...document.querySelectorAll('a[href], button, input:not([type=hidden]), select, textarea, [tabindex]:not([tabindex="-1"])')].filter(el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }).length;
-				return { h1: levels.filter(level => level === 1).length, skip, main: Boolean(document.querySelector('main, [role=main]')), navLinks, focusables };
+				return { h1: levels.filter(level => level === 1).length, skip, documentId: performance.timeOrigin, focusables };
 			});
 			await page.mouse.click(1, 1).catch(() => {});
 			const stops = [];
@@ -47,26 +49,55 @@ async function keyboard(ctx, scenario) {
 					const s = getComputedStyle(el);
 					const ring = (s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) > 0) || (s.boxShadow && s.boxShadow !== 'none');
 					const id = el.id ? `#${el.id}` : '';
-					return { tag: el.tagName.toLowerCase(), key: `${el.tagName.toLowerCase()}${id}:${(el.innerText || el.getAttribute('aria-label') || el.name || '').trim().slice(0, 40)}`, href: el.getAttribute('href') ?? '', ring, text: (el.innerText || '').trim().slice(0, 40) };
+					const inNav = Boolean(el.closest('nav, header, [role=navigation], [role=banner]'));
+					const linkIndex = inNav && el.matches('a[href]') ? Array.prototype.indexOf.call(document.links, el) : -1;
+					return { inNav, linkIndex, tag: el.tagName.toLowerCase(), key: `${el.tagName.toLowerCase()}${id}:${(el.innerText || el.getAttribute('aria-label') || el.name || '').trim().slice(0, 40)}`, href: el.getAttribute('href') ?? '', ring, text: (el.innerText || '').trim().slice(0, 40) };
 				}).catch(() => ({ tag: 'body' })));
 			}
+			// A hidden <main> isn't a landmark for assistive technology. Allow
+			// late hydration, then compare the same loaded document across Tab.
+			if (!before && timeLeft(ctx)) await main.first().waitFor({ state: 'attached', timeout: Math.max(1, Math.min(700, ctx.deadline - Date.now())) }).catch(() => {});
+			const after = await main.count();
+			const ready = await page.evaluate(id => performance.timeOrigin === id && document.readyState === 'complete'
+				&& document.body.innerText.trim().length > 0 && !document.querySelector('[aria-busy="true"], [aria-modal="true"]'), structure.documentId);
+			const status = log?.mainResponse?.status;
+			const verifiedMissing = !before && !after && ready && page.url() === url && status >= 200 && status < 300
+				&& timeLeft(ctx) && !await ctx.isSignInPage?.(page);
+			if (!after && !verifiedMissing) inconclusive = 'Could not confirm the main landmark on a stable, loaded page.';
 			tested++;
 			const reached = new Set(stops.filter(stop => stop.tag !== 'body').map(stop => stop.key));
-			evidence.push(`${pathOf(url)}: ${reached.size} distinct Tab stops of ${structure.focusables} focusable elements; h1×${structure.h1}; main landmark ${structure.main ? 'present' : 'missing'}.`);
+			evidence.push(`${pathOf(url)}: ${reached.size} distinct Tab stops of ${structure.focusables} focusable elements; h1×${structure.h1}; main landmark ${after ? 'present' : verifiedMissing ? 'missing' : 'unverified'}.`);
 			const base = { url, viewport: ctx.profile.name, category: 'accessibility' };
 			if (structure.focusables > 2 && !reached.size) candidates.push(candidate({ ...base, detector: 'keyboard.no_focus', severity: 'high', confidence: 0.8, title: 'Keyboard users cannot reach any control', actual: `Pressing Tab ${stops.length} times never focused an element, although ${structure.focusables} focusable elements are visible.`, expected: 'Tab moves focus through the page\'s controls.', steps: [`Open ${url}`, 'Press Tab repeatedly'], data: { key: url } }));
 			const tail = stops.slice(-8).map(stop => stop.key);
 			if (structure.focusables > 4 && tail.length === 8 && new Set(tail).size === 1 && tail[0]) candidates.push(candidate({ ...base, detector: 'keyboard.trap', severity: 'high', confidence: 0.75, title: 'Keyboard focus gets trapped', actual: `Focus stayed on ${tail[0]} for the last 8 Tab presses.`, expected: 'Tab keeps moving through the page.', steps: [`Open ${url}`, 'Press Tab 20+ times'], data: { key: url } }));
 			const focused = stops.filter(stop => stop.tag !== 'body');
+			// Count the actual Tab path before content. Hidden mobile menus, repeated
+			// focus cycles and non-link controls must not inflate this threshold.
+			const navigation = new Set();
+			for (const stop of stops) {
+				if (!stop.inNav) break;
+				if (stop.linkIndex >= 0) navigation.add(stop.linkIndex);
+			}
+			evidence.push(`Tab reached ${navigation.size} navigation links before content.`);
 			const invisible = focused.filter(stop => !stop.ring);
 			if (focused.length >= 4 && invisible.length / focused.length > 0.6) candidates.push(candidate({ ...base, detector: 'keyboard.focus_invisible', severity: 'medium', confidence: 0.55, title: 'Keyboard focus is not visible on most controls', actual: `${invisible.length} of ${focused.length} focused controls showed no outline or focus ring (e.g. ${invisible.slice(0, 3).map(stop => stop.key).join(', ')}).`, expected: 'Every focused control shows a visible focus indicator (WCAG 2.4.7).', steps: [`Open ${url}`, 'Press Tab and watch the focused control'], data: { key: url } }));
 			if (!structure.h1) candidates.push(candidate({ ...base, detector: 'keyboard.no_h1', severity: 'low', confidence: 0.7, title: 'Page has no main heading (h1)', actual: 'No h1 element on the page.', expected: 'One h1 names the page for screen-reader users.', steps: [`Open ${url}`], data: { key: url } }));
 			if (structure.skip) candidates.push(candidate({ ...base, detector: 'keyboard.heading_skip', severity: 'low', confidence: 0.6, title: 'Heading levels are skipped', actual: `Heading order jumps ${structure.skip}.`, expected: 'Heading levels increase one step at a time.', steps: [`Open ${url}`], data: { key: `${url}|${structure.skip}` } }));
-			if (!structure.main) candidates.push(candidate({ ...base, detector: 'keyboard.no_main', severity: 'low', confidence: 0.6, title: 'Page has no main landmark', actual: 'No <main> or role="main" element.', expected: 'A main landmark lets assistive technology jump to the content.', steps: [`Open ${url}`], data: { key: url } }));
-			if (structure.navLinks > 8 && focused[0] && !String(focused[0].href).startsWith('#')) candidates.push(candidate({ ...base, detector: 'keyboard.no_skip_link', severity: 'low', confidence: 0.5, title: 'No skip link before a long navigation', actual: `The first Tab stop is "${focused[0].key}", followed by ${structure.navLinks} navigation links.`, expected: 'A "Skip to content" link is the first Tab stop.', steps: [`Open ${url}`, 'Press Tab once'], data: { key: url } }));
+			if (verifiedMissing) {
+				const proof = `HTTP ${status}. Accessible main landmarks before Tab: ${before}. After ${stops.length} Tab presses: ${after}.`;
+				evidence.push(proof);
+				candidates.push(candidate({ ...base, detector: 'keyboard.no_main', severity: 'low', confidence: 1,
+					title: 'Page has no main landmark', actual: 'The browser exposed no main landmark before or after keyboard navigation.',
+					expected: 'A main landmark lets assistive technology jump to the content.', evidence: proof,
+					steps: [`Open ${url}`, 'Inspect the main role before and after tabbing through the page.'],
+					fix: 'Expose the primary content in a visible <main> element or a region with role="main".',
+					data: { key: url, landmark: { before, after, status, stableDocument: true, tabs: stops.length } } }));
+			}
+			if (navigation.size > 8 && !String(focused[0].href).startsWith('#')) candidates.push(candidate({ ...base, detector: 'keyboard.no_skip_link', severity: 'low', confidence: 0.5, title: 'No skip link before a long navigation', actual: `Tab reached ${navigation.size} navigation links before content, starting at "${focused[0].key}".`, expected: 'A "Skip to content" link is the first Tab stop.', steps: [`Open ${url}`, 'Press Tab through the navigation'], data: { key: url } }));
 		});
 	}
-	return { candidates, tested, evidence };
+	return { candidates, tested, evidence, inconclusive };
 }
 
 /** Back/forward: walking three pages and back again lands on the right URLs. */
@@ -598,6 +629,7 @@ async function search(ctx, scenario) {
 async function darkMode(ctx, scenario, { auditPage }) {
 	const candidates = [];
 	const evidence = [];
+	let inconclusive;
 	for (const url of scenario.targets) {
 		if (!timeLeft(ctx)) break;
 		await withPage(ctx, url, { colorScheme: 'dark' }, async (page, log) => {
@@ -609,12 +641,13 @@ async function darkMode(ctx, scenario, { auditPage }) {
 			}).catch(() => false);
 			if (!adapts) { evidence.push(`${pathOf(url)}: no dark colour scheme; the page renders as in light mode.`); return; }
 			const result = await auditPage(page, { url, viewport: ctx.profile.name, touch: ctx.profile.hasTouch, log, save: ctx.save });
+			inconclusive ??= result.visualGap;
 			const contrast = result.candidates.filter(item => item.detector === 'page.low_contrast');
 			evidence.push(`${pathOf(url)}: dark scheme active; ${contrast.length} low-contrast text group(s).`);
 			for (const item of contrast) candidates.push({ ...item, detector: 'scheme.dark_low_contrast', title: `In dark mode: ${item.title}`, fingerprint: `${item.fingerprint}|dark`, steps: ['Set the system to dark mode', ...(item.steps ?? [])] });
 		});
 	}
-	return { candidates, tested: scenario.targets.length, evidence };
+	return { candidates, tested: scenario.targets.length, evidence, inconclusive };
 }
 
 export const EXECUTORS = { keyboard, history, persistence, offline, slow_network: slowNetwork, performance, memory, storage, seo, pwa, i18n, media, permissions, websocket, authz, roles, search, dark_mode: darkMode };

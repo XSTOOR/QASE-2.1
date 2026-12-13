@@ -18,16 +18,17 @@ export function pageAudit(options = {}) {
 	const doc = document.documentElement;
 	const MAX_ITEMS = 700;
 
-	const cssPath = element => {
+	const cssPath = element => elementPath(element, false);
+	const elementPath = (element, structural) => {
 		if (!element || element.nodeType !== 1) return '';
 		if (element.id && document.querySelectorAll(`#${CSS.escape(element.id)}`).length === 1) return `#${CSS.escape(element.id)}`;
 		const parts = [];
 		let node = element;
-		while (node && node.nodeType === 1 && parts.length < 5 && node !== document.body) {
+		while (node && node.nodeType === 1 && parts.length < (structural ? 40 : 5) && node !== document.body) {
 			let part = node.tagName.toLowerCase();
 			if (node.id && document.querySelectorAll(`#${CSS.escape(node.id)}`).length === 1) { parts.unshift(`#${CSS.escape(node.id)}`); break; }
 			const classes = [...node.classList].filter(name => /^[A-Za-z_-][\w-]{0,40}$/.test(name) && !/^(is|has)-/.test(name)).slice(0, 2);
-			if (classes.length) part += `.${classes.map(CSS.escape).join('.')}`;
+			if (!structural && classes.length) part += `.${classes.map(CSS.escape).join('.')}`;
 			const parent = node.parentElement;
 			if (parent) {
 				const same = [...parent.children].filter(child => child.tagName === node.tagName);
@@ -36,6 +37,7 @@ export function pageAudit(options = {}) {
 			parts.unshift(part);
 			node = parent;
 		}
+		if (structural && node === document.body) parts.unshift('body');
 		return parts.join(' > ');
 	};
 	const label = element => String(element?.getAttribute?.('aria-label') || element?.innerText || element?.value || element?.alt || element?.title || element?.getAttribute?.('placeholder') || '')
@@ -87,6 +89,44 @@ export function pageAudit(options = {}) {
 	for (const [element, rects] of textByParent) items.push({ element, rects, kind: 'text' });
 	// Clipping, contrast and content checks also cover text inside controls.
 	const allText = [...textByParent.keys(), ...textInControls];
+	const moving = new Set((document.getAnimations?.() ?? []).filter(a => a.playState === 'running'
+		&& Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a => a.effect.target));
+	function inTransition(element) {
+		if (!moving.size) return false;
+		for (let node = element; node; node = node.parentElement) if (moving.has(node)) return true;
+		return false;
+	}
+	// Range includes the font's unused ascent and descent. Narrow only the
+	// vertical extent of a single, measurable run. Keep the original geometry
+	// for wrapping, transforms, mixed fonts and actual overflow clipping.
+	const inkCache = new Map();
+	const visualEvidence = [];
+	let context;
+	function ink(element, rect) {
+		if (inkCache.has(element)) return inkCache.get(element);
+		inkCache.set(element, rect);
+		const s = style(element);
+		if (element.childNodes.length !== 1 || textByParent.get(element)?.length !== 1 || s.writingMode !== 'horizontal-tb'
+			|| s.textTransform !== 'none' || s.textShadow !== 'none' || s.textDecorationLine !== 'none'
+			|| parseFloat(s.webkitTextStrokeWidth) > 0 || document.fonts?.status === 'loading') return rect;
+		for (let node = element; node; node = node.parentElement) {
+			const css = style(node);
+			if (css.transform !== 'none' && !/^matrix\(1, 0, 0, 1, /.test(css.transform)
+				|| css.rotate && css.rotate !== 'none' || css.scale && css.scale !== 'none') return rect;
+		}
+		context ??= document.createElement('canvas').getContext('2d');
+		if (!context) return rect;
+		context.font = [s.fontStyle, s.fontWeight, s.fontSize, s.fontFamily].join(' ');
+		context.letterSpacing = s.letterSpacing === 'normal' ? '0px' : s.letterSpacing;
+		const m = context.measureText(element.innerText);
+		if (Math.abs(m.width - rect.width) > 3 || !(Math.abs(m.fontBoundingBoxAscent + m.fontBoundingBoxDescent - rect.height) <= 2)) return rect;
+		const baseline = rect.top + m.fontBoundingBoxAscent;
+		const top = baseline - m.actualBoundingBoxAscent - 1, bottom = baseline + m.actualBoundingBoxDescent + 1;
+		if (!(bottom > top && top >= rect.top && bottom <= rect.bottom)) return rect;
+		const bounds = { top, bottom, height: bottom - top, left: rect.left, right: rect.right, width: rect.width };
+		inkCache.set(element, bounds);
+		return bounds;
+	}
 	const controls = [...document.querySelectorAll('a[href],button,input:not([type=hidden]),select,textarea,[role=button],[role=link],[tabindex]:not([tabindex="-1"]),summary')]
 		.filter(element => visible(element) && !hiddenFromUsers(element));
 	for (const element of controls.slice(0, 400)) items.push({ element, rects: [element.getBoundingClientRect()], kind: 'control' });
@@ -162,6 +202,15 @@ export function pageAudit(options = {}) {
 				}
 				reported.add(key);
 				if (upper.kind === 'text' && lower.kind === 'text' && !opaque) {
+					if (options.unsettled && (inTransition(a.element) || inTransition(b.element))) continue;
+					if (a.rects.length === 1 && b.rects.length === 1) {
+						const first = ink(a.element, a.rects[0]), second = ink(b.element, b.rects[0]);
+						const gap = Math.max(first.top, second.top) - Math.min(first.bottom, second.bottom);
+						if (gap >= 0) {
+							visualEvidence.push(`“${label(a.element).slice(0, 25)}” and “${label(b.element).slice(0, 25)}” have ${Math.floor(gap)}px between glyph bounds despite overlapping line boxes.`);
+							continue;
+						}
+					}
 					add({ kind: 'text_overlap', severity: 'high', confidence: 0.9,
 						title: 'Text overlaps other text',
 						actual: `"${label(a.element).slice(0, 50)}" and "${label(b.element).slice(0, 50)}" are drawn on top of each other, so both are hard to read.`,
@@ -213,6 +262,7 @@ export function pageAudit(options = {}) {
 	// ---------- Clipped text and text spilling out of its box ----------
 	let clipped = 0;
 	for (const element of allText) {
+		if (options.unsettled && inTransition(element)) continue;
 		const rects = textByParent.get(element) ?? [...element.getClientRects()];
 		if (clipped >= 12) break;
 		const s = style(element);
@@ -234,6 +284,13 @@ export function pageAudit(options = {}) {
 		if (boxed && box.width > 10 && box.height > 10) {
 			const spill = rects.some(r => r.right > box.right + 4 || r.left < box.left - 4 || r.bottom > box.bottom + 4);
 			if (spill) {
+				if (rects.length === 1) {
+					const bounds = ink(element, rects[0]);
+					if (bounds !== rects[0] && bounds.top >= box.top && bounds.bottom <= box.bottom && bounds.left >= box.left - 1 && bounds.right <= box.right + 1) {
+						visualEvidence.push(`“${label(element).slice(0, 35)}” fits its ${Math.round(box.height)}px box. Measured glyph height with rounding allowance: ${Math.ceil(bounds.height)}px.`);
+						continue;
+					}
+				}
 				clipped++;
 				add({ kind: 'text_overflow_box', severity: 'medium', confidence: 0.7,
 					title: `Text spills outside its box: "${label(element).slice(0, 50)}"`,
@@ -491,6 +548,7 @@ export function pageAudit(options = {}) {
 	};
 	const lowContrast = [];
 	for (const element of allText.slice(0, 400)) {
+		if (options.unsettled && inTransition(element)) continue;
 		const s = style(element);
 		const fg = parseColor(s.color);
 		const bg = background(element);
@@ -503,14 +561,16 @@ export function pageAudit(options = {}) {
 		const ratio = (Math.max(luminance(fg), luminance(bg)) + 0.05) / (Math.min(luminance(fg), luminance(bg)) + 0.05);
 		const size = parseFloat(s.fontSize), bold = Number(s.fontWeight) >= 700;
 		const required = size >= 24 || size >= 18.66 && bold ? 3 : 4.5;
-		if (ratio < required - 0.05) lowContrast.push({ element, ratio, required });
+		if (ratio < required) lowContrast.push({ element, ratio, required, opaque: fg.a === 1 && bg.a === 1 && faded === 1 });
 	}
 	if (lowContrast.length) add({ kind: 'low_contrast', severity: lowContrast.some(item => item.ratio < 3) ? 'medium' : 'low', confidence: 0.8,
 		title: `${lowContrast.length} text element${lowContrast.length === 1 ? ' has' : 's have'} insufficient colour contrast`,
 		actual: `Examples: ${lowContrast.slice(0, 4).map(item => `"${label(item.element).slice(0, 30)}" ${item.ratio.toFixed(2)}:1 (needs ${item.required}:1)`).join('; ')}.`,
 		expected: 'Body text has at least 4.5:1 contrast and large text 3:1 (WCAG 1.4.3).', selector: cssPath(lowContrast[0].element),
 		examples: lowContrast.slice(0, 8).map(item => cssPath(item.element)), rect: toPage(lowContrast[0].element.getBoundingClientRect()), key: 'low_contrast',
-		measurements: lowContrast.slice(0, 6).map(item => ({ selector: cssPath(item.element), label: label(item.element).slice(0, 30), ratio: Math.round(item.ratio * 100) / 100, required: item.required })) });
+		measurements: lowContrast.slice(0, 6).map(({ element, ratio, required, opaque }) => ({
+			selector: elementPath(element, true), label: label(element), ratio, required, opaque
+		})) });
 
 	// ---------- Content defects ----------
 	const bodyText = document.body?.innerText ?? '';
@@ -578,7 +638,7 @@ export function pageAudit(options = {}) {
 		links: [...document.querySelectorAll('a[href]')].map(anchor => ({ href: anchor.href, text: label(anchor), rel: anchor.rel, target: anchor.target })).slice(0, 400),
 		blankTargets: [...document.querySelectorAll('a[target=_blank]')].filter(anchor => !/noopener|noreferrer/i.test(anchor.rel) && anchor.href.startsWith('http') && new URL(anchor.href).origin !== location.origin).length
 	};
-	return { issues, metrics };
+	return { issues, metrics, visualEvidence: visualEvidence.slice(0, 12) };
 }
 
 /**

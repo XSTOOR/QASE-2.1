@@ -438,7 +438,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		if (screen.width !== viewport.width || screen.height !== viewport.height) onScreenMismatch({ viewport, screen });
 	}
 
-	async function goto(page, url, log, { timeoutMs = 30000, quietMs } = {}) {
+	async function goto(page, url, log, { timeoutMs = 30000, quietMs, restoringLinks = false } = {}) {
 		let response;
 		try {
 			const requested = new URL(url);
@@ -459,7 +459,9 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 			if (log) log.navigationError = String(error.message).split('\n')[0].slice(0, 300);
 			throw error;
 		}
-		await settle(page, { ...(quietMs ? { quietMs } : {}), load: true });
+		// A navigation worker waits for the original anchor to be actionable.
+		// Analytics and font requests on the source needn't delay that check.
+		if (!restoringLinks) await settle(page, { ...(quietMs ? { quietMs } : {}), load: true });
 		await inspectScreen(page);
 		if (log && response) {
 			let headers = {};

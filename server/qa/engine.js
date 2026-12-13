@@ -34,6 +34,8 @@ import { createQaBrowser, primaryProfile, VIEWPORTS } from './browser.js';
 import { requestedWorkflow, workflowScenario, workflowInstructions, verifyWorkflow, workflowOutcome, savesData } from './workflow.js';
 import { createQaModels, qaModelSettings } from './models.js';
 import { choosePageTool, navigationSections } from './pageTools.js';
+import { finishNavigation, navigationSnapshot } from './navigationTool.js';
+import { applyCardReviews, cardConflicts, reviewNavigationIntent } from './navigationIntent.js';
 import { scopedRequest, scopedScenarios, scopedAdapters, scopedOutcome, scopedCoverage, standardChecks, prioritizePageTools } from './scopedTools.js';
 import { candidate, severityRank } from './findings.js';
 import { auditPage } from './detectors/page.js';
@@ -94,7 +96,7 @@ const label = id => STAGES.find(([key]) => key === id)?.[1] ?? id;
 const PAGE_MIN_MS = 50_000;
 const TIMING_UNITS = new Set(['page_audit', 'performance', 'memory', 'slow_network', 'offline']);
 const FIRST_PAGE_MIN_MS = 90_000;
-const UNIT_WEIGHT = { explore: 4, interactions: 3, ui_map: 4, viewports: 2, forms: 2, search: 2, visual: 2 };
+const UNIT_WEIGHT = { explore: 4, interactions: 3, ui_map: 4, navigation: 3, viewports: 2, forms: 2, search: 2, visual: 2 };
 // The least time a check needs to be worth starting (it still stops at the run's end).
 const UNIT_FLOOR_MS = { explore: 45_000, interactions: 30_000, ui_map: 45_000, viewports: 20_000, forms: 20_000, search: 20_000 };
 // Checks that take a few seconds. A page runs them first, so a slow check (mapping
@@ -102,6 +104,15 @@ const UNIT_FLOOR_MS = { explore: 45_000, interactions: 30_000, ui_map: 45_000, v
 // grace when the page's time is up: they are what usually showed up as coverage gaps.
 const QUICK_UNITS = new Set(['media', 'keyboard', 'dom_idle', 'reduced_motion', 'dark_mode', 'websocket', 'hover']);
 const QUICK_GRACE_MS = 25_000;
+
+// The page budget includes the next viewport and supplemental checks. A
+// minimum useful slice must never consume the last seconds they still need.
+export function pageCheckSlice(check, pending, left) {
+	const weight = item => UNIT_WEIGHT[item.unit] ?? 1;
+	const total = pending.reduce((sum, item) => sum + weight(item), 0) || 1;
+	const share = Math.max(UNIT_FLOOR_MS[check.unit] ?? 15_000, left * weight(check) / total);
+	return check.scoped && pending.length > 1 ? Math.min(share, left * 0.6) : share;
+}
 const UNIT_LABEL = scenario => String(scenario.title ?? scenario.unit).replace(/ — .*$/, '');
 
 const plural = (count, word, many = `${word}s`) => `${count} ${count === 1 ? word : many}`;
@@ -586,7 +597,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	 * light: the quick map of a page-by-page run — status, features, sign-in form and
 	 * links only; the page's checks run later when its turn comes (page_audit).
 	 */
-	async function auditInto(url, { discoveredBy, depth = 0, from, frontier, anonymous = false, light = false } = {}) {
+	async function auditInto(url, { discoveredBy, depth = 0, from, frontier, anonymous = false, light = false, review } = {}) {
 		let page, log;
 		try {
 			({ page, log } = await openPage(url, { anonymous }));
@@ -618,6 +629,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			const result = light
 				? { candidates: [], metrics: await page.evaluate(() => ({ title: document.title, forms: document.forms.length, controls: document.querySelectorAll('button, input, select, textarea, [role=button]').length, links: [...document.querySelectorAll('a[href]')].slice(0, 400).map(anchor => ({ href: anchor.href, text: (anchor.innerText || anchor.getAttribute('aria-label') || '').trim().slice(0, 80) })) })).catch(() => ({ links: [] })) }
 				: await auditPage(page, { url: finalUrl, viewport: primary.name, touch: primary.hasTouch, log, save });
+			if (review) {
+				review.notes.push(...(result.visualEvidence ?? []));
+				review.gap ??= result.visualGap;
+			}
 			addCandidates(result.candidates);
 			// Firefox and Safari do not expose every timing API Chrome does: say which checks
 			// could not run in this browser instead of letting them pass silently.
@@ -809,6 +824,17 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	let exploreSummaries = [];
 	// What the per-page UI walks already clicked (shared sidebar/header) and reported.
 	const uiMemory = {};
+	const visitedLinks = new Set();
+	const navigationJobs = [];
+	const navigationReviews = new Map();
+	function updateNavigation({ check, selection, profile }, result) {
+		const outcome = scopedOutcome({ status: 'dispatched', selection, result }, check, profile, browser.engine, addCandidates, scoped);
+		check.evidence = outcome.evidence.map(text => redact(session.id, text.slice(0, 400)));
+		check.tested = outcome.tested;
+		check.reason = outcome.inconclusive;
+		check.state = outcome.inconclusive ? 'inconclusive' : 'passed';
+		check.endedAt = Date.now();
+	}
 	// Controls the menu/toggle check already tested, per viewport (not persisted: a Set).
 	const testedControls = {};
 	// Labels the journeys have clicked or filled, shared across journeys, so each continues where the last stopped.
@@ -858,7 +884,11 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 						priorities: plan.toolPriority?.source === 'reasoner' ? plan.toolPriority.order : undefined,
 						onSelection: ({ tool, section, checkId }) => activityLog.note('JEV selected ' + tool, section + ' · ' + pathOf(first.page),
 							{ toolName: 'qa_' + tool, scenarioId: checkId }),
-						adapters: scopedAdapters({ browser, save, dialogProof, request: scoped.navigation, isSignInPage,
+						adapters: scopedAdapters({ browser, save, dialogProof, request: scoped.navigation, isSignInPage, visitedLinks,
+							deferNavigation: scoped.standard && !state.signedIn ? job => {
+								const check = pending.find(item => item.id === job.selection.checkId);
+								if (check) navigationJobs.push({ ...job, check, profile });
+							} : undefined,
 							standardForms: scoped.standard ? async ({ runId, checkId }) => ({
 								runId, checkId, outcome: await units.forms({ targets: [first.page] }, deadline, opened)
 							}) : undefined })
@@ -876,7 +906,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					const dialog = await dialogProof(page);
 					if (dialog) return dialog;
 					const dispatch = await decision.execute();
-					if (dispatch.status === 'dispatched' && dispatch.result.outcome) {
+					if (dispatch.status === 'dispatched' && dispatch.result.outcome && !dispatch.result.controls?.length) {
 						const { runId, checkId, section, tool } = dispatch.selection;
 						const { outcome } = dispatch.result;
 						check.toolResult = { runId, checkId, tool, section, engine: browser.engine, viewport: profile.viewport };
@@ -888,6 +918,13 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 						model.addTransition(check.page, url, 'click ' + (control?.label ?? dispatch.result.label));
 					}
 					const outcome = scopedOutcome(dispatch, check, profile, browser.engine, addCandidates, scoped);
+					if (dispatch.result?.outcome) {
+						const dialog = dispatch.result.outcome;
+						return { ...dialog, evidence: [...outcome.evidence, ...dialog.evidence] };
+					}
+					if (check.unit === 'navigation' && dispatch.result?.controls && !scoped.navigation.expected && !state.signedIn) {
+						navigationReviews.set(check, { check, selection: dispatch.selection, profile });
+					}
 					if (check.unit === 'forms') state.coverage.forms += outcome.tested;
 					return outcome;
 				});
@@ -904,23 +941,27 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	const units = {
 		async page_audit(scenario) {
 			let tested = 0;
+			const review = { notes: [] };
 			for (const url of scenario.targets) {
 				const page = model.page(url);
-				const outcome = await auditInto(url, { discoveredBy: page?.discoveredBy ?? 'explore', depth: page?.depth ?? 1 });
+				const outcome = await auditInto(url, { discoveredBy: page?.discoveredBy ?? 'explore', depth: page?.depth ?? 1, review });
 				if (outcome !== 'error') tested++;
 				if (model.page(url)) model.page(url).audited = true;
 			}
-			return { tested, evidence: [`Audited ${scenario.targets.map(pathOf).join(', ')} (layout, content, accessibility, console, network${scoped ? '' : ', client-side security'}).`] };
+			return { tested, inconclusive: review.gap, evidence: [`Audited ${scenario.targets.map(pathOf).join(', ')} (layout, content, accessibility, console, network${scoped ? '' : ', client-side security'}).`, ...review.notes] };
 		},
 		async viewports(scenario, deadline) {
 			let tested = 0;
+			let inconclusive;
 			for (const profile of secondary) {
 				for (const url of scenario.targets) {
 					if (Date.now() >= deadline || stopped()) break;
 					await progress(`Checking ${pathOf(url)} on ${profile.label}`);
 					const { page, log } = await openPage(url, { profile });
 					try {
-						addCandidates((await auditPage(page, { url, viewport: profile.name, touch: profile.hasTouch, log, save })).candidates);
+						const audit = await auditPage(page, { url, viewport: profile.name, touch: profile.hasTouch, log, save });
+						addCandidates(audit.candidates);
+						inconclusive ??= audit.visualGap;
 						tested++;
 						await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
 			await browser.hideCursor(page);
@@ -931,10 +972,11 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				}
 				noteViewport(profile);
 			}
-			return { tested, evidence: [`${scenario.targets.length} key page(s) audited on ${secondary.map(profile => profile.label).join(' and ')}.`] };
+			return { tested, inconclusive, evidence: [`${scenario.targets.length} key page(s) audited on ${secondary.map(profile => profile.label).join(' and ')}.`] };
 		},
 		async interactions(scenario, deadline) {
 			let tested = 0;
+			let timingGap;
 			const evidence = [];
 			// Page by page, the phone pass runs on the two most important pages; the other
 			// pages share the same header and menus, already tested at both sizes.
@@ -959,11 +1001,13 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 						tested += result.tested;
 						filmstrips.push(...result.filmstrips);
 						evidence.push(`${pathOf(url)} (${profile.label}): ${result.tested} control(s) clicked, ${result.filmstrips.length} filmstrip(s).`);
+						evidence.push(...result.timings);
+						timingGap ??= result.timingGap;
 					} finally { await page.close().catch(() => {}); }
 				}
 			}));
 			filmstrips = filmstrips.slice(0, 8);
-			return { tested, evidence, notApplicable: tested ? undefined : 'No clickable menus, toggles or dialogs were found on this page.' };
+			return { tested, evidence, inconclusive: timingGap, notApplicable: tested ? undefined : 'No clickable menus, toggles or dialogs were found on this page.' };
 		},
 		async hover(scenario) {
 			const url = scenario.targets[0];
@@ -1543,8 +1587,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 						await persist({ checkpoint: true });
 						continue;
 					}
-					const weights = samePage.reduce((sum, item) => sum + weightOf(item), 0) || 1;
-					slice = Math.max(UNIT_FLOOR_MS[scenario.unit] ?? 15_000, pageLeft * weightOf(scenario) / weights);
+					slice = pageCheckSlice(scenario, samePage, pageLeft);
 				} else if (scenario.phase === 'workflow') {
 					// The owner's workflow: up to a third of the run, at least 4 minutes.
 					slice = Math.max(240_000, remaining * 0.35);
@@ -1564,7 +1607,9 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					? plan.scenarios.filter(item => (!scoped || item.standardCheck) && item.state === 'pending' && (item.phase ?? 'site') === (scenario.phase ?? 'site') && (scenario.phase !== 'page' || item.page === scenario.page) && (item.unit !== 'visual' || item === scenario))
 					: [scenario];
 				if (scoped && !scenario.standardCheck) {
-					ran += await runScopedCheck(scenario, Math.min(deadline, plan.pageDeadline));
+					// A scoped tool used to consume the whole page, leaving no time
+					// for the other viewport, form checks or the parallel audit group.
+					ran += await runScopedCheck(scenario, Math.min(deadline, plan.pageDeadline, Date.now() + slice));
 				} else if (group.length > 1) {
 					const groupDeadline = Math.min(deadline, scenario.phase === 'page' ? plan.pageDeadline : scenario.phase === 'site_first' ? Date.now() + Math.max(45_000, remaining * 0.15) : deadline);
 					await progress(scenario.phase === 'page' ? `Page ${plan.pagesStarted} · ${pathOf(scenario.page)}: ${plural(group.length, 'check')} side by side` : scenario.phase === 'site_first' ? `Security and site checks: ${plural(group.length, 'check')} side by side` : `Site-wide checks: ${plural(group.length, 'check')} side by side`);
@@ -1578,6 +1623,40 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				if (revision) await activityLog.note(`Plan revised (r${revision.revision})`, `+${plural(revision.added.length, 'scenario')}: ${revision.added.slice(0, 3).map(id => plan.scenarios.find(item => item.id === id)?.title ?? id).join('; ')}`, { type: 'plan', toolName: 'qa_replan' });
 				if (revision) await say(`I learned something new, so I updated the plan: +${plural(revision.added.length, 'scenario')} (${revision.added.slice(0, 3).map(id => plan.scenarios.find(item => item.id === id)?.title ?? id).join('; ')}).`, { id: `qa-replan-${revision.revision}-${state.startedAt}` });
 				await flushUsage();
+				await syncTodos();
+				await persist({ checkpoint: true });
+			}
+			if (navigationReviews.size && !stopped() && !state.signedIn && Date.now() < deadline) {
+				let processed = 0;
+				const total = navigationJobs.reduce((n, job) => n + job.pending.length, 0);
+				if (total) await progress(`Checking the remaining ${total} navigation links`);
+				const reviewReserve = models.reasonerAvailable() && settings.reasoner.maxCalls - baseModels.state.reasoner.calls >= 3
+					? Math.min(30000, Math.max(0, deadline - Date.now()) * 0.12) : 0;
+				await finishNavigation({
+					jobs: navigationJobs, session, browser, signal, parallel: options.parallel, deadline: deadline - reviewReserve,
+					async update({ check, selection, profile }, result, latest) {
+						for (const url of latest.discoveredUrls ?? []) model.addTransition(check.page, url, 'click ' + latest.label);
+						updateNavigation({ check, selection, profile }, result);
+						const count = ++processed;
+						if (count % 10 === 0) await persist({ checkpoint: true });
+						await progress(`Navigation · ${count} of ${total} remaining controls checked`);
+					}
+				});
+				const changed = await reviewNavigationIntent({
+					session, checks: navigationReviews.keys(), models, signal, deadline,
+					callsLeft: settings.reasoner.maxCalls - baseModels.state.reasoner.calls,
+					redact: value => redact(session.id, value)
+				});
+				for (const check of changed) {
+					const { runId, checkId, controls, eligible, truncated } = check.navigation;
+					updateNavigation(navigationReviews.get(check), navigationSnapshot({ runId, checkId, controls, eligible, truncated }));
+				}
+				await flushUsage();
+				for (const { check } of navigationReviews.values()) {
+					const conflicts = cardConflicts(check, session.id);
+					if (conflicts.length) scenarioContext.run(check.id, () => addCandidates(conflicts));
+					if (check.activityId && check.navigation) await activityLog.end(check.activityId, ACTIVITY_STATUS[check.state] ?? 'done', check.reason || 'Navigation verified', { outcome: check.state });
+				}
 				await syncTodos();
 				await persist({ checkpoint: true });
 			}
@@ -1644,15 +1723,18 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	const confirmedBy = new Map();
 	for (const item of result.findings) for (const id of item.scenarioIds ?? (item.scenarioId ? [item.scenarioId] : [])) confirmedBy.set(id, (confirmedBy.get(id) ?? 0) + 1);
 	for (const scenario of plan.scenarios) {
+		if (scenario.unit === 'navigation' && scenario.state === 'inconclusive') applyCardReviews(scenario, result.findings, session.id);
 		if (scenario.state !== 'failed') continue;
 		scenario.findings = confirmedBy.get(scenario.id) ?? 0;
 		if (!scenario.findings) {
 			scenario.state = scoped ? 'inconclusive' : 'passed';
-			scenario.reason = `${plural(scenario.candidates ?? 0, 'possible issue')} dismissed by verification.`;
+			const timing = result.dismissed.some(i => i.detector === 'motion.janky_animation' && i.scenarioIds?.includes(scenario.id));
+			scenario.reason = timing ? 'Animation timing was flagged but verification did not confirm a defect.'
+				: `${plural(scenario.candidates ?? 0, 'possible issue')} dismissed by verification.`;
 		}
 		else scenario.reason = `${plural(scenario.findings, 'confirmed finding')}.`;
 	}
-	const verifier = result.stats.verifiedBy?.includes('jev') ? 'JEV' : result.stats.verifiedBy?.includes('reasoner') ? 'The reasoning model' : '';
+	const verifier = result.stats.verifiedBy?.map(by => ({ browser: 'Browser checks', jev: 'JEV', reasoner: 'The reasoning model' })[by]).filter(Boolean).join(' and ');
 	await say(verifier
 		? `${verifier} checked ${plural(result.stats.merged ?? 0, 'possible issue')} (duplicates across pages and viewports merged): **${result.findings.length} confirmed** at a ${Math.round((result.stats.threshold ?? 0.7) * 100)}% threshold, ${result.dismissed.length} dismissed as false positives, test side-effects or not certain enough${result.stats.escalated ? `; ${result.stats.escalated} verdict(s) between ${Math.round((result.stats.band ?? 0.5) * 100)}% and ${Math.round((result.stats.threshold ?? 0.7) * 100)}% got the brain's second opinion` : ''}${result.stats.secondLook ? `; the brain checked ${plural(result.stats.secondLook, 'doubted visual result')} against its screenshot` : ''}.`
 		: `I grouped ${plural(result.stats.merged ?? 0, 'possible issue')} and kept the ${result.findings.length} backed by high-confidence automated checks (no model was available to verify the rest).`, { id: `qa-step-triage-${state.startedAt}` });

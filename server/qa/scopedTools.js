@@ -212,8 +212,20 @@ export function scopedAdapters(context) {
 		}
 	});
 	const documentSection = async page => await page.locator('body').isVisible() ? { document: 1 } : {};
+	const navigate = navigationAdapter(context);
 	return {
-		navigation: { inspect: inspectNavigation, execute: navigationAdapter(context) },
+		navigation: {
+			inspect: inspectNavigation,
+			async execute(selection, options) {
+				// This tab belongs to this one navigation check. Interrupt even a
+				// load/settle that doesn't accept AbortSignal, then release the tab.
+				const { signal, page } = options;
+				const close = () => { void page.close().catch(() => {}); };
+				signal.addEventListener('abort', close, { once: true });
+				try { return await navigate(selection, options); }
+				finally { signal.removeEventListener('abort', close); }
+			}
+		},
 		forms: context.standardForms ? {
 			inspect: async page => ({ document: await page.locator('form:visible').count() }),
 			execute: context.standardForms

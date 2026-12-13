@@ -183,7 +183,8 @@ export function renderResultsSummary(session, { document: doc = globalThis.docum
 			const links = create('ol', 'rs-evidence rs-links');
 			for (const control of check.controls) {
 				const status = control.verdict === 'passed' ? 'Passed' : control.verdict === 'failed' ? 'Failed' : 'Needs review';
-				const observed = [control.actual, control.status && 'HTTP ' + control.status, control.heading].filter(Boolean).join(' · ');
+				const observed = [control.actual, control.status && 'HTTP ' + control.status, control.heading,
+					control.title && control.title !== control.heading && 'Page title: ' + control.title].filter(Boolean).join(' · ');
 				const line = create('li', '', control.section + ' · ' + control.label + ' → ' + (observed || 'Destination unverified') + ' · ' + status);
 				if (control.artifactId) {
 					const shot = create('a', '', 'Screenshot');
@@ -194,6 +195,7 @@ export function renderResultsSummary(session, { document: doc = globalThis.docum
 					line.append(doc.createTextNode(' · '), shot);
 				}
 				if (control.reason) line.append(create('div', 'rs-meta', control.reason));
+				if (control.intent?.proof) line.append(create('div', 'rs-meta', 'Reviewed by ' + control.intent.model + ' · ' + control.intent.proof));
 				links.append(line);
 			}
 			body.append(create('p', 'rs-label', 'Link destinations'), links);
