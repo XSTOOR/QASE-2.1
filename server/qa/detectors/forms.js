@@ -95,8 +95,11 @@ export async function testForms(page, { url, viewport, browser, blocked, reload,
 			const activated = await browser.interact(async () => {
 				const button = page.locator(`[data-qase-form="${form.index}"] button:not([type=button]):not([type=reset]), [data-qase-form="${form.index}"] input[type=submit]`).first();
 				if (form.hasSubmit && await button.count()) {
-					await revealInLayout(button);
-					await button.click({ timeout: 8000 });
+					if (browser.activate) await browser.activate(button, { timeout: 8000 });
+					else {
+						await revealInLayout(button);
+						await button.click({ timeout: 8000 });
+					}
 				} else await page.locator(`[data-qase-field="${form.fields[0].id}"]`).press('Enter', { timeout: 8000 });
 				// Wait for a (blocked) submission or a navigation, bounded; slow machines need more than a fixed delay.
 				for (let waited = 0; waited < 3000 && blocked() === before && page.url() === startUrl; waited += 150) await page.waitForTimeout(150);

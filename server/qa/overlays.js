@@ -41,7 +41,7 @@ function blockingLayer() {
 	return { layer, choice };
 }
 
-export async function clearBlockingDialogs(page) {
+export async function clearBlockingDialogs(page, { touch = false } = {}) {
 	const blocked = 'A dialog covers the page. Close it or choose an option yourself, then retry this check.';
 	for (let round = 0; round <= 3; round++) {
 		const handle = await page.evaluateHandle(blockingLayer);
@@ -52,7 +52,8 @@ export async function clearBlockingDialogs(page) {
 			if (!button) return blocked;
 			const layer = (await handle.getProperty('layer')).asElement();
 			const url = page.url();
-			await button.click({ timeout: 1800 });
+			if (touch) await button.tap({ timeout: 1800 });
+			else await button.click({ timeout: 1800 });
 			await page.waitForFunction(el => !el.isConnected || !el.getClientRects().length ||
 				getComputedStyle(el).visibility === 'hidden', layer, { timeout: 1500 });
 			if (page.url() !== url) return 'Closing a dialog changed the page. Check the destination before retrying.';

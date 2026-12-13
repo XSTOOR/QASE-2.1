@@ -968,7 +968,7 @@
     },
     {
       "path": "scripts/fixtures/qa-page-tools.mjs",
-      "sha256": "8a0c2ed5989b819bb1057dfaf71e4eeb3c13b50092a7d32b5d1257304f8803b9"
+      "sha256": "a0f2dcb200fffb78435c525054ca6e98a9ab17aed7e7a02b776b04b80a623626"
     },
     {
       "path": "scripts/generate-environments.mjs",
@@ -2300,7 +2300,7 @@
     },
     {
       "path": "server/qa/browser.js",
-      "sha256": "46c3fb44953c3deadb6534671feaebbdf51c42a71f770e957e4754167fce728e"
+      "sha256": "8d0c455961ab4331866fe5e551a266ac76b1a96313dc339b0ba921b32b71bd4c"
     },
     {
       "path": "server/qa/browser.test.js",
@@ -2352,7 +2352,7 @@
     },
     {
       "path": "server/qa/detectors/forms.js",
-      "sha256": "237a30f19e094393567be97f76c8e6d0a917228733163a8477a5ff00f71ff541"
+      "sha256": "da710a110fdcb7ce0eed4c74c7f40c3e3e153d5a5ade47d2780c5d95f18c3556"
     },
     {
       "path": "server/qa/detectors/interactions.js",
@@ -2371,6 +2371,10 @@
       "sha256": "59aca9ed156893839380655f6fba83d463d5c5f03e9b6ce53279475b4c7394d4"
     },
     {
+      "path": "server/qa/deviceControls.browser.test.js",
+      "sha256": "c1561549185d07710654c0d34bd03e3fa6f102c866bae36e2977494b9d9905fc"
+    },
+    {
       "path": "server/qa/dialogRecovery.browser.test.js",
       "sha256": "9f8d404201f51b24940584dc8b3a4ad1398e5bf36fb36bf227b376e4a2327b9f"
     },
@@ -2380,7 +2384,7 @@
     },
     {
       "path": "server/qa/engine.js",
-      "sha256": "e00e90c8c8e87c29e3d962faac920954192745fb49faf8a32ceb1f9ad667b3e4"
+      "sha256": "73da2270a80feac5f60b404e78cd8676214c788e8cabf0b3cccb1c8198fce928"
     },
     {
       "path": "server/qa/executors.js",
@@ -2436,7 +2440,7 @@
     },
     {
       "path": "server/qa/overlays.js",
-      "sha256": "acaae85d0980d6e1385315d3a09960856ecaf8397cd4d8c9802de04fb9f6aa67"
+      "sha256": "0512bce940f3fcbffa66e4543355b1ed4b3322d19b7707def03dd39741efd3a2"
     },
     {
       "path": "server/qa/pageOrder.test.js",

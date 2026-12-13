@@ -53,7 +53,18 @@ export function pageToolsFixture(record) {
 		res.end(`<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1">
 			<title>QA sample</title>
 			<script>
-				function clicked(id) { fetch('/clicked/' + id, { keepalive:true }); }
+				// WebKit may cancel even a keepalive request during navigation.
+				// Only an actual click sets this marker. Consume it once in the
+				// destination document, never infer a click from a page request.
+				function clicked(id) {
+					if (id === 99) fetch('/clicked/99', { keepalive:true });
+					else sessionStorage.setItem('fixtureClick', String(id));
+				}
+				const activation = sessionStorage.getItem('fixtureClick');
+				if (activation) {
+					sessionStorage.removeItem('fixtureClick');
+					fetch('/clicked/' + activation, { keepalive:true });
+				}
 				function note(key) { fetch('/event/' + key + '/' + document.documentElement.clientWidth, { keepalive:true }); }
 				fetch('/event/viewport/' + innerWidth + 'x' + innerHeight + location.pathname, { keepalive:true });
 			</script>

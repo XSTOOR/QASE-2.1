@@ -296,6 +296,9 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 			acceptDownloads: false
 		}) : await browser.newContext({
 			viewport: profile.viewport,
+			// Firefox otherwise exposes the host screen to screen.width and
+			// device-width media queries, even with a phone-sized viewport.
+			screen: profile.viewport,
 			deviceScaleFactor: profile.deviceScaleFactor,
 			isMobile: engine.id === 'firefox' ? undefined : profile.isMobile,
 			hasTouch: profile.hasTouch,
@@ -763,6 +766,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 			return fetchImpl(url, init);
 		},
 		context, openPage, goto, settle, interact, activate, aimPoint, markedScreenshot, permitWritesFor, useSignedInState,
+		isTouchPage: page => touchContexts.has(page.context()),
 		signedIn: () => Boolean(storageState),
 		startFrames, stopFrames,
 		getLastFrame: () => lastFrame,

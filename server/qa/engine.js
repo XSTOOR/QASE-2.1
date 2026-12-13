@@ -482,7 +482,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 
 	const dialogProofs = new Map();
 	async function dialogProof(page) {
-		const blocked = await clearBlockingDialogs(page);
+		const blocked = await clearBlockingDialogs(page, { touch: browser.isTouchPage(page) });
 		if (!blocked) return;
 		const bytes = await page.screenshot({ type: 'jpeg', quality: 65, timeout: 3000 }).catch(() => undefined);
 		const artifactId = await save(bytes, 'Blocking dialog · ' + pathOf(page.url()));
