@@ -199,13 +199,16 @@ export const SCREENSHOT_MAX_DEVICE_WIDTH = 1600;
  * can use). Phones stay at device resolution so their small text stays legible.
  * An explicit scale passed by a caller wins.
  */
-export function scaleScreenshots(page, deviceScaleFactor = 1) {
+export function scaleScreenshots(page, deviceScaleFactor = 1, captureViewports) {
 	if (!page || typeof page.screenshot !== 'function' || page.__qaseScaled) return page;
 	const raw = page.screenshot.bind(page);
-	page.screenshot = (options = {}) => {
-		const width = page.viewportSize?.()?.width ?? 0;
+	page.screenshot = async (options = {}) => {
+		const viewport = page.viewportSize?.();
+		const width = viewport?.width ?? 0;
 		const scale = width * (deviceScaleFactor || 1) > SCREENSHOT_MAX_DEVICE_WIDTH ? 'css' : 'device';
-		return raw({ scale, ...options });
+		const bytes = await raw({ scale, ...options });
+		if (viewport && bytes) captureViewports?.set(bytes, viewport);
+		return bytes;
 	};
 	page.__qaseScaled = true;
 	return page;
@@ -259,6 +262,9 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		return verdicts.get(key);
 	};
 	const contexts = new Map();
+	// Evidence can be saved later, after another page or viewport is active.
+	// Associate CSS dimensions with the capture without retaining image buffers.
+	const captureViewports = new WeakMap();
 	let interacting = 0;
 	let writesAllowedUntil = 0;
 	let storageState;
@@ -360,7 +366,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 			ctx = await context(profile, options);
 			page = await ctx.newPage();
 		}
-		scaleScreenshots(page, profile.deviceScaleFactor);
+		scaleScreenshots(page, profile.deviceScaleFactor, captureViewports);
 		const log = { console: [], pageErrors: [], failedRequests: [], responses: [], dialogs: [], websockets: [], mainResponse: undefined };
 		// Requests in flight, for settle(): an action is done when what it started has finished.
 		const inflight = new Map();
@@ -770,6 +776,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		pointAt,
 		hideCursor,
 		observeRuntime,
+		captureViewport: bytes => captureViewports.get(bytes),
 		plan,
 		engine: engine.id,
 		version: browser.version(),

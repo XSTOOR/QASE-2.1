@@ -10,6 +10,24 @@ function tempRoot() {
 	return fs.mkdtempSync(path.join(os.tmpdir(), 'qase-artifacts-'));
 }
 
+test('QA screenshots retain their own viewport and action without changing the run or older artifacts', () => {
+	const store = createArtifactStore({ root: tempRoot() });
+	const desktop = { width: 1440, height: 900 };
+	const mobile = { width: 390, height: 844 };
+	const session = { id: 'qa-evidence', runtimeFacts: { viewport: desktop } };
+	const image = { fileName: 'shot.jpg', bytes: Buffer.from('test') };
+	const first = store.save(session, image);
+	const checkId = 'navigation:/catalog';
+	const capture = store.save(session, { ...image, viewport: mobile, checkId, controlIndex: 0 });
+	const saved = store.get(session.id, capture.artifactId).meta;
+	assert.deepStrictEqual(saved.viewport, mobile);
+	assert.strictEqual(saved.checkId, checkId);
+	assert.strictEqual(saved.controlIndex, 0);
+	assert.deepStrictEqual(session.runtimeFacts.viewport, desktop);
+	assert.deepStrictEqual(store.get(session.id, first.artifactId).meta, first);
+	assert.deepStrictEqual(store.save(session, image).viewport, desktop);
+});
+
 test('executionMetadataFor prefers recorded runtime facts over requested level', () => {
 	const meta = executionMetadataFor(
 		{ executionLevel: 'SIMULATED', runtimeFacts: { executionLevel: 'REAL_DEVICE', provider: 'lab-x' } },

@@ -294,11 +294,14 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	// Evidence screenshots kept in memory for the run, so triage can show a doubted
 	// visual result to the brain (bounded by maxArtifacts).
 	const evidenceBytes = new Map();
-	const save = async (bytes, text) => {
+	const save = async (bytes, text, { checkId = scenarioContext.getStore(), controlIndex } = {}) => {
 		if (!bytes || artifacts >= options.maxArtifacts) return undefined;
 		try {
 			artifacts++;
-			const artifactId = artifactStore.save(session, { type: 'screenshot', fileName: 'evidence.jpg', bytes, label: String(text).slice(0, 200) }).artifactId;
+			const artifactId = artifactStore.save(session, {
+				type: 'screenshot', fileName: 'evidence.jpg', bytes, label: String(text).slice(0, 200),
+				viewport: browser?.captureViewport(bytes), checkId, controlIndex
+			}).artifactId;
 			if (artifactId && evidenceBytes.size < 200) evidenceBytes.set(artifactId, bytes);
 			return artifactId;
 		} catch { return undefined; }
@@ -481,11 +484,11 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	}
 
 	const dialogProofs = new Map();
-	async function dialogProof(page) {
+	async function dialogProof(page, checkId) {
 		const blocked = await clearBlockingDialogs(page, { touch: browser.isTouchPage(page) });
 		if (!blocked) return;
 		const bytes = await page.screenshot({ type: 'jpeg', quality: 65, timeout: 3000 }).catch(() => undefined);
-		const artifactId = await save(bytes, 'Blocking dialog · ' + pathOf(page.url()));
+		const artifactId = await save(bytes, 'Blocking dialog · ' + pathOf(page.url()), { checkId });
 		return { blocked, artifactId, tested: 0, evidence: ['QASE could not safely dismiss the dialog.'] };
 	}
 
@@ -497,7 +500,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	}
 
 	/** Opens a page, re-authenticating once when a signed-in page bounces to sign-in. */
-	async function openPage(url, { profile = primary, anonymous, colorScheme, reducedMotion, isolated, noReauth, quietMs } = {}) {
+	async function openPage(url, { profile = primary, anonymous, colorScheme, reducedMotion, isolated, noReauth, quietMs, dialogCheckId } = {}) {
 		let { page, log } = await browser.openPage(profile, { anonymous, colorScheme, reducedMotion, isolated });
 		if (url && url !== 'about:blank') await browser.goto(page, url, log, quietMs ? { quietMs } : undefined);
 		if (state.signedIn && !anonymous && !noReauth && url && url !== 'about:blank' && !isLoginUrl(url) && await isSignInPage(page)) {
@@ -509,7 +512,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		}
 		// Tours, welcome modals and consent banners block every click: clear them first.
 		if (scoped && url && url !== 'about:blank' && !page.isClosed()) {
-			log.dialog = await dialogProof(page);
+			log.dialog = await dialogProof(page, dialogCheckId);
 			if (log.dialog && scenarioContext.getStore()) {
 				await page.close().catch(() => {});
 				throw Object.assign(new Error(log.dialog.blocked), { dialog: log.dialog });
@@ -841,7 +844,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		let page, decision;
 		try {
 			try {
-				const opened = await openPage(first.page, { profile });
+				const opened = await openPage(first.page, { profile, dialogCheckId: first.id });
 				page = opened.page;
 				noteViewport(profile);
 				if (opened.log.dialog) {

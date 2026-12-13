@@ -55,7 +55,8 @@ export function navigationAdapter({ browser, save, request, isSignInPage, dialog
 		const status = responses.get(destination.href.split('#')[0]);
 		const heading = await page.locator('h1:visible, [role=heading]:visible').first().innerText({ timeout: 1000 }).catch(() => '');
 		const observed = { runId, checkId, label: first.label, expected, actual, status, heading: heading.trim().slice(0, 160) };
-		const artifactId = await save(await page.screenshot({ type: 'jpeg', quality: 70, timeout: 3000 }).catch(() => undefined), 'Navigation · ' + first.label);
+		const artifactId = await save(await page.screenshot({ type: 'jpeg', quality: 70, timeout: 3000 }).catch(() => undefined),
+			'Navigation · ' + first.label, { checkId, controlIndex: first.index });
 		const reached = actual !== new URL(sourceUrl).pathname && status >= 200 && status < 300 && heading.trim();
 		// Without an owner expectation, a link whose href is itself wrong can
 		// still return 200. Require the visible heading to corroborate the label.

@@ -51,6 +51,67 @@ async function launch(page, base, url, tests, scopes, goal = '') {
 test('URL-only launch selects page tools through JEV and retains standard checks', { timeout: 240000 }, t => verifyDefaultLaunch(t, false));
 test('URL-only four-page rehearsal reconciles fixture events and over 40 saved outcomes', { timeout: 240000 }, t => verifyDefaultLaunch(t, true));
 
+async function verifyRehearsalEvidence(page, run, checks, summary) {
+	const api = '/api/sessions/' + run.id + '/artifacts';
+	const response = await page.request.get(new URL(api, page.url()).href);
+	assert.equal(response.status(), 200);
+	const artifacts = new Map((await response.json()).artifacts.map(item => [item.artifactId, item]));
+	const expected = new Map(checks.map(check => [check.id, check]));
+	const seen = new Set();
+	const controls = new Set();
+	let mobileShots = 0;
+	for (const tab of await summary.locator('.rs-filter').all()) {
+		await tab.click();
+		for (const row of await summary.locator('.rs-row').all()) {
+			const id = await row.getAttribute('data-check-id');
+			const check = expected.get(id);
+			assert.ok(check && !seen.has(id), id);
+			seen.add(id);
+			const links = check.navigation?.controls ?? [];
+			const shots = await row.locator('img.rs-shot, .rs-links a').all();
+			assert.equal(shots.length, Number(Boolean(check.artifactId)) + links.length, id);
+			if (!shots.length) continue;
+			if (!await row.locator('details[open]').count()) await row.locator('summary').click();
+			for (const shot of shots) {
+				const href = await shot.getAttribute('href');
+				const path = href ?? await shot.getAttribute('src');
+				const artifactId = path.split('/').at(-1);
+				assert.equal(path, api + '/' + artifactId);
+				const meta = artifacts.get(artifactId);
+				assert.equal(meta?.sessionId, run.id);
+				const mobile = id.endsWith(':mobile-layout');
+				const viewport = mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 };
+				assert.deepEqual(meta.viewport, viewport, id);
+				if (mobile) mobileShots++;
+				// Standard checks on Help share the discovery dialog. Page tools
+				// instead capture evidence for their own check, even when blocked.
+				if (['navigation', 'layout', 'scroll'].includes(check.unit)) assert.equal(meta.checkId, id);
+				if (href) {
+					const control = links.find(item => item.artifactId === artifactId);
+					assert.ok(control && !controls.has(artifactId), id);
+					controls.add(artifactId);
+					assert.equal(meta.controlIndex, control.index);
+					assert.equal(meta.label, 'Navigation · ' + control.label);
+					assert.equal(await shot.getAttribute('aria-label'), 'Screenshot for ' + control.label + ' in ' + control.section);
+				} else {
+					assert.equal(artifactId, check.artifactId);
+				}
+				const pixels = await shot.evaluate(async node => {
+					const image = new Image();
+					image.src = node.href || node.src;
+					await image.decode();
+					return [image.naturalWidth, image.naturalHeight];
+				});
+				const scale = mobile ? 3 : 1;
+				assert.deepEqual(pixels, [viewport.width * scale, viewport.height * scale], id);
+			}
+		}
+	}
+	assert.equal(seen.size, checks.length);
+	assert.equal(controls.size, 4);
+	assert.equal(mobileShots, 6);
+}
+
 async function verifyDefaultLaunch(t, rehearsal) {
 	const events = [], decisions = [], order = ['forms', 'scroll', 'layout', 'navigation'];
 	const target = await serve(t, rehearsal ? pageToolsFixture(event => events.push(event)) : (req, res) => {
@@ -162,6 +223,7 @@ async function verifyDefaultLaunch(t, rehearsal) {
 		observed.push(...await summary.locator('.rs-row').evaluateAll(rows => rows.map(el => [el.dataset.checkId, el.dataset.outcome])));
 	}
 	assert.deepEqual(observed.sort(), expected);
+	if (rehearsal) await verifyRehearsalEvidence(page, run, checks, summary);
 	await summary.locator('.rs-filter[data-outcome=blocked]').click();
 	const row = summary.locator('.rs-row[data-check-id="' + blocked.id + '"]');
 	await row.locator('summary').click();

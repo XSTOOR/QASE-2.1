@@ -100,7 +100,7 @@ export function createArtifactStore({ root = ARTIFACT_ROOT, now = () => Date.now
 		 * Stores one artifact for a run and stamps execution metadata.
 		 * `bytes` may be a Buffer or base64 string (data: URLs tolerated).
 		 */
-		save(session, { type, fileName, bytes, environment = null, bridgeExecution = null, label = null }) {
+		save(session, { type, fileName, bytes, environment = null, bridgeExecution = null, label = null, viewport, checkId, controlIndex }) {
 			const sessionId = safeId(session?.id);
 			if (!sessionId) throw new Error('A valid session id is required.');
 			if (!bytes || (Buffer.isBuffer(bytes) && bytes.length === 0)) {
@@ -144,7 +144,9 @@ export function createArtifactStore({ root = ARTIFACT_ROOT, now = () => Date.now
 				browserVersion: session?.runtimeFacts?.brandedBinary?.detectedVersion ?? env?.browserVersion ?? null,
 				launchedEngine: session?.runtimeFacts?.launchedEngineId ?? execution.launchedEngineId ?? null,
 				observedUserAgent: session?.runtimeFacts?.userAgent ?? null,
-				viewport: session?.runtimeFacts?.viewport ?? env?.screenResolution ?? null,
+				viewport: viewport ?? session?.runtimeFacts?.viewport ?? env?.screenResolution ?? null,
+				...(checkId ? { checkId } : {}),
+				...(checkId && Number.isInteger(controlIndex) && controlIndex >= 0 ? { controlIndex } : {}),
 				executionLevel: execution.executionLevel,
 				executionProvider: execution.executionProvider,
 				// Phase D3: attestation travels with the evidence so every
