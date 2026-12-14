@@ -12,7 +12,7 @@ import { createReplayStore } from './replay.js';
 import { startQaLab } from '../fixtureSite.js';
 import { qaModelSettings } from '../models.js';
 
-const ENV = { ...process.env, NODE_ENV: 'test', QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1', QASE_QA_MAX_MINUTES: '10', QASE_PLAYER_MAX_PAGES: '8', QASE_QA_ASK_CREDENTIALS: 'false' };
+const ENV = { ...process.env, NODE_ENV: 'test', QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1', QASE_QA_MAX_MINUTES: '10', QASE_PLAYER_MAX_PAGES: '12', QASE_QA_ASK_CREDENTIALS: 'false' };
 
 function harness(targetUrl, extra = {}) {
 	const session = { id: `qa-${Math.random().toString(16).slice(2)}`, mode: 'qa', targetUrl, engine: 'chromium', device: 'desktop', messages: [{ role: 'user', text: `${targetUrl} focus on the search and contact form` }], activities: [], findings: [], todos: [], ...extra };
@@ -31,7 +31,7 @@ function harness(targetUrl, extra = {}) {
 const json = body => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
 
 /** JEV answers every tool question with `toolProbability`; the reasoner plans, compares layouts and writes the summary. */
-function simulatedModels({ toolProbability = 0.9 } = {}) {
+function simulatedModels({ toolProbability = 0.9, journeys = [] } = {}) {
 	const seen = { jev: 0, toolQuestions: 0, navQuestions: 0, plan: 0, layout: 0, report: 0, vision: 0 };
 	const fetchImpl = async (url, init) => {
 		const body = JSON.parse(init.body);
@@ -54,7 +54,7 @@ function simulatedModels({ toolProbability = 0.9 } = {}) {
 			return json({ choices: [{ message: { content: match ? '{"digit":"?","background":"?"}' : '{}' } }], usage });
 		}
 		const system = String(typeof first === 'string' ? first : '');
-		if (system.includes('planning an automated test run')) { seen.plan++; return json({ choices: [{ message: { content: JSON.stringify({ focus: ['Search and contact form'], priorityPaths: ['/search', '/contact'], summary: 'A demo site with seeded defects.' }) } }], usage }); }
+		if (system.includes('planning an automated test run')) { seen.plan++; return json({ choices: [{ message: { content: JSON.stringify({ focus: ['Search and contact form'], priorityPaths: ['/search', '/contact'], journeys, summary: 'A demo site with seeded defects.' }) } }], usage }); }
 		if (system.includes('comparing screenshots')) { seen.layout++; return json({ choices: [{ message: { content: '{"issues":[]}' } }], usage }); }
 		if (system.includes('conclusion of a website QA report')) { seen.report++; return json({ choices: [{ message: { content: JSON.stringify({ summary: 'Simulated executive summary.', recommendations: [], fixes: [] }) } }], usage }); }
 		return json({ choices: [{ message: { content: '{}' } }], usage });
@@ -85,13 +85,20 @@ test('player: one session tests every page in three views, JEV picks the tools, 
 		assert.ok(models.seen.toolQuestions > 0, 'JEV was asked which tools to run');
 		assert.ok(session.hybrid.decisions.jev >= session.hybrid.pages.length - session.hybrid.replayed - 1);
 		const detectors = new Set(session.findings.map(item => item.detector));
-		for (const expected of ['security.exposed_file', 'security.reflected_xss', 'forms.no_validation']) assert.ok(detectors.has(expected), `expected ${expected}; got ${[...detectors].join(', ')}`);
+		// Every seeded defect the earlier engine was required to find (its AI-exploration finding is covered by the journey test).
+		const missing = ['page.text_overlap', 'page.control_obscured', 'motion.opens_behind', 'motion.dead_control', 'forms.no_validation', 'security.reflected_xss', 'security.exposed_file', 'security.sql_error', 'security.open_redirect'].filter(expected => !detectors.has(expected));
+		assert.deepEqual(missing, [], `missing; found ${[...detectors].sort().join(', ')}`);
 		assert.ok(session.findings.every(item => item.fix), 'every finding has fix guidance');
+		// The specialised suites all ran, none crashed, and the search suite found the search page.
+		const suites = Object.fromEntries(session.hybrid.suites.map(suite => [suite.id, suite.state]));
+		for (const id of ['keyboard', 'history', 'persistence', 'performance', 'offline', 'slow_network', 'memory', 'storage', 'seo', 'i18n', 'permissions', 'dark_mode', 'search']) assert.ok(['passed', 'failed'].includes(suites[id]), `suite ${id}: ${suites[id]}`);
+		assert.ok(session.hybrid.pages.some(page => page.tools.includes('ui_walk')), 'buttons and tabs were clicked through');
+		assert.ok(session.findings.some(item => item.scenarioIds?.some(id => id.startsWith('suite-'))), 'suite findings are listed under their suite');
 		assert.ok(session.report.engine.decisions.jev > 0 && session.report.engine.views.length === 3);
 		// The dashboard gets the same public shape as before.
 		const last = commits.filter(([type]) => type === 'hybrid.state').at(-1)[1].hybrid;
 		assert.equal(last.version, 2);
-		assert.ok(last.plan.scenarios.length >= 4 && last.phases.length === 7);
+		assert.ok(last.plan.scenarios.length >= 4 && last.phases.length === 8);
 		assert.equal(last.phases.find(phase => phase.id === 'journey').status, 'skipped', 'no journey described, so none followed');
 		console.log(`[player] ${session.hybrid.pages.length} pages × 3 views in ${seconds}s, ${session.findings.length} findings, JEV tool requests ${session.hybrid.decisions.jev}`);
 	} finally { await lab.close(); }
@@ -138,14 +145,15 @@ test('player: the journey the owner described is followed by JEV and checked', {
 	const lab = await startQaLab();
 	try {
 		const { session, runStore, artifactStore } = harness(lab.url, { messages: [{ role: 'user', text: `${lab.url}\nUser focus for this run: Open the contact page. It should show a contact form.` }] });
-		const models = simulatedModels();
-		await runPlayer({ session, runStore, record: {}, env: { ...ENV, QASE_PLAYER_MAX_PAGES: '3' }, settings: qaModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'jev-key' }, {}), modelFetch: models.fetchImpl, artifactStore, replay: await tempReplay() });
+		const models = simulatedModels({ journeys: [{ goal: 'Search for widgets and open a result', start: '/search' }] });
+		await runPlayer({ session, runStore, record: {}, env: { ...ENV, QASE_PLAYER_MAX_PAGES: '3', QASE_PLAYER_SUITES: 'false' }, settings: qaModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'jev-key' }, {}), modelFetch: models.fetchImpl, artifactStore, replay: await tempReplay() });
 		assert.equal(session.status, 'done');
 		assert.equal(session.hybrid.phases.journey.status, 'done', JSON.stringify(session.hybrid.phases.journey));
 		assert.match(session.hybrid.journey.goal, /contact page/);
 		assert.ok(session.hybrid.journey.steps >= 1, 'JEV took at least one step');
-		const step = (await import('./engine.js')).publicPlayerState(session).plan.scenarios[0];
-		assert.equal(step.id, 'journey');
-		assert.equal(step.workflow, true);
+		const steps = (await import('./engine.js')).publicPlayerState(session).plan.scenarios.filter(item => item.unit === 'explore');
+		assert.deepEqual(steps.map(item => [item.id, item.workflow, item.origin]), [['journey-0', true, 'owner'], ['journey-1', false, 'plan']], 'your journey first, then the planned one');
+		assert.match(steps[1].title, /Search for widgets/);
+		assert.ok(session.hybrid.journeys[1].steps >= 1, 'JEV clicked through the planned journey too');
 	} finally { await lab.close(); }
 });

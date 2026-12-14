@@ -7,6 +7,9 @@
  *   views    – runs in every view of the page (each selected browser/device)
  *   site     – runs once per run, after the crawl
  *
+ * `independent` tools work in their own tabs or with plain requests, so they run
+ * alongside the tools that use the page itself.
+ *
  * A tool returns { candidates, tested, evidence[] }. Candidates go through the
  * same triage and report as every other QASE finding.
  *
@@ -22,6 +25,8 @@ import { testForms } from '../detectors/forms.js';
 import { auditOrigin, auditPageSecurity, probeInjection, probeRedirects } from '../detectors/security.js';
 import { checkLinks } from '../crawl.js';
 import { UNTRUSTED_CONTENT_RULE } from '../../untrustedContent.js';
+import { discoverViews, routeTemplate } from '../uiCrawl.js';
+import { dismissOverlays } from '../overlays.js';
 
 const pathOf = url => { try { const u = new URL(url); return `${u.pathname}${u.search}` || '/'; } catch { return url; } };
 const empty = () => ({ candidates: [], tested: 0, evidence: [] });
@@ -56,26 +61,26 @@ const pageSecurity = {
 };
 
 /** One request to the vision model with this page from every browser/device side by side. */
-const LAYOUT_PROMPT = `You are a QA engineer comparing screenshots of ONE web page taken at the same moment in different browsers and devices.
-Report only real defects a visitor would notice: content cut off or overflowing the screen, overlapping or unreadable text, missing or broken images, controls hidden or unusable, layout that is broken on one device but fine on another.
+const LAYOUT_PROMPT = `You are a QA engineer reviewing screenshots of ONE web page, taken at the same moment in one or more browsers and devices.
+Report only real defects a visitor would notice: content cut off or overflowing the screen, overlapping or unreadable text, missing or broken images, controls hidden or unusable, layout that is broken on one device but fine on another, placeholder or broken text ("undefined", "NaN", "lorem ipsum", template tags).
 Do not report design opinions, and do not report differences that are normal responsive behaviour (a menu collapsing into a hamburger on mobile is normal).
 Answer JSON only: {"issues":[{"title":"short problem","device":"which screenshot (use its label)","actual":"what is wrong","expected":"what should happen","severity":"high|medium|low","confidence":0.0-1.0}]}. Return {"issues":[]} if nothing is wrong.`;
 
 const layoutReview = {
-	id: 'layout_review', label: 'Cross-device layout comparison (one vision request)', scope: 'page',
-	question: 'Is a visual check of this page across the selected browsers and devices worthwhile (it has visible content, not a redirect or an empty page)?',
-	applies: (obs, ctx) => ctx.views.length > 1 && ctx.models.visionAvailable?.(),
+	id: 'layout_review', label: 'Visual review of the page on every selected screen (one vision request)', scope: 'page',
+	question: 'Is a visual check of this page on the selected browsers and screens worthwhile (it has visible content, not a redirect or an empty page)?',
+	applies: (obs, ctx) => Boolean(ctx.models.visionAvailable?.()),
 	async run({ url, views, models, save, signal }) {
 		const shots = [];
 		for (const view of views) {
 			const bytes = await view.page.screenshot({ type: 'jpeg', quality: 60, fullPage: false }).catch(() => undefined);
 			if (bytes) shots.push({ label: view.label, bytes });
 		}
-		if (shots.length < 2) return empty();
+		if (!shots.length) return empty();
 		const content = [{ type: 'text', text: `Page: ${url}\nScreenshots, in order: ${shots.map((shot, index) => `${index + 1}. ${shot.label}`).join('; ')}` }];
 		for (const shot of shots) content.push({ type: 'text', text: shot.label }, image(shot.bytes));
 		const result = await models.json([{ role: 'system', content: `${LAYOUT_PROMPT}\n${UNTRUSTED_CONTENT_RULE}` }, { role: 'user', content }], { maxTokens: 1500, signal, purpose: 'cross-device layout' }).catch(() => undefined);
-		const out = { candidates: [], tested: 1, evidence: [`Compared ${shots.length} screenshots of ${pathOf(url)} (${shots.map(shot => shot.label).join(', ')}) in one request.`] };
+		const out = { candidates: [], tested: 1, evidence: [`Reviewed ${shots.length} screenshot(s) of ${pathOf(url)} (${shots.map(shot => shot.label).join(', ')}) in one request.`] };
 		for (const issue of Array.isArray(result?.issues) ? result.issues.slice(0, 6) : []) {
 			if (!issue?.title || !issue?.actual || Number(issue.confidence) < 0.5) continue;
 			const shot = shots.find(item => item.label === issue.device) ?? shots[0];
@@ -93,7 +98,7 @@ const layoutReview = {
  * whether each destination matches its label ("Contact" must not open "About").
  */
 const navigation = {
-	id: 'navigation', label: 'Menu and footer links (reach the right page)', scope: 'page',
+	id: 'navigation', label: 'Menu and footer links (reach the right page)', scope: 'page', independent: true,
 	question: 'Does this page have a header, menu or footer whose links should be checked?',
 	applies: obs => obs.features.navigation > 0,
 	async run({ url, obs, fetchImpl, models, signal, checkedNav }) {
@@ -143,18 +148,24 @@ const navigation = {
 const interactions = {
 	id: 'interactions', label: 'Menus, toggles, tabs, dialogs and carousels', scope: 'page',
 	question: 'Does this page have interactive controls (menus, toggles, tabs, accordions, dialogs, carousels) worth clicking through?',
-	applies: obs => obs.features.disclosures + obs.features.dialogs + obs.features.menus + obs.features.carousels > 0,
-	async run({ url, views, browser, save, deadline, seenControls }) {
+	applies: obs => (obs.features.disclosures || 0) + (obs.features.dialogs || 0) + (obs.features.menus || 0) + (obs.features.carousels || 0) > 0,
+	async run({ url, views, browser, save, deadline, seenControls, filmstrips }) {
 		const out = empty();
 		// The desktop view and one touch view: touch changes how menus open.
 		const chosen = [views[0], views.find(view => view.profile.hasTouch && view !== views[0])].filter(Boolean);
 		await Promise.all(chosen.map(async view => {
 			const seen = (seenControls[view.name] ??= new Set());
 			const reload = async () => { await view.browser.goto(view.page, url, view.log, { quietMs: 800 }).catch(() => {}); };
+			// Earlier tools scrolled the page and opened menus: start from a fresh load, as a visitor would.
+			await view.browser.goto(view.page, url, view.log, { quietMs: 1000 }).catch(() => {});
+			await dismissOverlays(view.page).catch(() => []);
+			view.browser.setActivePage?.(view.page);
 			const result = await testInteractions(view.page, { url, viewport: view.name, browser: view.browser ?? browser, reload, save, limit: 8, deadline, seen, touch: Boolean(view.profile.hasTouch || view.profile.isMobile) }).catch(() => undefined);
 			if (!result) return;
 			out.candidates.push(...result.candidates);
 			out.tested += result.tested;
+			// Frame-by-frame captures of each animation, reviewed visually after the page loop.
+			if (filmstrips && filmstrips.length < 12) filmstrips.push(...(result.filmstrips ?? []).slice(0, 12 - filmstrips.length));
 			out.evidence.push(`${view.label}: ${result.tested} control(s) clicked.`);
 		}));
 		return out;
@@ -198,7 +209,7 @@ const idle = {
 };
 
 const reducedMotion = {
-	id: 'reduced_motion', label: 'Reduced-motion preference respected', scope: 'page',
+	id: 'reduced_motion', label: 'Reduced-motion preference respected', scope: 'page', independent: true,
 	question: 'Does this page use animation that people who prefer reduced motion should not see?',
 	applies: obs => obs.features.animated,
 	async run({ url, primary, checkedOnce }) {
@@ -258,6 +269,35 @@ const apiAuthz = {
 	}
 };
 
+/**
+ * Clicks through the page's buttons, tabs and menus (uiCrawl.js) to find what
+ * links alone never reach: screens that open from a button in an app, and
+ * panels, tabs and dialogs. New screens join the engine's page list.
+ */
+const uiWalk = {
+	id: 'ui_walk', label: 'Click through buttons, tabs and menus to find screens and panels without links', scope: 'page', independent: true,
+	question: 'Does this page have buttons, tabs or menus that may open other screens or panels (an app-like page), so clicking through them could reveal parts of the site that links do not reach?',
+	applies: obs => (obs.features.buttons || 0) + (obs.features.disclosures || 0) + (obs.features.menus || 0) > 0,
+	async run({ url, primary, deadline, enqueue, uiMemory, testedTemplates }) {
+		const panels = [];
+		let screens = 0;
+		const stats = {};
+		const open = async target => {
+			const opened = await primary.browser.openPage(primary.profile);
+			await primary.browser.goto(opened.page, target, opened.log, { quietMs: 1200 }).catch(() => {});
+			return opened;
+		};
+		await discoverViews({ browser: primary.browser, open, prepare: page => dismissOverlays(page, { includeToasts: true }).catch(() => []), starts: [url], inScope: primary.browser.inScope,
+			deadline: Math.min(deadline, Date.now() + 75_000), maxScreens: 1, memory: uiMemory, stats,
+			knownTemplates: new Set([...testedTemplates()].filter(template => template !== routeTemplate(url))),
+			onView: view => {
+				if (view.kind === 'route') { if (enqueue(view.url)) screens++; }
+				else panels.push(`${view.kind} "${view.label}"`);
+			} }).catch(() => []);
+		return { candidates: [], tested: (stats.clicks ?? 0), panels, evidence: [`Clicked ${stats.clicks ?? 0} control(s) on ${pathOf(url)}: ${panels.length} panel/tab/dialog(s)${screens ? `, ${screens} new screen(s) queued` : ''}.`] };
+	}
+};
+
 // ── Site tools (once per run) ──────────────────────────────────────────────
 
 const originSecurity = {
@@ -314,6 +354,6 @@ const adminRoutes = {
 	}
 };
 
-export const PAGE_TOOLS = [pageAudit, pageSecurity, layoutReview, navigation, interactions, hoverMenus, forms, idle, reducedMotion, injection, apiAuthz];
+export const PAGE_TOOLS = [pageAudit, pageSecurity, layoutReview, navigation, interactions, hoverMenus, forms, idle, reducedMotion, injection, apiAuthz, uiWalk];
 export const SITE_TOOLS = [originSecurity, redirects, links, adminRoutes];
 export const TOOLS = Object.fromEntries([...PAGE_TOOLS, ...SITE_TOOLS].map(tool => [tool.id, tool]));

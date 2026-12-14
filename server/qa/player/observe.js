@@ -66,11 +66,13 @@ function readPage() {
 			disclosures: count('details, [aria-expanded], [role=tab], [data-toggle], [data-bs-toggle]'),
 			dialogs: count('[role=dialog], dialog, [aria-modal=true]'),
 			carousels: count('[class*=carousel i], [class*=slider i], [class*=swiper i]'),
-			search: count('input[type=search], [role=search], form[action*=search i]'),
+			search: count('input[type=search], [role=search], form[action*=search i]') + [...document.querySelectorAll('input:not([type=hidden])')].filter(el => visible(el) && el.type !== 'search' && !el.closest('[role=search], form[action*=search i]') && [el.name, el.id, el.placeholder, el.getAttribute('aria-label'), el.labels?.[0]?.innerText].some(value => /search|^q$|query|keyword|^find/i.test(String(value ?? '').trim()))).length,
 			passwordFields: count('input[type=password]'),
 			media: count('video, audio'),
 			iframes: count('iframe'),
-			images: document.images.length
+			images: document.images.length,
+			thirdPartyScripts: [...document.scripts].filter(script => { try { return script.src && new URL(script.src).origin !== location.origin; } catch { return false; } }).length,
+			manifest: document.querySelector('link[rel=manifest]') ? 1 : 0
 		},
 		animated,
 		scrollHeight: document.documentElement.scrollHeight,
@@ -121,7 +123,11 @@ export async function observePage(page, { log, inScope, origin }) {
 		animated: raw.animated,
 		longPage: raw.scrollHeight > raw.viewportHeight * 2.5,
 		queryParams: (() => { try { return [...new URL(raw.url).searchParams.keys()].length; } catch { return 0; } })(),
-		apiCalls: apiCallsFrom(log, origin).length
+		apiCalls: apiCallsFrom(log, origin).length,
+		// The names the specialised suites read (executors.js).
+		media: raw.widgets.media,
+		third_party: raw.widgets.thirdPartyScripts,
+		websocket: log?.websockets?.length ? 1 : 0
 	};
 	return {
 		url: raw.url,
@@ -147,7 +153,7 @@ export function describeFeatures(features) {
 	if (features.disclosures) parts.push(`${features.disclosures} toggles/tabs`);
 	if (features.dialogs) parts.push(`${features.dialogs} dialogs`);
 	if (features.carousels) parts.push('carousel');
-	if (features.search) parts.push('search');
+	if (features.search) parts.push('search box');
 	if (features.passwordFields) parts.push('password field');
 	if (features.media) parts.push(`${features.media} audio/video`);
 	if (features.animated) parts.push('animation');

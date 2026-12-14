@@ -188,7 +188,7 @@
     },
     {
       "path": "docs/QA-PLAYER-ENGINE.md",
-      "sha256": "bbcce98d2c6a30a7eb346dfd3dbce800ce9154b5ba0dc523012ad53de3801e2c"
+      "sha256": "239db8287603f5868e184c899e0d2db2428ebc61de6034d0a23836451e6aebad"
     },
     {
       "path": "docs/smtp-password-reset-setup.md",
@@ -2444,27 +2444,31 @@
     },
     {
       "path": "server/qa/player/engine.js",
-      "sha256": "0936f32588a3ee690f4dcf9d8fe6587a650c77a12333c5f354c4685114823956"
+      "sha256": "7a297d5791785afadc7b6523247bde23ced21fbd0b9f26930729b48680b8c0b0"
     },
     {
       "path": "server/qa/player/observe.js",
-      "sha256": "1698e341ef14cfd7b1fdbdd2037f58858ed236816ab4b384a1dfd0c12233a3d3"
+      "sha256": "e1965c305fcc0eb4b759f857a05e5d95e502df3e9f320ad6c24cf743e6e1d15e"
     },
     {
       "path": "server/qa/player/player.integration.test.js",
-      "sha256": "9d233f16fee45c15c408559f7427659d4bfc70cb8978fbc2f97ca8d016a0b2c7"
+      "sha256": "e1d469ac1467defdfe716dbbd790a14e3cd240c38ad92467f8d05c3313d19b57"
     },
     {
       "path": "server/qa/player/player.test.js",
-      "sha256": "d8191fa9e196d1c863bccd0b286b6fe5322ab052cd38d390e23bf8187fd95856"
+      "sha256": "f0f23fdac70e950b117304a5dc31aa3340ca1e07632a8c20e134d55ebb570999"
     },
     {
       "path": "server/qa/player/replay.js",
-      "sha256": "b3ff2f8ac41c56ee9f0cfc2ed7d0f72bd70ef1ef021cf946a85035dd7c10f657"
+      "sha256": "e7b44f9c654fc911d482982e86f5af3d94aed63a507cc54e8ae95d3b4d238abc"
+    },
+    {
+      "path": "server/qa/player/suites.js",
+      "sha256": "8d6fb1ea92e625a5327bb0219ea8d33febff2d320ef2cb4dbfc2397e8180db29"
     },
     {
       "path": "server/qa/player/tools.js",
-      "sha256": "2a3b3a1efb0efbaf48b4437393ed18b2e657e5867cd06a732c0059814260f551"
+      "sha256": "5fa5d21e86ca35b91435df83ac7f904ceb3e172340937d32e087316708e1f188"
     },
     {
       "path": "server/qa/qa.test.js",

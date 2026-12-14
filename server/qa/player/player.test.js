@@ -55,14 +55,14 @@ test('JEV is asked only about tools whose prerequisite is on the page; always-on
 	const page = obs({ forms: 1, inputs: 3, navigation: 4, menus: 1 }, { internal: [{ url: 'https://shop.test/a', label: 'A', region: 'nav' }] });
 	const { always, optional } = candidateTools(PAGE_TOOLS, page, ctx);
 	assert.deepEqual(always.map(tool => tool.id), ['page_audit', 'page_security']);
-	assert.deepEqual(optional.map(tool => tool.id).sort(), ['forms', 'hover_menus', 'interactions', 'navigation']);
+	assert.deepEqual(optional.map(tool => tool.id).sort(), ['forms', 'hover_menus', 'interactions', 'navigation', 'ui_walk']);
 	let asked;
-	const models = { jevAvailable: () => true, decide: async (state, questions) => { asked = { state, questions }; return { forms: { noul: 0.9 }, navigation: { noul: RUN_THRESHOLD - 0.1 }, hover_menus: { noul: 0.5 }, interactions: { noul: 0.05 } }; } };
+	const models = { jevAvailable: () => true, decide: async (state, questions) => { asked = { state, questions }; return { forms: { noul: 0.9 }, navigation: { noul: RUN_THRESHOLD - 0.1 }, hover_menus: { noul: 0.5 }, interactions: { noul: 0.05 }, ui_walk: { noul: 0.8 } }; } };
 	const choice = await chooseTools(PAGE_TOOLS, page, ctx, { models, site: 'https://shop.test/', goal: 'checkout' });
-	assert.equal(Object.keys(asked.questions).length, 4, 'one request, one question per optional tool');
+	assert.equal(Object.keys(asked.questions).length, 5, 'one request, one question per optional tool');
 	assert.equal(asked.state.owner_focus, 'checkout');
 	assert.match(asked.state.contains, /1 form \(3 fields\)/);
-	assert.deepEqual(choice.run.map(tool => tool.id).sort(), ['forms', 'hover_menus', 'page_audit', 'page_security']);
+	assert.deepEqual(choice.run.map(tool => tool.id).sort(), ['forms', 'hover_menus', 'page_audit', 'page_security', 'ui_walk']);
 	assert.deepEqual(choice.skipped.map(item => item.tool.id).sort(), ['interactions', 'navigation']);
 	assert.equal(choice.by, 'jev');
 });

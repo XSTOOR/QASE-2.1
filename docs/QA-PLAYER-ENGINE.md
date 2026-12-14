@@ -36,14 +36,22 @@ at a time (default 2). For each page:
    clicking and typing last.
 6. Queue new in-scope links; logout/delete links and file downloads are never followed.
 
-Then, if the owner described a journey under **What should work?**, it is followed once:
-JEV picks each click (`explorer.js`), and after a reload the reasoning model checks the result on a
-screenshot (`workflow.js`), the same verification as the earlier engine. Then the site-wide tools run once, every finding goes through the usual verification
+Then the run continues in this order:
+
+1. **Animation filmstrips** captured while clicking get one visual review pass (vision model).
+2. **Journeys**: the owner's (**What should work?**) first, then up to `QASE_PLAYER_JOURNEYS`
+   (default 2) that the reasoning model proposed in its plan. JEV picks every click
+   (`explorer.js`); the owner's journey is checked after a reload on a screenshot (`workflow.js`).
+   Screens a journey reaches that the loop never saw are tested like any other page.
+3. **Specialised suites** (`suites.js` → `executors.js`), aimed at the pages where they apply
+   (see the list below). Replayed with the pages when the whole site is unchanged.
+4. **Site-wide tools**, once. every finding goes through the usual verification
 (`triage.js`), and the usual report is written. Findings, the PDF, Full review and the UI work as before.
 
 ## Tools
 
 Page tools: `page_audit` (layout, accessibility, console, performance; every view),
+`ui_walk` (clicks through buttons, tabs and menus: finds screens without links and panels/dialogs),
 `page_security`, `layout_review` (cross-device, one vision request), `navigation` (menu/footer
 links: status + JEV checks each destination matches its label), `interactions`, `hover_menus`,
 `forms` (empty/malformed input; never submitted), `idle_dom`, `reduced_motion`, `injection`
@@ -62,6 +70,11 @@ All tools are non-destructive: GET/HEAD only, forms never submitted, writes bloc
 browser unless the owner allowed test writes. Destructive or attack testing (writing with other
 users' IDs, privilege escalation with a second role, fuzzing) is **not** done and needs explicit
 authorization from the site owner before it is added.
+
+Tools marked `independent` (their own tabs or plain requests: `ui_walk`, `navigation`,
+`reduced_motion`) run alongside the tools that share the page. Interactions reload the page first,
+so earlier tools (scrolling, open menus) do not hide its controls. `toolMs` on each page record
+shows how long every tool took.
 
 To add a tool: add an object to `PAGE_TOOLS` or `SITE_TOOLS` with `id`, `label`, `scope`,
 `question` (what JEV is asked), `applies(obs, ctx)` (prerequisite) and `run(ctx)` returning
@@ -83,6 +96,8 @@ browser only.
 | `QASE_QA_MAX_MINUTES` | 15 | Run time limit; pages not reached are listed in the report |
 | `QASE_PLAYER_MAX_PAGES` | 30 | Pages queued per run; more are reported, not tested |
 | `QASE_PLAYER_PARALLEL` | 2 | Pages tested at the same time (each opens one tab per view) |
+| `QASE_PLAYER_JOURNEYS` | 2 | Journeys planned by the reasoning model (0–5), after the owner's |
+| `QASE_PLAYER_SUITES` | on | `false` = skip the specialised suites |
 | `QASE_REPLAY` | on | `false` = always test every page |
 | `QASE_REPLAY_DIR` | `.qase/replay` | One JSON file per site |
 | `QASE_REPLAY_MAX_DAYS` | 14 | Stored results older than this are not reused |
@@ -91,8 +106,9 @@ There is no per-page time limit: a page is tested completely or the run says it 
 
 ## Measured (QASE's seeded-defect test site, sandbox, simulated models)
 
-- 8 pages × 3 views: 34 s, 42 findings, 7 JEV tool requests.
-- Same site again, unchanged: 4 s (every page replayed).
+- 8 pages × 3 views, every check and suite: 84 s, 56 findings, 7 JEV tool requests. Every seeded
+  defect the earlier engine was required to find is found.
+- Same site again, unchanged: 4 s (pages and suites replayed).
 - Models down: the run completes from the tools' own rules.
 
 ## Known limits
@@ -100,5 +116,83 @@ There is no per-page time limit: a page is tested completely or the run says it 
 - Sign-in is done once in the first browser; other browsers test the public pages.
 - Replay keys on page structure: a text-only change (same tags) reuses the stored result. Turn
   replay off (`QASE_REPLAY=false`) when a run must re-test everything.
-- Only the journey the owner describes is followed end to end; the engine does not invent other
-  multi-page journeys (sign up → checkout) on its own. The plan steers which pages come first.
+- Planned journeys need the reasoning model; without it only the owner's journey runs (JEV drives it).
+
+## Everything the QA agent tests
+
+Each line is a check with its own finding type (`detector` id in brackets).
+
+**Page audit, on every page in every selected browser and screen** (`page.*`)
+- Layout: overlapping text, controls covered by other elements, text hidden or cut off, text
+  overflowing its box, sideways scrolling, a layer blocking the page, content hidden on a screen
+  size, small touch targets, layout shift while loading.
+- Images: broken, distorted, missing alt text.
+- Content: broken text (`undefined`, `NaN`, `[object Object]`), placeholder copy (lorem ipsum),
+  blank page, missing title, links to anchors that do not exist.
+- Accessibility: low colour contrast (verified), controls with no name, fields with no label,
+  missing page language, zoom disabled, missing viewport tag, duplicate ids, invalid nesting,
+  form inside a form, list items outside a list, broken ARIA references, focusable elements hidden
+  from screen readers, invalid roles, an excessive number of elements.
+- Errors and speed: console errors, JavaScript errors, failed requests, error pages (4xx/5xx), slow
+  load, heavy page, long tasks that freeze the page.
+
+**Visual** (vision model): every page's screenshots on every screen in one request (layout broken on
+one device, unreadable or placeholder text); animation filmstrips (`player.layout_review`, `visual.*`).
+
+**Navigation**: menu, header and footer links open a working page (`player.nav_broken`) and the page
+their label promises (`player.nav_mismatch`, JEV); every link on the site (`links.broken`); sub-menus
+that close when the mouse moves to them (`motion.submenu_hover_gap`).
+
+**Menus, toggles, tabs, dialogs, carousels** (`motion.*`, `dom.*`): does nothing when clicked, opens
+behind other content, opens off-screen, cut off by its container, slow, janky or unfinished animation,
+animating layout properties, Escape does not close it, focus not moved into a dialog, aria-expanded
+out of date, expanded with no content, page jumps when it opens (scrollbar), content lost when it
+opens, state lost after closing, invalid page structure after opening, elements left behind after
+closing, invisible layers blocking clicks, loaders that never finish.
+
+**Idle and motion**: endless animation loops, the page changing on its own while idle, animation
+off-screen, the reduced-motion setting ignored.
+
+**Forms** (never submitted): no validation, invalid email accepted, password shown in plain text,
+silent rejection with no message.
+
+**Click-through** (`ui_walk`): screens reachable only by buttons, and every panel, tab and dialog.
+
+**Journeys** (JEV clicks): your **What should work?** journey, checked after a reload
+(`workflow`); up to 2 journeys planned by the reasoning model; issues found on the way
+(`agent.exploration`).
+
+**Security, non-destructive**
+- Per page: mixed content, secrets in the page source (`security.client_secret`), DOM XSS, reflected
+  XSS and SQL errors from harmless probes on URL parameters and search forms, stack traces,
+  vulnerable libraries, source maps, forms posting insecurely, reverse tabnabbing, missing CSRF token,
+  password over HTTP.
+- Site: CSP missing or weak, HSTS, HTTPS redirect, clickjacking, nosniff, referrer policy, cookie
+  flags, CORS reflection, exposed files (`.env`, `.git` …), version disclosure, `security.txt`,
+  open redirects on sign-in and redirect routes.
+- Access: API endpoints that answer without a session (`player.api_no_auth`), admin, internal and
+  debug routes open to anyone (`player.admin_route_open`), signed-in pages visible when signed out
+  (`authz.protected_page_public`), pages refused to the account without an explanation (`authz.role_*`).
+
+**Specialised suites** (`suites.js`)
+- Keyboard: invisible focus, no focus at all, keyboard traps, heading levels skipped, no main
+  landmark, no skip link.
+- History: back and forward land on the wrong page or state.
+- Persistence: content changes after a reload; the session is lost in a new tab.
+- Offline: uncaught errors when the connection drops.
+- Slow network: unusable or endless loading on slow 3G; a third-party failure breaking the page.
+- Performance: slow server response, render-blocking files, static files not cached, no compression,
+  oversized images.
+- Memory: memory that keeps growing while controls are used.
+- Storage: tokens or secrets in browser storage; storage errors.
+- SEO: duplicate titles, missing descriptions, public pages hidden from search.
+- Languages: missing language, untranslated text keys.
+- Media: audio/video that fails to load, sound on autoplay, missing captions.
+- Permissions: camera, location or notification prompts on page load.
+- WebSockets: live connections that fail.
+- Dark mode: unreadable text in dark mode.
+- Search: no empty-results message; the search lost on reload or back.
+- PWA: invalid or incomplete web-app manifest.
+
+**Every finding** is verified (JEV, plus the reasoning model for borderline ones) before it is
+published, and comes with steps to reproduce, expected vs actual, the screens it happened on, and a fix.
