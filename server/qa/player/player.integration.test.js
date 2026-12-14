@@ -91,7 +91,8 @@ test('player: one session tests every page in three views, JEV picks the tools, 
 		// The dashboard gets the same public shape as before.
 		const last = commits.filter(([type]) => type === 'hybrid.state').at(-1)[1].hybrid;
 		assert.equal(last.version, 2);
-		assert.ok(last.plan.scenarios.length >= 4 && last.phases.length === 6);
+		assert.ok(last.plan.scenarios.length >= 4 && last.phases.length === 7);
+		assert.equal(last.phases.find(phase => phase.id === 'journey').status, 'skipped', 'no journey described, so none followed');
 		console.log(`[player] ${session.hybrid.pages.length} pages × 3 views in ${seconds}s, ${session.findings.length} findings, JEV tool requests ${session.hybrid.decisions.jev}`);
 	} finally { await lab.close(); }
 });
@@ -130,5 +131,21 @@ test('player: models down still produces a report from the engine\'s own rules',
 		assert.ok(session.report);
 		assert.ok(session.hybrid.decisions.rules > 0, 'the rules chose the tools');
 		assert.ok(session.findings.some(item => item.detector === 'security.exposed_file'));
+	} finally { await lab.close(); }
+});
+
+test('player: the journey the owner described is followed by JEV and checked', { timeout: 300_000 }, async () => {
+	const lab = await startQaLab();
+	try {
+		const { session, runStore, artifactStore } = harness(lab.url, { messages: [{ role: 'user', text: `${lab.url}\nUser focus for this run: Open the contact page. It should show a contact form.` }] });
+		const models = simulatedModels();
+		await runPlayer({ session, runStore, record: {}, env: { ...ENV, QASE_PLAYER_MAX_PAGES: '3' }, settings: qaModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'jev-key' }, {}), modelFetch: models.fetchImpl, artifactStore, replay: await tempReplay() });
+		assert.equal(session.status, 'done');
+		assert.equal(session.hybrid.phases.journey.status, 'done', JSON.stringify(session.hybrid.phases.journey));
+		assert.match(session.hybrid.journey.goal, /contact page/);
+		assert.ok(session.hybrid.journey.steps >= 1, 'JEV took at least one step');
+		const step = (await import('./engine.js')).publicPlayerState(session).plan.scenarios[0];
+		assert.equal(step.id, 'journey');
+		assert.equal(step.workflow, true);
 	} finally { await lab.close(); }
 });

@@ -30,6 +30,8 @@ import { buildReport, refineWithReasoner } from '../report.js';
 import { signIn, hasLoginForm, detectAuth, isSignInPage } from '../signin.js';
 import { accountQuestion, waitForAccount } from '../accountQuestion.js';
 import { UNTRUSTED_CONTENT_RULE } from '../../untrustedContent.js';
+import { explore } from '../explorer.js';
+import { requestedWorkflow, workflowInstructions, verifyWorkflow, workflowOutcome, savesData } from '../workflow.js';
 import { observePage, describeFeatures } from './observe.js';
 import { chooseTools } from './decide.js';
 import { clearBlockers } from './blockers.js';
@@ -43,6 +45,7 @@ const STAGES = [
 	['open', 'Open the site and plan'],
 	['signin', 'Sign in'],
 	['pages', 'Test every page in every selected browser and device'],
+	['journey', 'Follow the journey you described'],
 	['site', 'Site-wide checks (security, links, admin routes)'],
 	['triage', 'Verify findings (JEV)'],
 	['publish', 'Write the report']
@@ -59,6 +62,7 @@ const DEFAULT_FIX = {
 	functional: 'Reproduce with the steps, fix the cause, and add a regression test.'
 };
 
+const TOOL_LABEL = Object.fromEntries([...PAGE_TOOLS, ...SITE_TOOLS].map(tool => [tool.id, tool.label]));
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const pathOf = url => { try { const u = new URL(url); return `${u.pathname}${u.search}` || '/'; } catch { return url; } };
 const positive = (value, fallback, max) => { const n = Math.round(Number(value)); return Number.isFinite(n) && n > 0 ? Math.min(n, max) : fallback; };
@@ -91,18 +95,22 @@ export function resolveViews(session) {
 		const browserName = { chromium: 'Chrome', firefox: 'Firefox', webkit: 'Safari', msedge: 'Edge' }[engineId] ?? engineId;
 		views.push({ key, engine: engineId, profile, name: views.length ? `${profile.name}-${views.length}` : profile.name, label: `${browserName} · ${profile.label}` });
 	};
-	add(engine, primary);
 	const requested = Array.isArray(session.qaViews) ? session.qaViews : [];
-	for (const item of requested) {
-		const engineId = ['chromium', 'firefox', 'webkit'].includes(item?.engine) ? item.engine : engine;
-		const emulation = item?.device ? contextOptionsFor(item.device) : undefined;
-		const profile = emulation?.viewport
-			? { name: emulation.isMobile || emulation.hasTouch ? 'device' : 'desktop', label: `${item.device} ${emulation.viewport.width}×${emulation.viewport.height}`, viewport: emulation.viewport, deviceScaleFactor: emulation.deviceScaleFactor ?? 1, isMobile: Boolean(emulation.isMobile), hasTouch: Boolean(emulation.hasTouch), userAgent: emulation.userAgent }
-			: { ...VIEWPORTS[item?.device] ?? VIEWPORTS.desktop };
-		add(engineId, profile);
+	if (requested.length) {
+		// Exactly what the owner ticked: each browser × size (or named device) combination.
+		for (const item of requested) {
+			const engineId = ['chromium', 'firefox', 'webkit'].includes(item?.engine) ? item.engine : engine;
+			const emulation = item?.device ? contextOptionsFor(item.device) : undefined;
+			const profile = emulation?.viewport
+				? { name: emulation.isMobile || emulation.hasTouch ? 'device' : 'desktop', label: `${item.device} ${emulation.viewport.width}×${emulation.viewport.height}`, viewport: emulation.viewport, deviceScaleFactor: emulation.deviceScaleFactor ?? 1, isMobile: Boolean(emulation.isMobile), hasTouch: Boolean(emulation.hasTouch), userAgent: emulation.userAgent }
+				: VIEWPORTS[item?.size] ? { ...VIEWPORTS[item.size] } : { ...primary };
+			add(engineId, profile);
+		}
+		return views;
 	}
-	// Default: one browser, three sizes. A device run (phone/tablet) adds desktop instead.
-	if (!requested.length && !session.environmentSnapshot) {
+	// Default: the run's browser at its own size, plus tablet and mobile (a device run adds desktop).
+	add(engine, primary);
+	if (!session.environmentSnapshot) {
 		if (!primary.hasTouch) { add(engine, { ...VIEWPORTS.tablet }); add(engine, { ...VIEWPORTS.mobile }); }
 		else add(engine, { ...VIEWPORTS.desktop });
 	}
@@ -130,9 +138,10 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	const options = playerOptions(env);
 	session.qaExecutionMode = 'hybrid';
 	const previous = session.hybrid ?? {};
+	session.qaViews ??= previous.requestedViews;
 	const state = session.hybrid = {
 		version: PLAYER_VERSION, architecture: PLAYER_ARCHITECTURE, engine: 'qase-player', status: 'running', startedAt: Date.now(), updatedAt: Date.now(),
-		allowWrites: previous.allowWrites, auth: previous.auth,
+		allowWrites: previous.allowWrites, auth: previous.auth, engineChoice: 'player', requestedViews: previous.requestedViews,
 		phase: 'open', phases: {}, limitations: [], candidates: [], findingDetails: {}, models: {},
 		pages: [], decisions: { jev: 0, rules: 0, msTotal: 0, skipped: 0 }, replayed: 0,
 		coverage: { pages: 0, viewports: [], viewportNames: [], interactions: 0, hoverMenus: 0, forms: 0, securityChecks: 0, injectionUrls: 0, linksChecked: 0, exploration: 0, visualReviews: 0, scenarios: 0 }
@@ -209,6 +218,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	const candidates = state.candidates;
 	const blocked = { writes: 0, offsite: 0, samples: [] };
 	const browsers = new Map(); // engine id → QaBrowser
+	const siteWide = new Set(); // fingerprints of findings from the site-wide tools
 	let loaded = false;
 	let mainResponse;
 	let cookies = [];
@@ -237,7 +247,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				browsers.set(engineId, instance);
 			} catch (error) {
 				if (engineId === views[0].engine) throw error;
-				limitation('open', `${engineId} could not start (${String(error?.message ?? error).split('\n')[0].slice(0, 160)}); its views were not tested.`, true);
+				limitation('open', `${{ chromium: 'Chrome', firefox: 'Firefox', webkit: 'Safari' }[engineId] ?? engineId} could not start (${String(error?.message ?? error).split('\n')[0].slice(0, 160)}); its views were not tested.`, true);
 			}
 		}
 		const active = views.filter(view => browsers.has(view.engine));
@@ -390,6 +400,9 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					state.replayed++;
 					for (const item of stored.candidates) candidates.push({ ...item, id: randomUUID(), ts: Date.now() });
 					pageRecord.findings = stored.candidates.length;
+					state.coverage.pages++;
+					state.coverage.replayed = (state.coverage.replayed ?? 0) + 1;
+					for (const [key, value] of Object.entries(stored.coverage ?? {})) state.coverage[key] = (state.coverage[key] ?? 0) + (Number(value) || 0);
 					for (const link of stored.links) enqueue(link);
 					for (const link of obs.internal) enqueue(link.url);
 					pageRecord.state = 'passed';
@@ -407,6 +420,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				const tools = [...choice.run].sort((a, b) => TOOL_ORDER.indexOf(a.id) - TOOL_ORDER.indexOf(b.id));
 				pageRecord.skipped = choice.skipped.map(item => item.tool.id);
 				const found = [];
+				const pageCoverage = { forms: 0, interactions: 0, hoverMenus: 0, injectionUrls: 0, visualReviews: 0, securityChecks: 0 };
 				for (const tool of tools) {
 					if (stopped()) break;
 					await progress(`${pathOf(url)}: ${tool.label}`);
@@ -414,12 +428,12 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 						const result = await tool.run({ url, obs, views: ready, primary, browser: primaryBrowser, models, save, signal, fetchImpl: fetchGuarded, deadline: deadline(), blockedWrites: () => blocked.writes, signedIn: state.signedIn, ...shared });
 						for (const item of result.candidates ?? []) found.push(item);
 						pageRecord.tools.push(tool.id);
-						if (tool.id === 'forms') state.coverage.forms += result.tested ?? 0;
-						if (tool.id === 'interactions') state.coverage.interactions += result.tested ?? 0;
-						if (tool.id === 'hover_menus') state.coverage.hoverMenus += result.tested ?? 0;
-						if (tool.id === 'injection') state.coverage.injectionUrls += 1;
-						if (tool.id === 'layout_review') state.coverage.visualReviews += 1;
-						if (['page_security', 'injection', 'api_authz'].includes(tool.id)) state.coverage.securityChecks += result.tested ?? 0;
+						if (tool.id === 'forms') pageCoverage.forms += result.tested ?? 0;
+						if (tool.id === 'interactions') pageCoverage.interactions += result.tested ?? 0;
+						if (tool.id === 'hover_menus') pageCoverage.hoverMenus += result.tested ?? 0;
+						if (tool.id === 'injection') pageCoverage.injectionUrls += 1;
+						if (tool.id === 'layout_review') pageCoverage.visualReviews += 1;
+						if (['page_security', 'injection', 'api_authz'].includes(tool.id)) pageCoverage.securityChecks += result.tested ?? 0;
 					} catch (error) {
 						limitation('pages', `${tool.label} failed on ${pathOf(url)}: ${String(error?.message ?? error).split('\n')[0].slice(0, 160)}`);
 					}
@@ -430,7 +444,8 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				pageRecord.findings = kept.length;
 				pageRecord.state = pageRecord.state === 'failed' ? 'failed' : kept.some(item => ['critical', 'high'].includes(item.severity)) ? 'failed' : 'passed';
 				state.coverage.pages++;
-				await replay.remember(host, obs.url, { fingerprint: obs.fingerprint, settings: replaySettings, candidates: kept, tools: pageRecord.tools, links: obs.internal.map(link => link.url) });
+				for (const [key, value] of Object.entries(pageCoverage)) state.coverage[key] = (state.coverage[key] ?? 0) + value;
+				await replay.remember(host, obs.url, { fingerprint: obs.fingerprint, settings: replaySettings, candidates: kept, tools: pageRecord.tools, links: obs.internal.map(link => link.url), coverage: pageCoverage });
 			} finally {
 				pageRecord.endedAt = Date.now();
 				await closeAll();
@@ -456,6 +471,27 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		await stage('pages', 'done', `${plural(state.pages.length, 'page')} tested${state.replayed ? `, ${state.replayed} unchanged and replayed` : ''}; JEV chose the tools on ${state.decisions.jev}`);
 		try { await runStore.updateActivity(session, progressActivity, { status: 'done', summary: state.phases.pages.detail }); } catch { /* best effort */ }
 
+		// ── The owner's journey ("What should work?"): JEV clicks, the reasoner checks the result ──
+		const workflow = requestedWorkflow(session);
+		if (!workflow) state.phases.journey = { status: 'skipped', detail: 'No journey was described' };
+		else if (loaded && !stopped()) {
+			await stage('journey', 'running');
+			const writesBefore = blocked.writes;
+			const startUrl = state.signedInUrl ?? session.targetUrl;
+			const trail = [];
+			const result = await explore({ browser: primaryBrowser, profile: views[0].profile, startUrl, models, knownIssues: candidates.map(item => item.title).slice(0, 40), maxSteps: 30, deadline: Math.min(deadline(), Date.now() + 6 * 60_000), signal,
+				blockedWrites: () => blocked.writes, save, signedIn: Boolean(state.signedIn), pages: state.pages.map(page => pathOf(page.url)), goal: workflowInstructions(workflow, { allowWrites: state.allowWrites === true }), focus: workflow,
+				onStep: step => { trail.push(String(step.line ?? step.name)); void progress(`Journey: ${String(step.line ?? step.name).slice(0, 120)}`); } }).catch(error => ({ candidates: [], summary: { steps: 0, error: String(error?.message ?? error) } }));
+			candidates.push(...(result.candidates ?? []));
+			const endUrl = [...(result.summary.visited ?? [])].at(-1) ?? startUrl;
+			const verdict = result.summary.steps ? await verifyWorkflow({ goal: workflow, trail: result.summary.trail ?? trail, url: endUrl, openPage: url => primaryBrowser.openPage(views[0].profile).then(async opened => { await primaryBrowser.goto(opened.page, url, opened.log, { quietMs: 1200 }).catch(() => {}); return opened; }), models, save, signal }).catch(() => undefined) : undefined;
+			const outcome = workflowOutcome({ goal: workflow, steps: result.summary.steps ?? 0, verdict, blockedWrites: blocked.writes - writesBefore, allowWrites: state.allowWrites === true, savesData: savesData(workflow) });
+			candidates.push(...(outcome.candidates ?? []));
+			state.journey = { goal: workflow, steps: result.summary.steps ?? 0, completed: verdict?.completed, persisted: verdict?.persisted, artifactId: verdict?.artifactId, evidence: outcome.evidence, outcome: outcome.candidates?.length ? 'failed' : outcome.blocked ? 'blocked' : outcome.inconclusive ? 'inconclusive' : 'passed', reason: outcome.blocked ?? outcome.inconclusive };
+			if (outcome.inconclusive || outcome.blocked) limitation('journey', `Your journey "${workflow}": ${outcome.blocked ?? outcome.inconclusive}`, true);
+			await stage('journey', 'done', `${state.journey.outcome === 'passed' ? 'Completed' : state.journey.outcome === 'failed' ? 'Did not complete' : 'Not confirmed'} in ${plural(state.journey.steps, 'step')}`);
+		}
+
 		// ── Site-wide tools ──────────────────────────────────────────────────
 		if (loaded && !stopped()) {
 			await stage('site', 'running');
@@ -463,6 +499,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			await Promise.all(SITE_TOOLS.map(async tool => {
 				try {
 					const result = await tool.run({ targetUrl: session.targetUrl, origin, mainResponse, cookies, pages, allLinks, fetchImpl: fetchGuarded, deadline: Date.now() + 120_000 });
+					for (const item of result.candidates) siteWide.add(item.fingerprint);
 					candidates.push(...result.candidates);
 					if (tool.id === 'links') state.coverage.linksChecked = result.tested;
 					else state.coverage.securityChecks += result.tested ?? 0;
@@ -496,6 +533,14 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	try {
 		const refined = await refineWithReasoner({ models, target: session.targetUrl, findings: result.findings, coverage: state.coverage, limitations: state.limitations, signal: AbortSignal.timeout(150_000) }).catch(() => ({}));
 		const published = [];
+		// Each finding belongs to the page steps it was found on; the rest to the site-wide step.
+		const pageIndex = new Map(state.pages.map((page, index) => [page.url.split('#')[0], `page-${index}`]));
+		const stepsFor = item => {
+			if (item.source === 'workflow' || item.detector === 'workflow') return ['journey'];
+			if (siteWide.has(item.fingerprint) || item.category === 'security' && /header|cookie|cors|https|transport|security\.txt|exposed/i.test(`${item.detector} ${item.title}`) && !item.url?.includes('?')) return ['site'];
+			const ids = [...new Set([item.url, ...(item.urls ?? [])].map(url => pageIndex.get(String(url ?? '').split('#')[0])).filter(Boolean))];
+			return ids.length ? ids : ['site'];
+		};
 		for (const [index, item] of result.findings.entries()) {
 			const finding = redact(session.id, {
 				id: randomUUID(), ts: Date.now(), title: item.title, severity: item.severity, category: item.category, url: item.url,
@@ -503,7 +548,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				evidence: [item.evidence, item.viewports?.length ? `Reproduced at: ${item.viewports.join(', ')}` : '', item.urls?.length > 1 ? `Also on: ${item.urls.slice(1, 6).join(', ')}` : '', item.verification ? `Verified by ${item.verification.by} (p=${item.verification.probability})` : 'Not model-verified (detector confidence)'].filter(Boolean).join('\n'),
 				engine: session.engine, status: 'open', statusTs: Date.now(), statusNote: '',
 				selector: item.selector, viewports: item.viewports, fix: refined.fixes?.get(index) ?? item.fix ?? DEFAULT_FIX[item.category] ?? DEFAULT_FIX.functional,
-				artifactId: item.artifactId, source: item.source, detector: item.detector, score: item.score
+				artifactId: item.artifactId, source: item.source, detector: item.detector, score: item.score, scenarioIds: stepsFor(item)
 			});
 			state.findingDetails[finding.id] = { selector: finding.selector, viewports: finding.viewports, fix: finding.fix, artifactId: finding.artifactId, source: finding.source, detector: finding.detector };
 			session.findings = [...(session.findings ?? []), finding];
@@ -536,12 +581,15 @@ export function publicPlayerState(session) {
 	const state = session.hybrid ?? {};
 	const pages = state.pages ?? [];
 	const scenarios = pages.slice(0, 120).map((page, index) => ({
-		id: `page-${index}`, unit: 'page', title: `${pathOf(page.url)}${page.title ? ` — ${page.title}` : ''}`,
+		id: `page-${index}`, unit: 'page', page: page.url, title: `${pathOf(page.url)}${page.title ? ` — ${page.title}` : ''}`,
 		state: page.state === 'running' ? 'running' : page.state === 'failed' ? 'failed' : 'passed',
-		reason: page.replayed ? 'Unchanged since the last run: result replayed.' : [page.features, page.tools?.length ? `tools: ${page.tools.join(', ')}` : '', page.note].filter(Boolean).join(' · '),
-		priority: index, origin: 'crawl', revision: 0, findings: page.findings ?? 0, candidates: page.findings ?? 0
+		reason: page.replayed ? 'Unchanged since the last run: result replayed.' : [page.features, page.note].filter(Boolean).join(' · '),
+		evidence: [page.replayed ? 'Unchanged since the last run, so the stored result was reused.' : '', page.features ? `Contains: ${page.features}` : '', page.tools?.length ? `Checks run: ${page.tools.map(id => TOOL_LABEL[id] ?? id).join(', ')}` : '', page.skipped?.length ? `Checks JEV judged unnecessary here: ${page.skipped.map(id => TOOL_LABEL[id] ?? id).join(', ')}` : '', page.popups?.length ? `Pop-ups handled: ${page.popups.join('; ')}` : ''].filter(Boolean),
+		priority: index, origin: 'crawl', revision: 0, findings: page.findings ?? 0, candidates: page.findings ?? 0, startedAt: page.startedAt, endedAt: page.endedAt
 	}));
-	const counts = state => scenarios.filter(item => item.state === state).length;
+	if (state.journey) scenarios.unshift({ id: 'journey', unit: 'explore', workflow: true, title: `Your journey: ${state.journey.goal}`, state: state.journey.outcome === 'failed' ? 'failed' : state.journey.outcome === 'passed' ? 'passed' : state.journey.outcome === 'blocked' ? 'blocked' : 'inconclusive', reason: state.journey.reason, evidence: state.journey.evidence ?? [], artifactId: state.journey.artifactId, priority: -1, origin: 'owner', revision: 0, findings: 0, candidates: 0 });
+	if (state.phases?.site) scenarios.push({ id: 'site', unit: 'site', title: 'Site-wide checks — security headers, cookies, broken links, admin routes, open redirects', state: state.phases.site.status === 'running' ? 'running' : 'passed', reason: state.phases.site.detail, evidence: [], priority: scenarios.length, origin: 'crawl', revision: 0, findings: 0, candidates: 0 });
+	const counts = value => scenarios.filter(item => item.state === value).length;
 	return {
 		version: PLAYER_VERSION, architecture: PLAYER_ARCHITECTURE, engine: 'qase-player', status: state.status, phase: state.phase,
 		phases: STAGES.map(([id, label]) => ({ id, label, status: state.phases?.[id]?.status ?? 'pending', detail: state.phases?.[id]?.detail, startedAt: state.phases?.[id]?.startedAt, endedAt: state.phases?.[id]?.endedAt })),

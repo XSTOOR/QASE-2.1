@@ -3,6 +3,7 @@ import { planPresentation } from './planPresentation.js';
 /** Derive identity from the run, never the server's currently selected model. */
 export function qaExecutionModeLabel(session) {
   if (session?.mode !== 'qa') return '';
+  if (session.hybrid?.architecture === 'player') return 'QA engine · every page in every selected browser and screen, checks chosen by JEV';
   if (session.hybrid?.version === 2) return 'QA engine · automated checks + reasoning model + JEV verification';
   if (session.qaExecutionMode === 'hybrid') return 'Hybrid QA (previous engine)';
   if (session.jev || session.report?.executionEvidence?.controller === 'coverage-decisions-v2') return 'JEV-only QA (previous engine)';

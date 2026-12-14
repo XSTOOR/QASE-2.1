@@ -22,6 +22,13 @@ function browserLabel(session) {
 	const facts = session.runtimeFacts;
 	const engine = facts?.launchedEngineId || session.engine;
 	const engineLabel = ({ chromium: 'Chromium', firefox: 'Firefox', webkit: 'WebKit' })[engine] || engine || 'Browser';
+	// The player engine tests the browser × screen combinations the owner chose: name them.
+	const views = session.hybrid?.views;
+	if (Array.isArray(views) && views.length) {
+		const browsers = [...new Set(views.map(view => String(view.label).split(' · ')[0]))];
+		const screens = [...new Set(views.map(view => String(view.label).split(' · ')[1]?.replace(/\s+\d+×\d+$/, '')).filter(Boolean))];
+		return [`${screens.join(', ')}`, browsers.join(', ')];
+	}
 	return [env?.device ? `${env.device} · ${[env.browser, env.browserVersion].filter(Boolean).join(' ')}` : 'Desktop, tablet and mobile viewports',
 		[engineLabel, facts?.browserVersion].filter(Boolean).join(' ')];
 }

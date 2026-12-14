@@ -1475,9 +1475,37 @@ function applySessionSnapshot(session) {
 
 async function startRun() { openQaStart(); }
 
+/** At most this many browser × screen combinations per run: each one is a browser tab per page. */
+const MAX_QA_VIEWS = 6;
+
+/** The "Test on" choice as views for the QA engine: every ticked browser × every ticked screen. */
+export function selectedQaViews(doc = document) {
+	const engines = [...doc.querySelectorAll('input[name="qa-view-engine"]:checked')].map(input => input.value);
+	const sizes = [...doc.querySelectorAll('input[name="qa-view-size"]:checked')].map(input => input.value);
+	return engines.flatMap(engine => sizes.map(size => ({ engine, size })));
+}
+
+function syncQaViews() {
+	const count = $('qa-views-count');
+	if (!count) return;
+	const views = selectedQaViews();
+	const engines = new Set(views.map(view => view.engine));
+	count.dataset.state = !views.length || views.length > MAX_QA_VIEWS ? 'invalid' : 'ok';
+	count.textContent = !views.length ? 'Tick at least one browser and one screen.'
+		: views.length > MAX_QA_VIEWS ? `${views.length} combinations. Choose up to ${MAX_QA_VIEWS} at a time.`
+			: `${views.length} combination${views.length === 1 ? '' : 's'}.${engines.has('chromium') ? ' Chrome also covers Edge and Brave, which use the same engine.' : ''}`;
+}
+
+function qaViewsError() {
+	const views = selectedQaViews();
+	if (!views.length) return 'Tick at least one browser and one screen under "Test on".';
+	if (views.length > MAX_QA_VIEWS) return `Choose up to ${MAX_QA_VIEWS} browser and screen combinations under "Test on".`;
+	return '';
+}
+
 async function createQaRun({
 	targetUrl, device, deviceLandscape, selectedTests, securityAuthorization,
-	kickoffText, engine = 'chromium', coreFlowsOnly = false, environmentId, scopeSelection, qaExecutionMode, testCaseId, allowTestWrites = false, testAccount
+	kickoffText, engine = 'chromium', coreFlowsOnly = false, environmentId, scopeSelection, qaExecutionMode, testCaseId, allowTestWrites = false, testAccount, qaViews
 }) {
 	void markOnboarded();
 	const session = await api('/sessions', {
@@ -1488,6 +1516,7 @@ async function createQaRun({
 			engine,
 			selectedTests,
 			...(qaExecutionMode ? { qaExecutionMode } : {}),
+			...(qaViews?.length ? { qaViews } : {}),
 			...(allowTestWrites ? { allowTestWrites: true } : {}),
 			...(testAccount ? { testAccount } : {}),
 			...(testCaseId ? { testCaseId } : {}),
@@ -5468,11 +5497,14 @@ function syncQaSelectionSummary() {
 	browserAction.textContent = browser.actionLabel || '';
 	$('qa-launch-retry-checks').hidden = !state.qaTestCatalogFailed;
 	const smoke = $('qa-public-smoke');
-	smoke.disabled = qaUi.testsFieldset.disabled || !qaSelectableInputs().some(input => publicSmokeTests.has(input.value));
-	$('qa-public-smoke-status').hidden = smoke.disabled
-		|| qaSelectableInputs().some(input => input.checked !== publicSmokeTests.has(input.value))
-		|| [...qaUi.scopeOptions.querySelectorAll('.qa-scope')].some(input => input.checked !== publicSmokeScope.has(input.value))
-		|| $('qa-allow-test-writes').checked;
+	if (smoke) {
+		smoke.disabled = qaUi.testsFieldset.disabled || !qaSelectableInputs().some(input => publicSmokeTests.has(input.value));
+		$('qa-public-smoke-status').hidden = smoke.disabled
+			|| qaSelectableInputs().some(input => input.checked !== publicSmokeTests.has(input.value))
+			|| [...qaUi.scopeOptions.querySelectorAll('.qa-scope')].some(input => input.checked !== publicSmokeScope.has(input.value))
+			|| $('qa-allow-test-writes').checked;
+	}
+	syncQaViews();
 	const summary = $('qa-selection-summary');
 	if (!summary) return;
 	const blockedReason = qaLaunchBlockedReason();
@@ -5949,7 +5981,8 @@ if (qaUi.dialog) {
 	// browser compatibility tracks the engine checkboxes instead.
 	if (qaUi.scopeOptions) {
 		const scopeBoxes = () => [...qaUi.scopeOptions.querySelectorAll('.qa-scope')];
-		$('qa-public-smoke').addEventListener('click', () => {
+		for (const input of document.querySelectorAll('input[name="qa-view-engine"], input[name="qa-view-size"]')) input.addEventListener('change', syncQaViews);
+		$('qa-public-smoke')?.addEventListener('click', () => {
 			for (const input of qaSelectableInputs()) input.checked = publicSmokeTests.has(input.value);
 			for (const box of scopeBoxes()) box.checked = publicSmokeScope.has(box.value);
 			$('qa-allow-test-writes').checked = false;
@@ -6103,6 +6136,8 @@ if (qaUi.dialog) {
 			return;
 		}
 		const testAccount = accountUser ? { username: accountUser, password: accountPassword, loginUrl: $('qa-account-login-url')?.value.trim() || undefined, authorized: true } : undefined;
+		const viewsProblem = qaViewsError();
+		if (viewsProblem) { setQaFormError(viewsProblem); document.querySelector('input[name="qa-view-engine"]')?.focus(); return; }
 		// Full review: QA, compliance and Founder review in one run with one combined report.
 		if ($('qa-full-review')?.checked) {
 			if (!$('qa-full-authorized')?.checked) { setQaFormError('Confirm that you are allowed to test and review this product.'); $('qa-full-authorized')?.focus(); return; }
@@ -6116,7 +6151,7 @@ if (qaUi.dialog) {
 					targetUrl, authorizationConfirmed: true, device, deviceLandscape,
 					environmentId: hybridOptions?.environmentId ?? selectedEnvIds[0], ...(hybridOptions?.engine ? { engine: hybridOptions.engine } : {}),
 					...(testAccount ? { testAccount } : {}),
-					qa: { selectedTests, securityAuthorization, scopeSelection: scopeValues, testCaseId: qaUi._testCaseId, allowTestWrites: $('qa-allow-test-writes')?.checked === true, kickoffText, ...(hybridOptions ? { qaExecutionMode: 'hybrid' } : {}) },
+					qa: { selectedTests, securityAuthorization, scopeSelection: scopeValues, testCaseId: qaUi._testCaseId, allowTestWrites: $('qa-allow-test-writes')?.checked === true, kickoffText, qaViews: selectedQaViews(), ...(hybridOptions ? { qaExecutionMode: 'hybrid' } : {}) },
 					sqa: { regions: text('qa-full-regions') },
 					founder: { brief: { goals: text('qa-full-goals'), audience: text('qa-full-audience') } }
 				}) });
@@ -6153,7 +6188,7 @@ if (qaUi.dialog) {
 			const hybridOptions = hybridLaunchOptions({ config: state.config, mode: qaUi.executionMode?.value, envIds: selectedEnvIds, configurations: qaMatrixState.index });
 			if (hybridOptions) {
 				await createQaRun({ targetUrl, device, deviceLandscape, selectedTests, securityAuthorization, kickoffText,
-					scopeSelection: scopeValues, testCaseId: qaUi._testCaseId, allowTestWrites: $('qa-allow-test-writes')?.checked === true, testAccount, ...hybridOptions });
+					scopeSelection: scopeValues, testCaseId: qaUi._testCaseId, allowTestWrites: $('qa-allow-test-writes')?.checked === true, testAccount, qaViews: selectedQaViews(), ...hybridOptions });
 				for (const id of ['qa-account-username', 'qa-account-password', 'qa-account-login-url']) $(id).value = '';
 				$('qa-account-consent').checked = false;
 				qaUi.targetUrl.value = ''; $('qa-goal').value = '';

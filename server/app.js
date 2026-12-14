@@ -193,7 +193,8 @@ export function validateQaViews(value) {
 		const engine = item?.engine ?? 'chromium';
 		if (!['chromium', 'firefox', 'webkit'].includes(engine)) throw new Error('Unknown browser engine.');
 		if (item?.device !== undefined && !isDeviceId(item.device)) throw new Error('Unknown device.');
-		return { engine, ...(item?.device ? { device: item.device } : {}) };
+		if (item?.size !== undefined && !['desktop', 'tablet', 'mobile'].includes(item.size)) throw new Error('Unknown screen size.');
+		return { engine, ...(item?.device ? { device: item.device } : {}), ...(item?.size ? { size: item.size } : {}) };
 	});
 }
 
@@ -1939,8 +1940,6 @@ export function createApplication(options = {}) {
 			{
 				device, deviceLandscape, engine, ownerUserId: request.auth?.userId,
 				cohort, selectedTests, securityAuthorization, qaExecutionMode: 'hybrid',
-				qaEngine: request.body?.qaEngine ?? (appEnvironment.QASE_QA_ENGINE === 'adaptive' ? 'adaptive' : 'player'),
-				...(qaViews.length ? { qaViews } : {}),
 				...(scopeSelection ? { scopeSelection } : {}),
 				environmentId: environment?.envId,
 				environmentSnapshot: environment,
@@ -1951,6 +1950,9 @@ export function createApplication(options = {}) {
 		);
 		session.hybrid = createQaState({ allowWrites: request.body?.allowTestWrites === true,
 			auth: testAccount ? { authorized: true, loginUrl: testAccount.loginUrl, expectedUrl: testAccount.expectedUrl } : undefined });
+		// The engine and the browser × screen choice travel in the QA state, which both stores keep whole.
+		session.hybrid.engineChoice = request.body?.qaEngine ?? (appEnvironment.QASE_QA_ENGINE === 'adaptive' ? 'adaptive' : 'player');
+		if (qaViews.length) session.hybrid.requestedViews = qaViews;
 		if (testAccount) {
 			await services.secrets.store(session.id, { QA_USERNAME: testAccount.username, QA_PASSWORD: testAccount.password });
 			session.secretNames = await services.secrets.names(session.id);

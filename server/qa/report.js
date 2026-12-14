@@ -21,7 +21,7 @@ function deterministicSummary({ target, findings, coverage, verdict }) {
 	const counts = bySeverity(findings);
 	const parts = SEVERITIES.filter(severity => counts[severity]).map(severity => `${counts[severity]} ${severity}`);
 	const top = findings.slice(0, 3).map(item => item.title).join('; ');
-	const scope = `${coverage.pages} page${coverage.pages === 1 ? '' : 's'} across ${coverage.viewports.length} viewport${coverage.viewports.length === 1 ? '' : 's'}, ${coverage.interactions} interactive controls, ${coverage.forms} forms and ${coverage.securityChecks} security checks`;
+	const scope = `${coverage.pages} page${coverage.pages === 1 ? '' : 's'}${coverage.replayed ? ` (${coverage.replayed} unchanged since the last run, results reused)` : ''} across ${coverage.viewports.length} viewport${coverage.viewports.length === 1 ? '' : 's'}, ${coverage.interactions} interactive controls, ${coverage.forms} forms and ${coverage.securityChecks} security checks`;
 	if (verdict === 'blocked') return `QASE could not load ${target}, so no testing was possible. See the limitations for the exact error.`;
 	if (!findings.length) return `QASE tested ${scope} on ${target} and found no defects that passed verification.`;
 	return `QASE tested ${scope} on ${target} and confirmed ${findings.length} defect${findings.length === 1 ? '' : 's'} (${parts.join(', ')}). Most important: ${top}.`;

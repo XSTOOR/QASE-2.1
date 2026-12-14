@@ -106,8 +106,10 @@ test('views: the run browser at three sizes by default, or the browsers and devi
 	const standard = resolveViews({ engine: 'chromium', device: 'desktop' });
 	assert.equal(standard.length, 3);
 	assert.ok(standard[0].label.startsWith('Chrome'));
-	const chosen = resolveViews({ engine: 'chromium', device: 'desktop', qaViews: [{ engine: 'firefox' }, { engine: 'webkit', device: 'iphone-15-pro' }, { engine: 'firefox' }] });
-	assert.deepEqual(chosen.map(view => view.engine), ['chromium', 'firefox', 'webkit'], 'duplicates dropped, no default sizes added');
+	const chosen = resolveViews({ engine: 'chromium', device: 'desktop', qaViews: [{ engine: 'firefox', size: 'desktop' }, { engine: 'webkit', device: 'iphone-15-pro' }, { engine: 'firefox', size: 'desktop' }, { engine: 'chromium', size: 'mobile' }] });
+	assert.deepEqual(chosen.map(view => view.engine), ['firefox', 'webkit', 'chromium'], 'exactly the ticked combinations, duplicates dropped');
+	assert.ok(chosen[0].label.startsWith('Firefox · Desktop') && chosen[2].profile.hasTouch);
+	assert.throws(() => validateQaViews([{ size: 'watch' }]), /screen size/);
 	assert.throws(() => validateQaViews([{ engine: 'ie6' }]), /Unknown browser/);
 	assert.throws(() => validateQaViews(Array(9).fill({})), /up to 8/);
 	assert.deepEqual(validateQaViews([{ engine: 'webkit' }]), [{ engine: 'webkit' }]);
@@ -117,6 +119,7 @@ test('engine choice: the player by default, the adaptive engine on request, and 
 	assert.equal(qaEngineFor({}, {}), 'player');
 	assert.equal(qaEngineFor({}, { QASE_QA_ENGINE: 'adaptive' }), 'adaptive');
 	assert.equal(qaEngineFor({ qaEngine: 'adaptive' }, {}), 'adaptive');
+	assert.equal(qaEngineFor({ hybrid: { engineChoice: 'adaptive' } }, {}), 'adaptive', 'the choice saved at creation');
 	assert.equal(qaEngineFor({ qaEngine: 'player', hybrid: { architecture: 'adaptive', phases: { observe: {} } } }, {}), 'adaptive', 'a started adaptive run resumes as adaptive');
 	assert.equal(qaEngineFor({ hybrid: { architecture: 'player' } }, { QASE_QA_ENGINE: 'adaptive' }), 'player');
 });
@@ -130,7 +133,7 @@ test('the dashboard sees each page as a step with its tools, and a plain feature
 	assert.equal(state.version, 2);
 	assert.equal(state.phases.find(phase => phase.id === 'pages').status, 'running');
 	assert.deepEqual(state.plan.summary, { total: 3, revisions: 0, passed: 2, failed: 0, running: 1, pending: 0 });
-	assert.match(state.plan.scenarios[0].reason, /forms/);
+	assert.ok(state.plan.scenarios[0].evidence.some(line => /Form validation/.test(line)), 'the checks that ran are listed in plain words');
 	assert.match(state.plan.scenarios[1].reason, /replayed/);
 	assert.equal(describeFeatures(obs().features), 'static content');
 });

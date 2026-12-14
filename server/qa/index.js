@@ -16,7 +16,8 @@ import { runPlayer } from './player/engine.js';
 export function qaEngineFor(session, env = process.env) {
 	if (session.hybrid?.architecture === 'player') return 'player';
 	if (session.hybrid?.architecture === 'adaptive' && Object.keys(session.hybrid.phases ?? {}).length) return 'adaptive';
-	if (['player', 'adaptive'].includes(session.qaEngine)) return session.qaEngine;
+	const choice = session.qaEngine ?? session.hybrid?.engineChoice;
+	if (['player', 'adaptive'].includes(choice)) return choice;
 	return env.QASE_QA_ENGINE === 'adaptive' ? 'adaptive' : 'player';
 }
 
