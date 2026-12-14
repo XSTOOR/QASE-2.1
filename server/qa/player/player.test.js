@@ -1,0 +1,136 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { chromium } from 'playwright';
+import { sampleValue, clearBlockers } from './blockers.js';
+import { chooseTools, candidateTools, RUN_THRESHOLD } from './decide.js';
+import { createReplayStore, settingsKey } from './replay.js';
+import { resolveViews, publicPlayerState } from './engine.js';
+import { describeFeatures } from './observe.js';
+import { PAGE_TOOLS, SITE_TOOLS, ADMIN_PATHS } from './tools.js';
+import { qaEngineFor } from '../index.js';
+import { validateQaViews } from '../../app.js';
+
+const obs = (features = {}, extra = {}) => ({ url: 'https://shop.test/', title: 'Shop', headings: ['Shop'], internal: [], external: [], forms: [], api: [], features: { forms: 0, inputs: 0, navigation: 0, links: 0, disclosures: 0, dialogs: 0, menus: 0, carousels: 0, search: 0, passwordFields: 0, media: 0, animated: false, queryParams: 0, apiCalls: 0, ...features }, ...extra });
+const ctx = { views: [{ profile: { hasTouch: false } }], primary: { profile: { hasTouch: false } }, models: { visionAvailable: () => false }, signedIn: false };
+
+test('pop-up fields get a neutral sample value that fits the question', () => {
+	assert.equal(sampleValue({ label: 'Enter your city or location' }), 'New York');
+	assert.equal(sampleValue({ label: 'ZIP code' }), '10001');
+	assert.equal(sampleValue({ label: 'Email', type: 'email' }), 'qa.tester@example.com');
+	assert.equal(sampleValue({ label: 'Something else' }), 'test');
+});
+
+test('a location pop-up with no close button is filled in, so the page underneath can be tested', { timeout: 60_000 }, async () => {
+	const browser = await chromium.launch();
+	try {
+		const page = await browser.newPage();
+		await page.setContent(`<main><button id="search">Search</button></main>
+			<div role="dialog" aria-modal="true" id="loc" style="position:fixed;inset:0;background:#fff;z-index:50;display:grid;place-items:center">
+				<form onsubmit="event.preventDefault(); if (this.city.value) document.getElementById('loc').remove();">
+					<label>Your location <input name="city" placeholder="Enter your city"></label>
+					<button type="button">Detect my location</button><button>Continue</button>
+				</form></div>`);
+		const result = await clearBlockers(page);
+		assert.equal(result.blocked, undefined, 'the pop-up is gone');
+		assert.ok(result.filled.some(item => item.includes('New York')), JSON.stringify(result));
+		assert.equal(await page.locator('#loc').count(), 0);
+		await page.click('#search', { timeout: 2000 }); // reachable now
+	} finally { await browser.close(); }
+});
+
+test('the engine says when a pop-up still blocks the page instead of reporting what is under it', { timeout: 60_000 }, async () => {
+	const browser = await chromium.launch();
+	try {
+		const page = await browser.newPage();
+		await page.setContent('<div role="dialog" aria-modal="true" style="position:fixed;inset:0;background:#fff;z-index:50"><p>Please wait while we verify your browser</p></div>');
+		const result = await clearBlockers(page);
+		assert.match(result.blocked ?? '', /verify your browser/);
+	} finally { await browser.close(); }
+});
+
+test('JEV is asked only about tools whose prerequisite is on the page; always-on tools are not asked', async () => {
+	const page = obs({ forms: 1, inputs: 3, navigation: 4, menus: 1 }, { internal: [{ url: 'https://shop.test/a', label: 'A', region: 'nav' }] });
+	const { always, optional } = candidateTools(PAGE_TOOLS, page, ctx);
+	assert.deepEqual(always.map(tool => tool.id), ['page_audit', 'page_security']);
+	assert.deepEqual(optional.map(tool => tool.id).sort(), ['forms', 'hover_menus', 'interactions', 'navigation']);
+	let asked;
+	const models = { jevAvailable: () => true, decide: async (state, questions) => { asked = { state, questions }; return { forms: { noul: 0.9 }, navigation: { noul: RUN_THRESHOLD - 0.1 }, hover_menus: { noul: 0.5 }, interactions: { noul: 0.05 } }; } };
+	const choice = await chooseTools(PAGE_TOOLS, page, ctx, { models, site: 'https://shop.test/', goal: 'checkout' });
+	assert.equal(Object.keys(asked.questions).length, 4, 'one request, one question per optional tool');
+	assert.equal(asked.state.owner_focus, 'checkout');
+	assert.match(asked.state.contains, /1 form \(3 fields\)/);
+	assert.deepEqual(choice.run.map(tool => tool.id).sort(), ['forms', 'hover_menus', 'page_audit', 'page_security']);
+	assert.deepEqual(choice.skipped.map(item => item.tool.id).sort(), ['interactions', 'navigation']);
+	assert.equal(choice.by, 'jev');
+});
+
+test('without JEV the prerequisites decide, so testing never stops', async () => {
+	const page = obs({ forms: 1 });
+	const down = await chooseTools(PAGE_TOOLS, page, ctx, { models: { jevAvailable: () => false } });
+	assert.equal(down.by, 'rules');
+	assert.ok(down.run.some(tool => tool.id === 'forms'));
+	const failing = await chooseTools(PAGE_TOOLS, page, ctx, { models: { jevAvailable: () => true, decide: async () => undefined } });
+	assert.equal(failing.by, 'rules');
+	assert.ok(failing.run.some(tool => tool.id === 'forms'));
+});
+
+test('API authorization runs only when signed in and the page called a GET endpoint', () => {
+	const api = obs({ apiCalls: 1 }, { api: [{ method: 'GET', path: '/api/orders', url: 'https://shop.test/api/orders', status: 200 }] });
+	const tool = PAGE_TOOLS.find(item => item.id === 'api_authz');
+	assert.equal(tool.applies(api, { ...ctx, signedIn: false }), false);
+	assert.equal(tool.applies(api, { ...ctx, signedIn: true }), true);
+	assert.ok(SITE_TOOLS.some(item => item.id === 'admin_routes') && ADMIN_PATHS.includes('/api/admin'));
+});
+
+test('replay returns a stored page only while its structure and the run settings are unchanged', async () => {
+	let now = 1_000;
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qase-replay-unit-'));
+	const store = createReplayStore({ dir, now: () => now, maxAgeMs: 10_000 });
+	const settings = settingsKey({ views: [{ key: 'chromium:1440x900:p' }], signedIn: false });
+	await store.remember('shop.test', 'https://shop.test/', { fingerprint: 'abc', settings, candidates: [{ title: 'Bug', artifactId: 'A1' }], tools: ['page_audit'], links: ['https://shop.test/a'] });
+	await store.save('shop.test');
+	const fresh = createReplayStore({ dir, now: () => now, maxAgeMs: 10_000 });
+	const hit = await fresh.lookup('shop.test', 'https://shop.test/', { fingerprint: 'abc', settings });
+	assert.equal(hit.candidates[0].title, 'Bug');
+	assert.equal(hit.candidates[0].artifactId, undefined, 'screenshots are not carried across runs');
+	assert.equal(await fresh.lookup('shop.test', 'https://shop.test/', { fingerprint: 'changed', settings }), undefined, 'a changed page is tested again');
+	assert.equal(await fresh.lookup('shop.test', 'https://shop.test/', { fingerprint: 'abc', settings: settingsKey({ views: [], signedIn: true }) }), undefined, 'different views or sign-in test again');
+	now += 20_000;
+	assert.equal(await fresh.lookup('shop.test', 'https://shop.test/', { fingerprint: 'abc', settings }), undefined, 'old results expire');
+});
+
+test('views: the run browser at three sizes by default, or the browsers and devices the owner chose', () => {
+	const standard = resolveViews({ engine: 'chromium', device: 'desktop' });
+	assert.equal(standard.length, 3);
+	assert.ok(standard[0].label.startsWith('Chrome'));
+	const chosen = resolveViews({ engine: 'chromium', device: 'desktop', qaViews: [{ engine: 'firefox' }, { engine: 'webkit', device: 'iphone-15-pro' }, { engine: 'firefox' }] });
+	assert.deepEqual(chosen.map(view => view.engine), ['chromium', 'firefox', 'webkit'], 'duplicates dropped, no default sizes added');
+	assert.throws(() => validateQaViews([{ engine: 'ie6' }]), /Unknown browser/);
+	assert.throws(() => validateQaViews(Array(9).fill({})), /up to 8/);
+	assert.deepEqual(validateQaViews([{ engine: 'webkit' }]), [{ engine: 'webkit' }]);
+});
+
+test('engine choice: the player by default, the adaptive engine on request, and a run never switches', () => {
+	assert.equal(qaEngineFor({}, {}), 'player');
+	assert.equal(qaEngineFor({}, { QASE_QA_ENGINE: 'adaptive' }), 'adaptive');
+	assert.equal(qaEngineFor({ qaEngine: 'adaptive' }, {}), 'adaptive');
+	assert.equal(qaEngineFor({ qaEngine: 'player', hybrid: { architecture: 'adaptive', phases: { observe: {} } } }, {}), 'adaptive', 'a started adaptive run resumes as adaptive');
+	assert.equal(qaEngineFor({ hybrid: { architecture: 'player' } }, { QASE_QA_ENGINE: 'adaptive' }), 'player');
+});
+
+test('the dashboard sees each page as a step with its tools, and a plain feature summary', () => {
+	const state = publicPlayerState({ hybrid: { status: 'running', phase: 'pages', phases: { open: { status: 'done' }, pages: { status: 'running' } }, pages: [
+		{ url: 'https://shop.test/', state: 'passed', tools: ['page_audit', 'forms'], findings: 2, features: '1 form (2 fields)' },
+		{ url: 'https://shop.test/a', state: 'passed', replayed: true, tools: ['page_audit'] },
+		{ url: 'https://shop.test/b', state: 'running', tools: [] }
+	], coverage: {}, limitations: [] } });
+	assert.equal(state.version, 2);
+	assert.equal(state.phases.find(phase => phase.id === 'pages').status, 'running');
+	assert.deepEqual(state.plan.summary, { total: 3, revisions: 0, passed: 2, failed: 0, running: 1, pending: 0 });
+	assert.match(state.plan.scenarios[0].reason, /forms/);
+	assert.match(state.plan.scenarios[1].reason, /replayed/);
+	assert.equal(describeFeatures(obs().features), 'static content');
+});

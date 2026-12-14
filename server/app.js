@@ -185,9 +185,22 @@ function validateTestAccount(value) {
 	return { username, password, loginUrl: url('loginUrl'), expectedUrl: url('expectedUrl') };
 }
 
+/** Browsers and devices tested together in one QA run (the player engine). */
+export function validateQaViews(value) {
+	if (value === undefined || value === null) return [];
+	if (!Array.isArray(value) || value.length > 8) throw new Error('Choose up to 8 browser and device combinations.');
+	return value.map(item => {
+		const engine = item?.engine ?? 'chromium';
+		if (!['chromium', 'firefox', 'webkit'].includes(engine)) throw new Error('Unknown browser engine.');
+		if (item?.device !== undefined && !isDeviceId(item.device)) throw new Error('Unknown device.');
+		return { engine, ...(item?.device ? { device: item.device } : {}) };
+	});
+}
+
 export function createApplication(options = {}) {
 	const services = assertApplicationServices(options.services);
 	const environment = options.environment ?? process.env;
+	const appEnvironment = environment;
 	const isProduction = String(environment.NODE_ENV ?? '').toLowerCase() === 'production';
 	const access = options.access ?? createInstanceAccess({
 		tenantContext: options.tenantContext ?? services.tenantContext
@@ -1901,6 +1914,7 @@ export function createApplication(options = {}) {
 		let selectedTests;
 		let securityAuthorization;
 		let testAccount;
+		let qaViews = [];
 		try {
 			selectedTests = validateQaSelectedTests(request.body?.selectedTests);
 			securityAuthorization = validateSecurityAuthorization(request.body?.securityAuthorization, selectedTests);
@@ -1908,6 +1922,8 @@ export function createApplication(options = {}) {
 			if (request.body?.qaExecutionMode !== undefined && !['hybrid', 'legacy'].includes(request.body.qaExecutionMode)) throw new Error('Unknown QA execution mode.');
 			if (request.body?.allowTestWrites !== undefined && typeof request.body.allowTestWrites !== 'boolean') throw new Error('Test-write authorization must be a boolean.');
 			testAccount = validateTestAccount(request.body?.testAccount);
+			if (request.body?.qaEngine !== undefined && !['player', 'adaptive'].includes(request.body.qaEngine)) throw new Error('Unknown QA engine.');
+			qaViews = validateQaViews(request.body?.qaViews);
 		} catch (error) {
 			throw new PublicInputError(error instanceof Error ? error.message : 'Invalid test selection.', 400);
 		}
@@ -1923,6 +1939,8 @@ export function createApplication(options = {}) {
 			{
 				device, deviceLandscape, engine, ownerUserId: request.auth?.userId,
 				cohort, selectedTests, securityAuthorization, qaExecutionMode: 'hybrid',
+				qaEngine: request.body?.qaEngine ?? (appEnvironment.QASE_QA_ENGINE === 'adaptive' ? 'adaptive' : 'player'),
+				...(qaViews.length ? { qaViews } : {}),
 				...(scopeSelection ? { scopeSelection } : {}),
 				environmentId: environment?.envId,
 				environmentSnapshot: environment,

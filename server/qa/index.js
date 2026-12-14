@@ -7,6 +7,18 @@
  *   record.dispose() for cleanup
  */
 import { runQaEngine } from './engine.js';
+import { runPlayer } from './player/engine.js';
+
+/**
+ * Which engine runs a QA session: the player (default) or the earlier adaptive
+ * engine. A run keeps the engine it started with, so a resumed run never switches.
+ */
+export function qaEngineFor(session, env = process.env) {
+	if (session.hybrid?.architecture === 'player') return 'player';
+	if (session.hybrid?.architecture === 'adaptive' && Object.keys(session.hybrid.phases ?? {}).length) return 'adaptive';
+	if (['player', 'adaptive'].includes(session.qaEngine)) return session.qaEngine;
+	return env.QASE_QA_ENGINE === 'adaptive' ? 'adaptive' : 'player';
+}
 
 export { publicQaState, ENGINE_VERSION, isQaEngineSession } from './engine.js';
 
@@ -19,7 +31,8 @@ export async function runQaTurn(session, input, runStore) {
 	record.userStopRequested = false;
 	record.dispose = () => { record.controller?.abort(); };
 	try {
-		await runQaEngine({ session, runStore, record, signal: controller.signal });
+		if (qaEngineFor(session) === 'player') await runPlayer({ session, runStore, record, signal: controller.signal });
+		else await runQaEngine({ session, runStore, record, signal: controller.signal });
 	} finally {
 		record.running = false;
 		record.controller = undefined;

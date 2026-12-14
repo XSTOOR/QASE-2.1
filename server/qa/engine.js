@@ -54,6 +54,7 @@ import { evaluateCompletion } from './completionGate.js';
 import { EXECUTORS } from './executors.js';
 import { dismissOverlays } from './overlays.js';
 import { discoverViews, routeTemplate } from './uiCrawl.js';
+import { publicPlayerState } from './player/engine.js';
 
 export const ENGINE_VERSION = 2;
 export const ENGINE_ARCHITECTURE = 'adaptive';
@@ -168,6 +169,7 @@ export function isQaEngineSession(session) {
 /** Public, bounded projection of engine state for the dashboard. */
 export function publicQaState(session) {
 	const state = session.hybrid;
+	if (state?.architecture === 'player') return publicPlayerState(session);
 	if (state?.version !== ENGINE_VERSION) return undefined;
 	const plan = state.plan ?? { scenarios: [], revisions: [] };
 	return {
