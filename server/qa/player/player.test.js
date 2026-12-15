@@ -323,3 +323,13 @@ test('measured values, singular/plural ids and several AI wordings of one topic 
 	assert.ok(titles.some(title => /^Duplicate element id \(2 pages\)$/i.test(title)), titles.join(' | '));
 	assert.match(out.find(item => /ad/i.test(item.title) && item.merged).actual, /Also reported as/);
 });
+
+test('a heading check and an AI note about the same missing heading are one finding', async () => {
+	const { polishFindings } = await import('./polish.js');
+	const out = polishFindings([
+		{ detector: 'page.no_h1', category: 'accessibility', severity: 'low', url: 'https://d.test/', title: 'Page has no main heading (h1)', actual: 'x' },
+		{ detector: 'agent.finding', source: 'agent', category: 'accessibility', severity: 'info', url: 'https://d.test/', title: 'Page has no visible top-level heading', actual: 'y' },
+		{ detector: 'page.heading_skip', category: 'accessibility', severity: 'low', url: 'https://d.test/', title: 'Heading levels are skipped', actual: 'z' }
+	], { origin: 'https://d.test' });
+	assert.deepEqual(out.map(item => item.title).sort(), ['Heading levels are skipped', 'Page has no main heading (h1)']);
+});

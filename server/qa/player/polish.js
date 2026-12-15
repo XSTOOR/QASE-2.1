@@ -136,6 +136,7 @@ const TOPICS = [
 	['page-language', /language is not declared|\blang attribute\b/i],
 	['horizontal-scroll', /scrolls sideways|horizontal(ly)? scroll/i],
 	['broken-image', /broken images?\b|image does not load|images? (fail|failed) to load/i],
+	['main-heading', /\b(no|missing) (visible )?(main|top-level) heading|\bno h1\b|main heading \(h1\)/i],
 	['ads', /\b(ads?|advert(isement)?s?|banner ads?)\b/i]
 ];
 /** A well-defined problem the title names, so the AI's wording and a check's wording can be matched. */
@@ -146,25 +147,34 @@ export function mergeAiDuplicates(findings, { threshold = 0.5 } = {}) {
 	const words = findings.map(finding => stems(`${finding.title}`));
 	const parent = findings.map((_, index) => index);
 	const root = index => (parent[index] === index ? index : (parent[index] = root(parent[index])));
+	// Each group holds at most one finding from the engine's own checks: an AI wording may join a
+	// check's finding, but never chain two different checks' findings together.
+	const hasCheck = findings.map(finding => !isAiFinding(finding));
+	const join = (a, b) => {
+		const ra = root(a), rb = root(b);
+		if (ra === rb || (hasCheck[ra] && hasCheck[rb])) return false;
+		parent[rb] = ra; hasCheck[ra] = hasCheck[ra] || hasCheck[rb];
+		return true;
+	};
 	const restated = new Set(); // AI findings already folded into one check's finding by topic
-	for (let a = 0; a < findings.length; a++) {
-		for (let b = a + 1; b < findings.length; b++) {
-			if (!isAiFinding(findings[a]) && !isAiFinding(findings[b])) continue;
-			// The AI restating a check's result in its own words ("Missing viewport scaling on mobile"):
-			// folded into one finding of that check, never used to chain two checks' findings together.
-			const topic = topicOf(findings[a]);
-			if (topic && topic === topicOf(findings[b])) {
-				// Two AI findings on one topic are one observation in two wordings.
-				if (isAiFinding(findings[a]) && isAiFinding(findings[b])) { parent[root(b)] = root(a); continue; }
-				const ai = isAiFinding(findings[a]) ? a : b;
-				if (!restated.has(ai)) { restated.add(ai); parent[root(b)] = root(a); }
-				continue;
-			}
-			if (pathOf(findings[a]) !== pathOf(findings[b])) continue;
-			const shared = [...words[a]].filter(word => words[b].has(word)).length;
-			const smaller = Math.min(words[a].size, words[b].size);
-			if (smaller >= 3 && shared / smaller >= threshold) parent[root(b)] = root(a);
-		}
+	const pairs = function* () { for (let a = 0; a < findings.length; a++) for (let b = a + 1; b < findings.length; b++) if (isAiFinding(findings[a]) || isAiFinding(findings[b])) yield [a, b]; };
+	// First pass, by topic: the AI restating a check's result in its own words ("Missing viewport
+	// scaling on mobile") is folded into one finding of that check; two AI wordings of a topic are one.
+	for (const [a, b] of pairs()) {
+		const topic = topicOf(findings[a]);
+		if (!topic || topic !== topicOf(findings[b])) continue;
+		if (isAiFinding(findings[a]) && isAiFinding(findings[b])) { join(a, b); continue; }
+		const ai = isAiFinding(findings[a]) ? a : b;
+		if (!restated.has(ai) && join(a, b)) restated.add(ai);
+	}
+	// Second pass, by wording, on the same page: what the topics did not cover.
+	for (const [a, b] of pairs()) {
+		if (pathOf(findings[a]) !== pathOf(findings[b])) continue;
+		const ta = topicOf(findings[a]), tb = topicOf(findings[b]);
+		if (ta && tb && ta !== tb) continue; // different named problems are not merged by shared words
+		const shared = [...words[a]].filter(word => words[b].has(word)).length;
+		const smaller = Math.min(words[a].size, words[b].size);
+		if (smaller >= 3 && shared / smaller >= threshold) join(a, b);
 	}
 	const groups = new Map();
 	findings.forEach((finding, index) => { const key = root(index); groups.set(key, [...(groups.get(key) ?? []), finding]); });
