@@ -339,10 +339,28 @@ const links = {
 /** Admin and internal routes that should never be open to anonymous visitors. */
 export const ADMIN_PATHS = ['/admin', '/administrator', '/admin/login', '/wp-admin/', '/dashboard', '/api/admin', '/api/users', '/api/v1/users', '/api/internal', '/internal', '/manage', '/console', '/graphql', '/actuator', '/actuator/env', '/server-status', '/_debug', '/debug', '/phpinfo.php', '/.git/config'];
 
+const ROUTE_SIGNATURES = {
+	'/phpinfo.php': /PHP Version|phpinfo\(\)/i,
+	'/.git/config': /\[core\]|repositoryformatversion/i,
+	'/server-status': /Server Status|Server uptime|Total accesses/i,
+	'/actuator': /"_links"/,
+	'/actuator/env': /propertySources|activeProfiles/,
+	'/graphql': /graphql|"errors"\s*:|"data"\s*:/i
+};
+
 const adminRoutes = {
 	id: 'admin_routes', label: 'Admin and internal routes open to anonymous visitors', scope: 'site', always: true,
 	async run({ origin, fetchImpl }) {
 		const out = { candidates: [], tested: 0, evidence: [] };
+		// A single-page app (or a catch-all) answers every path with the same page: a path that cannot
+		// exist shows what that looks like, and an admin route that looks the same is not "open".
+		const shellOf = body => textOf(body).replace(/\s+/g, ' ').trim().slice(0, 4000);
+		let fallback;
+		try {
+			const probe = await fetchImpl(`${origin}/qase-no-such-page-${Math.random().toString(36).slice(2, 10)}`, { redirect: 'manual', credentials: 'omit', signal: AbortSignal.timeout(8000) });
+			if (probe.status === 200) fallback = { text: shellOf(await probe.text()) }; else await probe.body?.cancel?.().catch(() => {});
+		} catch { /* no probe: rely on signatures */ }
+		if (fallback) out.evidence.push('The site answers unknown paths with a page (HTTP 200), so a route counts as open only when its content differs from that page or matches what the route really serves.');
 		await Promise.all(ADMIN_PATHS.map(async path => {
 			const url = `${origin}${path}`;
 			try {
@@ -354,6 +372,13 @@ const adminRoutes = {
 				const notFound = /not found|404|page (does not|doesn't) exist/i.test(textOf(body).slice(0, 600));
 				if (signInForm || notFound || body.length < 60) return;
 				const json = /^\s*[{[]/.test(body);
+				// Routes with a known format must show it: phpinfo() output, a git config, a status page.
+				const signature = ROUTE_SIGNATURES[path];
+				if (signature && !signature.test(body)) return;
+				if (!signature && fallback) {
+					const text = shellOf(body);
+					if (!json && (text === fallback.text || Math.abs(text.length - fallback.text.length) <= Math.max(40, fallback.text.length * 0.05))) return;
+				}
 				out.candidates.push(candidate({ detector: 'player.admin_route_open', category: 'security', severity: /users|internal|env|\.git|phpinfo|actuator|debug/.test(path) ? 'critical' : 'high', confidence: json ? 0.75 : 0.55,
 					title: `${path} is open without signing in`, url, actual: `An anonymous request to ${path} returned HTTP 200 with ${json ? 'JSON data' : 'page content'} and no sign-in form.`,
 					expected: 'Admin, internal and debug routes require an authenticated user with the right role, or are not exposed at all.', steps: [`Open ${url} in a private window (not signed in)`],

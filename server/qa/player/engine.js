@@ -488,6 +488,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				}
 				if (!primary) {
 					pageRecord.state = 'failed';
+					pageRecord.unopened = true;
 					pageRecord.note = opened[0]?.error ?? 'The page could not be opened.';
 					if (url === session.targetUrl) limitation('pages', `${url} could not be opened: ${pageRecord.note}`, true);
 					return;
@@ -634,7 +635,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		if (state.overflow) limitation('pages', `The site links to more pages than this run's limit of ${options.maxPages}; ${plural(state.overflow, 'further link')} were not queued. Raise QASE_PLAYER_MAX_PAGES to test more.`, true);
 		if (state.uiWalkStopped) limitation('pages', state.uiWalkStopped);
 		for (const [text, paths] of Object.entries(blockedBy)) limitation('pages', `A pop-up ("${text}") could not be closed on ${plural(paths.length, 'page')} (${paths.slice(0, 4).join(', ')}${paths.length > 4 ? '…' : ''}); checks under it may be incomplete, and features it covered were not reported as broken.`, paths.length > 2);
-		const unopened = state.pages.filter(page => page.state === 'failed').length;
+		const unopened = state.pages.filter(page => page.unopened).length;
 		await stage('pages', loaded ? 'done' : 'failed', `${plural(state.pages.length - unopened, 'page')} tested${unopened ? `, ${unopened} could not be opened` : ''}${state.replayed ? `, ${state.replayed} unchanged and replayed` : ''}; JEV chose the tools on ${state.decisions.jev}`);
 		try { await runStore.updateActivity(session, progressActivity, { status: 'done', summary: state.phases.pages.detail }); } catch { /* best effort */ }
 

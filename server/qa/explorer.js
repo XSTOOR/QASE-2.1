@@ -426,7 +426,11 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 		const beforeScreen = acting ? await page.evaluate(screenSignature).catch(() => undefined) : undefined;
 		const after = async () => {
 			await browser.settle(page, { quietMs: 1200 });
-			const cleared = await dismissOverlays(page, { includeToasts: true, cursor: (target, text) => browser.pointAt?.(page, target, text) }).catch(() => []);
+			// What the action did is read before anything is tidied up, and a dialog the action itself
+			// opened (an "Add" form, a confirmation) is the result: it is kept open, not dismissed.
+			const resultScreen = beforeScreen ? await page.evaluate(screenSignature).catch(() => undefined) : undefined;
+			const openedByAction = Boolean(resultScreen?.dialog && resultScreen.dialog !== beforeScreen?.dialog);
+			const cleared = openedByAction ? [] : await dismissOverlays(page, { includeToasts: true, cursor: (target, text) => browser.pointAt?.(page, target, text) }).catch(() => []);
 			if (cleared.length) trail.push(`Close the pop-up (${cleared[0]})`);
 			summary.visited.add(page.url().split('#')[0]);
 			const blocked = blockedWrites() - blockedBefore;
@@ -439,7 +443,7 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 			// What this action changed: the most useful signal for deciding the next step.
 			let change = '';
 			if (beforeScreen) {
-				const afterScreen = await page.evaluate(screenSignature).catch(() => undefined);
+				const afterScreen = resultScreen;
 				if (afterScreen) {
 					const fresh = appeared(beforeScreen, afterScreen);
 					const gone = appeared(afterScreen, beforeScreen);

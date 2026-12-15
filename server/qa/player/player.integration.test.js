@@ -87,6 +87,7 @@ test('player: one session tests every page in three views, JEV picks the tools, 
 		assert.equal(session.hybrid.architecture, 'player');
 		assert.equal(session.hybrid.views.length, 3, 'desktop, tablet and mobile in one run');
 		assert.ok(session.hybrid.pages.length >= 4, `pages tested: ${session.hybrid.pages.length}`);
+		assert.doesNotMatch(session.hybrid.phases.pages.detail, /could not be opened/, "pages with findings are not counted as unopened");
 		// The plan came from one reasoning request, and its priority pages were tested.
 		assert.equal(models.seen.plan, 1);
 		const tested = session.hybrid.pages.map(page => new URL(page.url).pathname);

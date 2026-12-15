@@ -15,7 +15,7 @@ const quoted = /"[^"]{1,120}"/g;
 export function wordingShape(title) {
 	return String(title ?? '').toLowerCase()
 		.replace(/https?:\/\/\S+/g, 'url').replace(/: \S+\.[a-z0-9]{2,5}$/, ': file').replace(/"[^"]{0,200}"|'[^']{0,200}'/g, 'q')
-		.replace(/\d+(\.\d+)?/g, '#').replace(/\b(has|have|is|are|was|were|does|do)\b/g, '').replace(/\b([a-z]{3,})s\b/g, '$1').replace(/\s+/g, ' ').trim();
+		.replace(/\d+(\.\d+)?/g, '#').replace(/\b(has|have|is|are|was|were|does|do)\b/g, '').replace(/\b([a-z]{2,})s\b/g, '$1').replace(/\s+/g, ' ').trim();
 }
 
 /** The finding's shape: findings with the same shape are the same issue seen in different places. */
@@ -24,7 +24,8 @@ export function shapeOf(finding) {
 }
 
 const trailingFile = /: (\S+\.[a-z0-9]{2,5})$/i;
-const examplesOf = finding => { const title = String(finding.title ?? ''); const quotes = [...title.matchAll(quoted)].map(match => match[0]); const file = title.match(trailingFile)?.[1]; return quotes.length ? quotes : file ? [file] : []; };
+const measured = /\s*\(([^()]*\d[^()]*)\)\s*$/; // "(CLS 0.337)", "(4.2 s)"
+const examplesOf = finding => { const title = String(finding.title ?? ''); const quotes = [...title.matchAll(quoted)].map(match => match[0]); const file = title.match(trailingFile)?.[1]; const value = title.match(measured)?.[1]; return quotes.length ? quotes : file ? [file] : value ? [value] : []; };
 
 export function groupSimilar(findings, { min = 3 } = {}) {
 	const groups = new Map();
@@ -37,7 +38,7 @@ export function groupSimilar(findings, { min = 3 } = {}) {
 	const out = [];
 	for (const list of groups.values()) {
 		// Grouped: findings that name an example ("…: "engineer"", a URL) or a count ("1 image", "3 images").
-		const specific = examplesOf(list[0]).length || /https?:\/\/|'[^']+'|^\d+ |: \S+\.\w{2,5}$/.test(String(list[0].title));
+		const specific = examplesOf(list[0]).length || /https?:\/\/|'[^']+'|^\d+ /.test(String(list[0].title));
 		// Two of the same check on one page ("Image does not load: a.jpg", "…: b.jpg") are one listing.
 		const onePage = new Set(list.map(item => item.url)).size === 1;
 		const needed = /^\d+ /.test(String(list[0].title)) || (onePage && trailingFile.test(String(list[0].title))) ? 2 : min;
@@ -48,7 +49,7 @@ export function groupSimilar(findings, { min = 3 } = {}) {
 		const urls = [...new Set(list.flatMap(item => [item.url, ...(item.urls ?? [])]).filter(Boolean))];
 		const viewports = [...new Set(list.flatMap(item => item.viewports ?? []))];
 		const counted = /^\d+ /.test(String(first.title));
-		const base = (counted ? String(first.title).replace(/^\d+ /, '').replace(/^(\w+?)s\b/, '$1') : String(first.title).split(':')[0].replace(quoted, '')).replace(/\s+/g, ' ').trim() || first.title;
+		const base = (counted ? String(first.title).replace(/^\d+ /, '').replace(/^(\w+?)s\b/, '$1') : String(first.title).replace(measured, '').split(':')[0].replace(quoted, '')).replace(/\s+/g, ' ').trim() || first.title;
 		const where = examples.length ? `Seen at ${examples.slice(0, 8).join(', ')}${examples.length > 8 ? ` and ${examples.length - 8} more` : ''}${urls.length > 1 ? ` on ${urls.length} pages` : ''}.` : `Seen on ${urls.length} pages: ${urls.slice(0, 6).map(url => { try { return new URL(url).pathname; } catch { return url; } }).join(', ')}${urls.length > 6 ? '…' : ''}.`;
 		out.push({
 			...first,
@@ -134,7 +135,8 @@ const TOPICS = [
 	['touch-targets', /\b(touch|tap) targets?\b/i],
 	['page-language', /language is not declared|\blang attribute\b/i],
 	['horizontal-scroll', /scrolls sideways|horizontal(ly)? scroll/i],
-	['broken-image', /broken images?\b|image does not load|images? (fail|failed) to load/i]
+	['broken-image', /broken images?\b|image does not load|images? (fail|failed) to load/i],
+	['ads', /\b(ads?|advert(isement)?s?|banner ads?)\b/i]
 ];
 /** A well-defined problem the title names, so the AI's wording and a check's wording can be matched. */
 export const topicOf = finding => TOPICS.find(([, pattern]) => pattern.test(String(finding.title ?? '')))?.[0];
@@ -151,7 +153,9 @@ export function mergeAiDuplicates(findings, { threshold = 0.5 } = {}) {
 			// The AI restating a check's result in its own words ("Missing viewport scaling on mobile"):
 			// folded into one finding of that check, never used to chain two checks' findings together.
 			const topic = topicOf(findings[a]);
-			if (topic && topic === topicOf(findings[b]) && isAiFinding(findings[a]) !== isAiFinding(findings[b])) {
+			if (topic && topic === topicOf(findings[b])) {
+				// Two AI findings on one topic are one observation in two wordings.
+				if (isAiFinding(findings[a]) && isAiFinding(findings[b])) { parent[root(b)] = root(a); continue; }
 				const ai = isAiFinding(findings[a]) ? a : b;
 				if (!restated.has(ai)) { restated.add(ai); parent[root(b)] = root(a); }
 				continue;

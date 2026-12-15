@@ -290,3 +290,36 @@ test('broken images reported by three checks become one finding', async () => {
 	assert.match(broken.actual, /asdf\.jpg, hjkl\.jpg/);
 	assert.match(broken.actual, /Two broken images/);
 });
+
+test('admin routes: a single-page app that answers every path with its shell is not reported; a real leak is', async () => {
+	const tool = SITE_TOOLS.find(item => item.id === 'admin_routes');
+	const shell = '<!doctype html><html><head><title>DEMOQA</title></head><body><div id="root"></div><script src="/main.js"></script><p>ToolsQA demo site with elements, forms and widgets for practice.</p></body></html>';
+	const respond = (status, body) => new Response(body, { status, headers: { 'content-type': /^\s*[{[]/.test(body) ? 'application/json' : 'text/html' } });
+	const spa = async () => respond(200, shell);
+	const quiet = await tool.run({ origin: 'https://spa.test', fetchImpl: spa });
+	assert.deepEqual(quiet.candidates.map(item => item.title), [], 'the shell page is not an open admin route');
+	const leaky = async url => {
+		const path = new URL(url).pathname;
+		if (path === '/api/users') return respond(200, JSON.stringify([{ id: 1, email: 'a@b.test', role: 'admin' }, { id: 2, email: 'c@d.test', role: 'user' }]));
+		if (path === '/phpinfo.php') return respond(200, '<html><body><h1>PHP Version 8.2.1</h1><table>…</table>' + 'x'.repeat(200) + '</body></html>');
+		return spa();
+	};
+	const found = await tool.run({ origin: 'https://spa.test', fetchImpl: leaky });
+	assert.deepEqual(found.candidates.map(item => item.title).sort(), ['/api/users is open without signing in', '/phpinfo.php is open without signing in']);
+});
+
+test('measured values, singular/plural ids and several AI wordings of one topic are grouped', async () => {
+	const { polishFindings } = await import('./polish.js');
+	const cls = (value, path, severity = 'low') => ({ detector: 'page.layout_shift', category: 'performance', severity, url: `https://d.test${path}`, title: `Layout jumps while the page loads (CLS ${value})`, actual: 'Content moved.' });
+	const ids = (n, path) => ({ detector: 'page.duplicate_ids', category: 'html', severity: 'low', url: `https://d.test${path}`, title: `${n} duplicate element id${n > 1 ? 's' : ''}`, actual: 'x' });
+	const ad = (title, path) => ({ detector: 'player.layout_review', source: 'visual', category: 'visual', severity: 'high', url: `https://d.test${path}`, title, actual: 'y' });
+	const out = polishFindings([cls('0.337', '/a', 'medium'), cls('0.158', '/b'), cls('0.131', '/c'), ids(1, '/a'), ids(4, '/b'), ad('Ads dominate mobile page; actual page content not visible', '/a'), ad('Large ad overlaps form content', '/forms'), ad('Advertisement overlaps sidebar menu items', '/b')], { origin: 'https://d.test' });
+	const titles = out.map(item => item.title);
+	assert.equal(out.length, 3, titles.join(' | '));
+	const layout = out.find(item => /Layout jumps/.test(item.title));
+	assert.equal(layout.title, 'Layout jumps while the page loads (3 pages)');
+	assert.equal(layout.severity, 'medium');
+	assert.match(layout.actual, /CLS 0\.337/);
+	assert.ok(titles.some(title => /^Duplicate element id \(2 pages\)$/i.test(title)), titles.join(' | '));
+	assert.match(out.find(item => /ad/i.test(item.title) && item.merged).actual, /Also reported as/);
+});

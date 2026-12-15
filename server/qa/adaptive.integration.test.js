@@ -582,3 +582,36 @@ test('settle waits for a smooth scroll to finish, so screenshots never show a mi
 		assert.ok(Math.abs(settled - target) < 60, `settled at the anchor (${settled} vs ${target})`);
 	} finally { await browser.close(); await lab.close(); }
 });
+
+test('explorer: a dialog the click opened is the result, and stays open for the next step', { timeout: 120_000 }, async () => {
+	const http = await import('node:http');
+	const html = `<!doctype html><html lang="en"><head><title>Tables</title></head><body><main><h1>Web tables</h1><button id="add" onclick="document.getElementById('m').hidden=false">Add</button>
+		<div id="m" hidden role="dialog" aria-modal="true" aria-label="Registration Form" style="position:fixed;inset:10% 20%;background:#fff;border:1px solid #000;padding:20px"><h2>Registration Form</h2><label>First name <input name="first"></label><button onclick="document.getElementById('m').hidden=true">Close</button><button>Submit</button></div></main></body></html>`;
+	const server = http.createServer((request, response) => { response.writeHead(200, { 'content-type': 'text/html' }); response.end(html); });
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	const url = `http://127.0.0.1:${server.address().port}/`;
+	const { createQaBrowser } = await import('./browser.js');
+	const { explore } = await import('./explorer.js');
+	const browser = await createQaBrowser({ session: { id: 'x', targetUrl: url, engine: 'chromium', device: 'desktop' }, env: ENV });
+	const results = [];
+	let step = 0;
+	const models = {
+		reasonerAvailable: () => true, visionAvailable: () => false, jevAvailable: () => false, state: { reasoner: {}, jev: {} },
+		async chat(messages) {
+			const last = messages.at(-1);
+			if (last.role === 'tool') results.push(last.content);
+			const observation = last.role === 'tool' ? last.content : messages[1].content;
+			step++;
+			const call = (name, args) => ({ text: '', toolCalls: [{ id: `c${step}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
+			if (step === 1) return call('click', { ref: /(e\d+) button "Add/.exec(observation)?.[1] ?? 'e0', expect: 'a form opens' });
+			if (step === 2) return call('type', { ref: /(e\d+) [^\n]*"First name/.exec(observation)?.[1] ?? /(e\d+) input/.exec(observation)?.[1] ?? 'e0', text: 'Ada', expect: 'the name is entered' });
+			return call('finish', { summary: 'done' });
+		}
+	};
+	try {
+		await explore({ browser, profile: { name: 'desktop', label: 'Desktop', viewport: { width: 1280, height: 800 } }, startUrl: url, models, maxSteps: 4, deadline: Date.now() + 60_000, blockedWrites: () => 0, save: async () => undefined });
+		assert.match(results[0], /Dialog opened: "Registration Form"/, results[0].slice(0, 300));
+		assert.doesNotMatch(results[0], /nothing visible changed/);
+		assert.doesNotMatch(results[1] ?? '', /failed/i, 'the field inside the dialog was still there to type into');
+	} finally { await browser.close(); server.close(); }
+});

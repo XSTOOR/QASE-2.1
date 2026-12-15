@@ -87,6 +87,15 @@ export function buildActionOptions(observation, { plan = {}, tried = new Set(), 
 		if (element.editable) {
 			const text = inputs[element.ref] !== undefined ? String(inputs[element.ref]) : defaultValueFor(element);
 			if (text === undefined) continue;
+			// A single-line field can also be submitted with Enter (a to-do box, a chat box, a search box
+			// with no button). It can be done again, with a numbered value, to add several items.
+			const singleLine = element.tag === 'input' && ['', 'text', 'search', 'email', 'url', 'tel', 'number'].includes(String(element.type ?? '').toLowerCase());
+			if (singleLine && [...tried].filter(key => String(key).startsWith(`enter:${element.ref}:`)).length < 3) {
+				const done = [...tried].filter(key => String(key).startsWith(`enter:${element.ref}:`)).length;
+				const value = done && inputs[element.ref] === undefined && !['email', 'url', 'tel', 'number'].includes(String(element.type ?? '').toLowerCase()) ? `${text} ${done + 1}` : text;
+				push({ key: `enter:${element.ref}:${done}`, ref: element.ref, tool: 'type', args: { ref: element.ref, text: value, submit: true, expect: expectation || undefined },
+					label: clip(`Type "${value}" into ${label} (${what}) and press Enter${done ? ` (again, item ${done + 1})` : ''}${focusMark}${expectation ? ` — expect: ${expectation}` : ''}`, 220) });
+			}
 			push({ key: `type:${element.ref}:${text}`, ref: element.ref, tool: 'type', args: { ref: element.ref, text, submit: false, expect: expectation || undefined },
 				label: clip(`Type "${text}" into ${label} (${what})${focusMark}${expectation ? ` — expect: ${expectation}` : ''}`, 220) });
 			continue;

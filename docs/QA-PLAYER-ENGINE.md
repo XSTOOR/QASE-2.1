@@ -78,6 +78,24 @@ Then the run continues in this order:
 - **AI outages stated:** if the reasoning model or JEV cannot be used (for example HTTP 402 from the
   model gateway), the chat says so at once and the report lists what was missing as a result.
 - **Live preview:** the preview shows the page being tested in the first view.
+- **Same problem, one finding, whatever the wording:** titles that differ only by page, URL, quoted
+  example, file name, count ("1 image has" / "3 images have") or measured value ("CLS 0.16") are one
+  finding. A browser console line or network failure that repeats a check's finding (mixed content,
+  a broken image) is dropped. An AI finding that restates a check ("Missing viewport scaling on mobile")
+  is folded into that check's finding; several AI wordings of one topic (ads covering content) are one.
+- **Pop-ups:** a dialog or a layer covering the page is a blocking pop-up; an in-page notice ("Warning!
+  This is a demo website") is content. A pop-up that cannot be closed is noted once, with its pages.
+  Close controls that are plain text ("Close", "No thanks") are found too.
+- **Journeys are checked, not trusted:** a planned journey passes only when the reasoning model,
+  reading the steps and what the page did after each, confirms the goal was reached. Otherwise it is
+  "not confirmed", with the reason, and is not reported as a site bug (the agent may have failed).
+  A journey whose problem verification rejected is not shown as failed. Journeys that would sign in
+  with credentials are never planned.
+- **Single-page apps:** admin-route checks first request a path that cannot exist; a route that
+  returns the same page is not reported as open. Routes with a known format (phpinfo, .git/config,
+  server-status, actuator, GraphQL) must show it.
+- **The clicking agent** keeps a dialog its click opened (it is the result, not a pop-up to close) and
+  can type into a single-line field and press Enter (to-do boxes, chat boxes, button-less search).
 
 ## Tools
 
@@ -155,6 +173,20 @@ was 74% idle; each parallel page slot now has its own browser.
   defect the earlier engine was required to find is found.
 - Same site again, unchanged: 4 s (pages and suites replayed).
 - Models down: the run completes from the tools' own rules.
+
+## Validated on public test sites (MacBook, Chrome desktop + mobile, AI models on, 16 Dec 2026)
+
+Each fix below came from reading a real report, not from a test written in advance.
+
+| Site | Time | Findings | What the run exposed, and the fix |
+|---|---|---|---|
+| books.toscrape.com (30 pages) | 8.6 → 4.4 min | ~50 → 21 | 24 repeated mixed-content console lines (grouped, then dropped as echoes); a demo banner taken for an unclosable pop-up on every page (in-page notices are content); `/x/index.html` pages not sharing a template (fixed) |
+| the-internet.herokuapp.com (30 pages) | 4.8 → 6.8 min* | 31 → 28 | a planned journey signed in with the demo credentials (credential journeys banned); a text-only "Close" not clicked (found); broken images reported three ways (one finding) |
+| demo.playwright.dev/todomvc | 2.8 → 2.0 min | 12 → 11 | a journey "passed" after one step (independent goal check); the agent could not add a to-do (type + Enter offered) |
+| demoqa.com (30 pages) | 11.3 min | 36 (before fixes) | **critical false alarm "/phpinfo.php is open"** on a single-page app (fallback probe + signatures); the agent closed the "Add" dialog its own click opened (kept); 6 ungrouped CLS findings and 5 AI wordings of "ads cover content" (grouped) |
+| testphp.vulnweb.com | — | — | refused connections from this network; reported as blocked, and pages that could not be opened are no longer counted as tested |
+
+\* run alongside another site, with replay of 26 unchanged pages.
 
 ## Known limits
 

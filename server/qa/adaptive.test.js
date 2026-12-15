@@ -288,3 +288,17 @@ test('JEV driver: anchor jumps stay on the screen, shared header controls are te
 	assert.equal(sticky.variants.length, 2);
 	assert.equal(sticky.urls.length, 2);
 });
+
+test('a single-line field can be typed into and submitted with Enter, again with a new value', async () => {
+	const { buildActionOptions } = await import('./jevDriver.js');
+	const observation = { url: 'https://t.test/', scroll: '0/0', elements: [{ ref: 'e1', tag: 'input', type: 'text', name: '', placeholder: 'What needs to be done?', editable: true, inView: true }] };
+	const first = buildActionOptions(observation, {});
+	const enter = first.find(option => option.args?.submit === true);
+	assert.ok(enter, first.map(option => option.label).join(' | '));
+	assert.match(enter.label, /and press Enter/);
+	const again = buildActionOptions(observation, { tried: new Set([enter.key]) }).find(option => option.args?.submit === true);
+	assert.notEqual(again.args.text, enter.args.text, 'the second item gets a different value');
+	assert.equal(buildActionOptions(observation, { tried: new Set(['enter:e1:0', 'enter:e1:1', 'enter:e1:2']) }).filter(option => option.args?.submit).length, 0, 'at most three in a row');
+	const area = buildActionOptions({ ...observation, elements: [{ ...observation.elements[0], tag: 'textarea', type: '' }] }, {});
+	assert.ok(!area.some(option => option.args?.submit), 'Enter in a text area is a new line, not a submit');
+});
