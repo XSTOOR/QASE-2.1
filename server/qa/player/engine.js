@@ -211,7 +211,13 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	const usage = [];
 	const outageNotes = [];
 	const models = createQaModels({ settings, state: state.models, fetchImpl: modelFetch, onUsage: entry => usage.push(entry), log: line => console.warn(`[qa-player] ${line}`),
-		onOutage: ({ role, down, error }) => outageNotes.push(down ? `${role === 'jev' ? 'JEV' : 'The reasoning model'} is not responding (${error ?? 'no answer'}). Testing continues with the engine's own rules.` : `${role === 'jev' ? 'JEV' : 'The reasoning model'} is back.`) });
+		onOutage: ({ role, down, error }) => {
+			const name = role === 'jev' ? 'JEV' : 'The reasoning model';
+			const why = /\b402\b/.test(String(error)) ? 'its account was refused for billing (HTTP 402: out of credit or payment needed). Top up or fix billing for the model key in Settings'
+				: /\b40[13]\b/.test(String(error)) ? `its API key was refused (${error}). Check the key in Settings`
+					: `it is not responding (${error ?? 'no answer'})`;
+			outageNotes.push(down ? `${name} can't be used: ${why}. Testing continues with the engine's own rules, without ${role === 'jev' ? 'JEV choosing the checks' : 'the plan, planned journeys and visual review'}.` : `${name} is back.`);
+		} });
 	const sayOutages = async () => { while (outageNotes.length) await say(outageNotes.shift()); };
 	const flushUsage = async () => {
 		if (!usage.length) return;
@@ -265,6 +271,8 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		for (const view of active) view.browser = browsers.get(view.engine);
 		const primaryBrowser = browsers.get(views[0].engine);
 		if (record) record.bridge = { getLastFrame: () => primaryBrowser.getLastFrame(), stopFrames: () => primaryBrowser.stopFrames?.() };
+		// The live preview: frames from whichever page the engine is working on in the first view.
+		primaryBrowser.startFrames?.();
 		session.runtimeFacts = await primaryBrowser.observeRuntime?.().catch(() => undefined) ?? session.runtimeFacts;
 		const identity = checkRuntimeIdentity(session.environmentSnapshot, session.runtimeFacts);
 		if (!identity.ok) limitation('open', identity.note);
@@ -314,6 +322,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		for (const path of plan?.priorityPaths ?? []) {
 			try { const url = new URL(path, session.targetUrl).toString(); if (primaryBrowser.inScope(url)) enqueue(url); } catch { /* not a path */ }
 		}
+		await sayOutages();
 		await stage('open', 'done', plan?.summary || `Testing ${host} in ${plural(active.length, 'view')}`);
 		await say(`I'm testing ${host} in ${active.map(view => view.label).join(', ')}. ${plan?.focus?.length ? `Priorities: ${plan.focus.join('; ')}.` : ''}`.trim(), { id: `player-start-${state.startedAt}` });
 
@@ -366,6 +375,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		const testPage = async url => {
 			const pageRecord = { url, state: 'running', tools: [], findings: 0, startedAt: Date.now() };
 			state.pages.push(pageRecord);
+			void syncTodos().then(() => persist()); // the page shows as running right away
 			const opened = await Promise.all(active.map(async view => {
 				try {
 					const { page, log } = await view.browser.openPage(view.profile);
@@ -377,6 +387,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			const closeAll = () => Promise.all(opened.map(view => view.page?.close().catch(() => {})));
 			try {
 				const primary = ready.find(view => view.key === active[0].key) ?? ready[0];
+				if (primary?.browser === primaryBrowser) primaryBrowser.setActivePage?.(primary.page);
 				if (!primary) {
 					pageRecord.state = 'failed';
 					pageRecord.note = opened[0]?.error ?? 'The page could not be opened.';

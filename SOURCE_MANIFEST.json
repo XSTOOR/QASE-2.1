@@ -2444,7 +2444,7 @@
     },
     {
       "path": "server/qa/player/engine.js",
-      "sha256": "7a297d5791785afadc7b6523247bde23ced21fbd0b9f26930729b48680b8c0b0"
+      "sha256": "2b408fabc6f5e54c4009f44cff969809bdc3944819c8206eb1a4123ac4e24673"
     },
     {
       "path": "server/qa/player/observe.js",
