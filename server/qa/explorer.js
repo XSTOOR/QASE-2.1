@@ -105,7 +105,10 @@ export async function observe(page, log) {
 				for (const child of clone.querySelectorAll('a[href],button,input,select,textarea,[role=button],[role=link],[role=menuitem]')) child.remove();
 				own = clone.textContent;
 			}
-			return String(element.getAttribute('aria-label') || labelled || own.trim() || element.innerText || element.value || fieldLabel || element.placeholder || element.title || element.alt || svgTitle || img || tooltip || '').replace(/\s+/g, ' ').trim().slice(0, 70);
+			// A checkbox or radio without a label of its own is named after its row ("Buy milk"), not "on".
+			const tick = element.tagName === 'INPUT' && ['checkbox', 'radio'].includes(element.type);
+			const row = tick && !fieldLabel ? (element.closest('li, tr, [role=row], [role=listitem]')?.innerText ?? '').trim().split('\n')[0] : '';
+			return String(element.getAttribute('aria-label') || labelled || own.trim() || element.innerText || (tick ? '' : element.value) || fieldLabel || (row ? `${element.type} for "${row.slice(0, 50)}"` : '') || element.placeholder || element.title || element.alt || svgTitle || img || tooltip || '').replace(/\s+/g, ' ').trim().slice(0, 70);
 		};
 		// Controls that were not in the previous observation are marked NEW and listed first,
 		// so features revealed by the last action are never cut off by the list limit.
@@ -114,7 +117,9 @@ export async function observe(page, log) {
 		for (const element of document.querySelectorAll('a[href],button,input:not([type=hidden]),select,textarea,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=switch],summary,[contenteditable=true]')) {
 			const r = element.getBoundingClientRect();
 			const s = getComputedStyle(element);
-			if (r.width < 2 || r.height < 2 || s.visibility === 'hidden' || s.display === 'none' || Number(s.opacity) < 0.05) continue;
+			// Custom checkboxes and radios are often an invisible input over a styled label: still clickable.
+			const styledTick = element.tagName === 'INPUT' && ['checkbox', 'radio'].includes(element.type);
+			if (r.width < 2 || r.height < 2 || s.visibility === 'hidden' || s.display === 'none' || (Number(s.opacity) < 0.05 && !styledTick)) continue;
 			if (count++ >= 500) break;
 			let id = element.getAttribute('data-qase-ref');
 			// A cloned node can carry another element's ref: give it its own.

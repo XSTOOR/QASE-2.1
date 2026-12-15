@@ -615,3 +615,36 @@ test('explorer: a dialog the click opened is the result, and stays open for the 
 		assert.doesNotMatch(results[1] ?? '', /failed/i, 'the field inside the dialog was still there to type into');
 	} finally { await browser.close(); server.close(); }
 });
+
+test('explorer: a styled checkbox (invisible input over a label) is listed by its row and can be ticked', { timeout: 120_000 }, async () => {
+	const http = await import('node:http');
+	const html = `<!doctype html><html lang="en"><head><title>Todos</title><style>.toggle{opacity:0;position:absolute;width:40px;height:40px;margin:0}li{position:relative;list-style:none;padding:10px 10px 10px 50px}li.done label{text-decoration:line-through}</style></head><body><main><h1>todos</h1>
+		<ul><li><input class="toggle" type="checkbox" onchange="this.parentNode.classList.toggle('done', this.checked); document.getElementById('left').textContent = this.checked ? '0 items left' : '1 item left'"><label>Buy milk</label></li></ul><p id="left">1 item left</p></main></body></html>`;
+	const server = http.createServer((request, response) => { response.writeHead(200, { 'content-type': 'text/html' }); response.end(html); });
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	const url = `http://127.0.0.1:${server.address().port}/`;
+	const { createQaBrowser } = await import('./browser.js');
+	const { explore } = await import('./explorer.js');
+	const browser = await createQaBrowser({ session: { id: 'x', targetUrl: url, engine: 'chromium', device: 'desktop' }, env: ENV });
+	const results = [];
+	let first = '';
+	let step = 0;
+	const models = {
+		reasonerAvailable: () => true, visionAvailable: () => false, jevAvailable: () => false, state: { reasoner: {}, jev: {} },
+		async chat(messages) {
+			const last = messages.at(-1);
+			if (last.role === 'tool') results.push(last.content);
+			const observation = last.role === 'tool' ? last.content : messages[1].content;
+			if (!first) first = observation;
+			step++;
+			const call = (name, args) => ({ text: '', toolCalls: [{ id: `c${step}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
+			if (step === 1) return call('click', { ref: /(e\d+) input\[checkbox\] "checkbox for \\?"Buy milk/.exec(observation)?.[1] ?? 'e0', expect: 'the todo is marked done' });
+			return call('finish', { summary: 'done' });
+		}
+	};
+	try {
+		await explore({ browser, profile: { name: 'desktop', label: 'Desktop', viewport: { width: 1280, height: 800 } }, startUrl: url, models, maxSteps: 3, deadline: Date.now() + 60_000, blockedWrites: () => 0, save: async () => undefined });
+		assert.match(first, /input\[checkbox\] "checkbox for \\?"Buy milk/, first.slice(0, 600));
+		assert.match(results[0], /0 items left/, results[0].slice(0, 300));
+	} finally { await browser.close(); server.close(); }
+});

@@ -96,6 +96,7 @@ Then the run continues in this order:
   server-status, actuator, GraphQL) must show it.
 - **The clicking agent** keeps a dialog its click opened (it is the result, not a pop-up to close) and
   can type into a single-line field and press Enter (to-do boxes, chat boxes, button-less search).
+  Styled checkboxes and radios (an invisible input over a label) are listed, named after their row.
 
 ## Tools
 
@@ -193,6 +194,8 @@ Each fix below came from reading a real report, not from a test written in advan
 - Sign-in is done once in the first browser; other browsers test the public pages.
 - Replay keys on page structure: a text-only change (same tags) reuses the stored result. Turn
   replay off (`QASE_REPLAY=false`) when a run must re-test everything.
+- The clicking agent has no double-click or drag: in-place editing that opens on double-click (TodoMVC)
+  and drag-and-drop journeys end "not confirmed", never as a false pass.
 - Planned journeys need the reasoning model; without it only the owner's journey runs (JEV drives it).
 
 ## Everything the QA agent tests
