@@ -32,7 +32,7 @@ import { accountQuestion, waitForAccount } from '../accountQuestion.js';
 import { UNTRUSTED_CONTENT_RULE } from '../../untrustedContent.js';
 import { explore } from '../explorer.js';
 import { requestedWorkflow, workflowInstructions, verifyWorkflow, workflowOutcome, savesData } from '../workflow.js';
-import { observePage, describeFeatures } from './observe.js';
+import { observePage, describeFeatures, templateGroup } from './observe.js';
 import { chooseTools } from './decide.js';
 import { clearBlockers } from './blockers.js';
 import { PAGE_TOOLS, SITE_TOOLS } from './tools.js';
@@ -56,6 +56,8 @@ const STAGES = [
 	['publish', 'Write the report']
 ];
 // Tools that change the page (clicks, typing) run last, after everything that only reads it.
+// A page with the same layout as two fully tested siblings: the audit and security checks only.
+const LIGHT_TOOLS = ['page_audit', 'page_security'];
 const TOOL_ORDER = ['page_audit', 'page_security', 'layout_review', 'ui_walk', 'navigation', 'api_authz', 'injection', 'idle_dom', 'reduced_motion', 'forms', 'hover_menus', 'interactions'];
 const SKIP_LINK = /\/(log-?out|sign-?out|logoff|delete|remove|unsubscribe|cancel)(\/|$|\?)|[?&](logout|delete|action=delete)/i;
 const ASSET = /\.(pdf|zip|png|jpe?g|gif|svg|webp|mp4|mp3|webm|docx?|xlsx?|pptx?|csv|dmg|exe|apk)(\?|$)/i;
@@ -233,6 +235,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	const candidates = state.candidates;
 	const blocked = { writes: 0, offsite: 0, samples: [] };
 	const browsers = new Map(); // engine id → QaBrowser
+	const templates = new Map(); // parent path → { full, layouts, examples } of fully tested pages
 	const siteWide = new Set(); // fingerprints of findings from the site-wide tools
 	const enqueueLate = new Set(); // screens reached by journeys
 	let loaded = false;
@@ -275,7 +278,8 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		primaryBrowser.startFrames?.();
 		session.runtimeFacts = await primaryBrowser.observeRuntime?.().catch(() => undefined) ?? session.runtimeFacts;
 		const identity = checkRuntimeIdentity(session.environmentSnapshot, session.runtimeFacts);
-		if (!identity.ok) limitation('open', identity.note);
+		// With a browser × screen choice the views are the device; the catalogue's device check does not apply.
+		if (!identity.ok && !(session.qaViews?.length)) limitation('open', identity.note);
 		state.coverage.viewports = active.map(view => view.label);
 		state.coverage.viewportNames = active.map(view => view.name);
 		state.coverage.engine = [...browsers.values()].map(instance => `${instance.engine} ${instance.version}`).join(', ');
@@ -376,13 +380,24 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			const pageRecord = { url, state: 'running', tools: [], findings: 0, startedAt: Date.now() };
 			state.pages.push(pageRecord);
 			void syncTodos().then(() => persist()); // the page shows as running right away
-			const opened = await Promise.all(active.map(async view => {
+			const openView = async view => {
 				try {
 					const { page, log } = await view.browser.openPage(view.profile);
 					const response = await view.browser.goto(page, url, log, { quietMs: 1500 });
 					return { ...view, page, log, status: response?.status?.() ?? log.mainResponse?.status };
 				} catch (error) { return { ...view, error: String(error?.message ?? error).split('\n')[0].slice(0, 200) }; }
-			}));
+			};
+			// The first view opens first. A page that shares its layout with two fully tested
+			// siblings (/blog/post-3 after post-1 and post-2) gets a light pass in that view only.
+			const opened = [await openView(active[0])];
+			const group = templateGroup(url);
+			let lightOf;
+			if (group && opened[0].page && (templates.get(group)?.full ?? 0) >= 2) {
+				await clearBlockers(opened[0].page).catch(() => undefined);
+				const peek = await observePage(opened[0].page, { log: opened[0].log, inScope: opened[0].browser.inScope, origin }).catch(() => undefined);
+				if (peek && templates.get(group).layouts.has(peek.layout)) lightOf = templates.get(group);
+			}
+			if (!lightOf) opened.push(...await Promise.all(active.slice(1).map(openView)));
 			const ready = opened.filter(view => view.page && !view.error);
 			const closeAll = () => Promise.all(opened.map(view => view.page?.close().catch(() => {})));
 			try {
@@ -446,9 +461,15 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					pageRecord.note = `HTTP ${obs.status}`;
 				}
 				const context = { views: ready, primary, models, signedIn: state.signedIn };
-				const choice = await chooseTools(PAGE_TOOLS, obs, context, { models, site: session.targetUrl, goal: focus, plan, signal,
-					onDecision: entry => { state.decisions.jev++; state.decisions.msTotal += entry.ms; state.decisions.skipped += entry.skipped.length; } });
+				const choice = lightOf
+					? { run: PAGE_TOOLS.filter(tool => LIGHT_TOOLS.includes(tool.id)), skipped: [], by: 'template' }
+					: await chooseTools(PAGE_TOOLS, obs, context, { models, site: session.targetUrl, goal: focus, plan, signal,
+						onDecision: entry => { state.decisions.jev++; state.decisions.msTotal += entry.ms; state.decisions.skipped += entry.skipped.length; } });
 				if (choice.by === 'rules') state.decisions.rules++;
+				if (lightOf) {
+					pageRecord.sampled = { like: lightOf.examples.slice(0, 2) };
+					state.coverage.sampled = (state.coverage.sampled ?? 0) + 1;
+				}
 				const tools = [...choice.run].sort((a, b) => TOOL_ORDER.indexOf(a.id) - TOOL_ORDER.indexOf(b.id));
 				pageRecord.skipped = choice.skipped.map(item => item.tool.id);
 				const found = [];
@@ -483,6 +504,13 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				pageRecord.findings = kept.length;
 				pageRecord.state = pageRecord.state === 'failed' ? 'failed' : kept.some(item => ['critical', 'high'].includes(item.severity)) ? 'failed' : 'passed';
 				state.coverage.pages++;
+				if (group && !lightOf) {
+					const entry = templates.get(group) ?? { full: 0, layouts: new Set(), examples: [] };
+					entry.full++;
+					entry.layouts.add(obs.layout);
+					entry.examples.push(obs.url);
+					templates.set(group, entry);
+				}
 				for (const [key, value] of Object.entries(pageCoverage)) state.coverage[key] = (state.coverage[key] ?? 0) + value;
 				await replay.remember(host, obs.url, { fingerprint: obs.fingerprint, settings: replaySettings, candidates: kept, tools: pageRecord.tools, links: obs.internal.map(link => link.url), coverage: pageCoverage });
 			} finally {
@@ -648,6 +676,15 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		for (const instance of browsers.values()) await instance.close?.().catch(() => {});
 	}
 
+	// The report says plainly when the AI models could not be used: the run is then rules-only.
+	for (const [role, name, lost] of [['reasoner', 'The reasoning model', 'the plan, the planned journeys, the visual review and the written summary'], ['jev', 'JEV', 'JEV choosing the checks for each page and verifying findings']]) {
+		const model = models.state[role];
+		if (!model?.failures) continue;
+		const billing = /\b402\b/.test(String(model.lastError)) ? ' The model account was refused for billing (HTTP 402).' : '';
+		if (model.failures >= model.calls) limitation('open', `${name} (${model.model}) could not be used in this run (${model.lastError}).${billing} Missing: ${lost}. Findings were kept only where the detector itself was confident.`, true);
+		else limitation('open', `${name} failed ${model.failures} of ${model.calls} times (${model.lastError}); those steps used the engine's own rules.`);
+	}
+
 	// ── Verify and publish (same path as every QA run) ──────────────────────
 	if (stopped()) limitation(state.phase, 'Stopped by the owner; the report covers the pages tested until then.', true);
 	for (const [id] of STAGES) if (!state.phases[id] && !['triage', 'publish'].includes(id)) state.phases[id] = { status: 'skipped', detail: 'Not reached' };
@@ -718,8 +755,8 @@ export function publicPlayerState(session) {
 	const scenarios = pages.slice(0, 120).map((page, index) => ({
 		id: `page-${index}`, unit: 'page', page: page.url, title: `${pathOf(page.url)}${page.title ? ` — ${page.title}` : ''}`,
 		state: page.state === 'running' ? 'running' : page.state === 'failed' ? 'failed' : 'passed',
-		reason: page.replayed ? 'Unchanged since the last run: result replayed.' : [page.features, page.note].filter(Boolean).join(' · '),
-		evidence: [page.replayed ? 'Unchanged since the last run, so the stored result was reused.' : '', page.features ? `Contains: ${page.features}` : '', page.tools?.length ? `Checks run: ${page.tools.map(id => TOOL_LABEL[id] ?? id).join(', ')}` : '', page.skipped?.length ? `Checks JEV judged unnecessary here: ${page.skipped.map(id => TOOL_LABEL[id] ?? id).join(', ')}` : '', page.popups?.length ? `Pop-ups handled: ${page.popups.join('; ')}` : '', page.panels?.length ? `Found by clicking: ${page.panels.join(', ')}` : ''].filter(Boolean),
+		reason: page.replayed ? 'Unchanged since the last run: result replayed.' : page.sampled ? 'Same layout as pages already fully tested: audit and security checks only.' : [page.features, page.note].filter(Boolean).join(' · '),
+		evidence: [page.replayed ? 'Unchanged since the last run, so the stored result was reused.' : '', page.sampled ? `Same layout as ${page.sampled.like.map(pathOf).join(' and ')}, which were fully tested: this page got the page audit and security checks in the first view.` : '', page.features ? `Contains: ${page.features}` : '', page.tools?.length ? `Checks run: ${page.tools.map(id => TOOL_LABEL[id] ?? id).join(', ')}` : '', page.skipped?.length ? `Checks JEV judged unnecessary here: ${page.skipped.map(id => TOOL_LABEL[id] ?? id).join(', ')}` : '', page.popups?.length ? `Pop-ups handled: ${page.popups.join('; ')}` : '', page.panels?.length ? `Found by clicking: ${page.panels.join(', ')}` : ''].filter(Boolean),
 		priority: index, origin: 'crawl', revision: 0, findings: page.findings ?? 0, candidates: page.findings ?? 0, startedAt: page.startedAt, endedAt: page.endedAt
 	}));
 	const journeyState = item => item.outcome === 'failed' ? 'failed' : item.outcome === 'passed' ? 'passed' : item.outcome === 'blocked' ? 'blocked' : item.outcome ? 'inconclusive' : 'running';

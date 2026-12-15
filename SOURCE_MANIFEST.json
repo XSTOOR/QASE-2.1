@@ -2444,15 +2444,15 @@
     },
     {
       "path": "server/qa/player/engine.js",
-      "sha256": "2b408fabc6f5e54c4009f44cff969809bdc3944819c8206eb1a4123ac4e24673"
+      "sha256": "da913f35b05356c8135c08c9a60bd04d6fbbc1b014f85cd931ed68f3844129d3"
     },
     {
       "path": "server/qa/player/observe.js",
-      "sha256": "e1965c305fcc0eb4b759f857a05e5d95e502df3e9f320ad6c24cf743e6e1d15e"
+      "sha256": "9752f28bc5fa520b8965d0688c35922eb9db3c779018d1f6c7c4a6f4d8b42daf"
     },
     {
       "path": "server/qa/player/player.integration.test.js",
-      "sha256": "e1d469ac1467defdfe716dbbd790a14e3cd240c38ad92467f8d05c3313d19b57"
+      "sha256": "915fe5800af1f597528380642bd9971b66dea2aec747af822578fcddc683357f"
     },
     {
       "path": "server/qa/player/player.test.js",
@@ -2480,7 +2480,7 @@
     },
     {
       "path": "server/qa/report.js",
-      "sha256": "e29561dd296dff5334c8975378b6b2718a26b204ceecd8b7c37b2634f5741328"
+      "sha256": "9d312881cbc20d4dbaa56d971a6084c6963156a25998cd083fcfe07eb9ceddda"
     },
     {
       "path": "server/qa/retest.js",

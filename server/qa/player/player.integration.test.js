@@ -157,3 +157,34 @@ test('player: the journey the owner described is followed by JEV and checked', {
 		assert.ok(session.hybrid.journeys[1].steps >= 1, 'JEV clicked through the planned journey too');
 	} finally { await lab.close(); }
 });
+
+test('player: blog posts that share a layout are fully tested twice, then given the audit and security pass', { timeout: 300_000 }, async () => {
+	const http = await import('node:http');
+	const post = (title, paragraphs) => `<!doctype html><html lang="en"><head><title>${title}</title><meta name="viewport" content="width=device-width"></head><body><header class="site"><nav class="menu"><a href="/">Home</a> <a href="/blog/">Blog</a></nav></header><main class="post"><article class="entry"><h1>${title}</h1>${Array.from({ length: paragraphs }, (_, i) => `<p class="body">Paragraph ${i} of ${title}.</p>`).join('')}</article></main><footer class="foot">© Test</footer></body></html>`;
+	const pages = {
+		'/': '<!doctype html><html lang="en"><head><title>Home</title></head><body><main><h1>Home</h1><a href="/blog/">Blog</a></main></body></html>',
+		'/blog/': `<!doctype html><html lang="en"><head><title>Blog</title></head><body><main><h1>Blog</h1>${['a', 'b', 'c', 'd'].map(slug => `<a href="/blog/${slug}">Post ${slug}</a>`).join(' ')} <a href="/blog/different">Different</a></main></body></html>`,
+		'/blog/a': post('Post A', 3), '/blog/b': post('Post B', 7), '/blog/c': post('Post C', 2), '/blog/d': post('Post D', 9),
+		'/blog/different': '<!doctype html><html lang="en"><head><title>Different</title></head><body><div class="landing"><section class="hero"><h1>Another layout</h1><form class="signup"><input name="email" type="email"><button>Join</button></form></section></div></body></html>'
+	};
+	const server = http.createServer((request, response) => {
+		const body = pages[new URL(request.url, 'http://x').pathname];
+		response.writeHead(body ? 200 : 404, { 'content-type': 'text/html' });
+		response.end(body ?? 'Not found');
+	});
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	const url = `http://127.0.0.1:${server.address().port}/`;
+	try {
+		const { session, runStore, artifactStore } = harness(url, { qaViews: [{ engine: 'chromium', size: 'desktop' }, { engine: 'chromium', size: 'mobile' }] });
+		await runPlayer({ session, runStore, record: {}, env: { ...ENV, QASE_PLAYER_SUITES: 'false', QASE_PLAYER_PARALLEL: '1' }, settings: qaModelSettings({}, {}), artifactStore, replay: await tempReplay() });
+		assert.equal(session.status, 'done');
+		const byPath = Object.fromEntries(session.hybrid.pages.map(page => [new URL(page.url).pathname, page]));
+		const sampled = Object.keys(byPath).filter(path => byPath[path].sampled).sort();
+		assert.deepEqual(sampled, ['/blog/c', '/blog/d'], 'the third and fourth post share the layout of the first two');
+		assert.ok(!byPath['/blog/different'].sampled, 'a different layout under /blog is tested fully');
+		assert.ok(byPath['/blog/different'].tools.includes('forms'));
+		assert.deepEqual(byPath['/blog/c'].tools.sort(), ['page_audit', 'page_security']);
+		assert.equal(session.hybrid.coverage.sampled, 2);
+		assert.match(session.report.summary, /2 sharing the layout of pages fully tested/);
+	} finally { server.close(); }
+});

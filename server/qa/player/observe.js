@@ -52,7 +52,20 @@ function readPage() {
 		if (shape.length >= 3000) break;
 		shape.push(`${el.tagName}${el.id ? `#${el.id}` : ''}${el.getAttribute('href') ? `>${el.getAttribute('href')}` : ''}`);
 	}
+	// The layout, not the content: every distinct element type and class a few levels deep.
+	// Two posts of one blog template share it even when their text and length differ.
+	const layout = new Set();
+	const walk = (el, depth) => {
+		if (depth > 5 || layout.size > 600) return;
+		for (const child of el.children) {
+			if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'svg'].includes(child.tagName)) continue;
+			layout.add(`${depth}:${child.tagName}.${[...child.classList].filter(name => !/\d{3,}|active|current|open|selected/i.test(name)).sort().join('.')}`);
+			walk(child, depth + 1);
+		}
+	};
+	if (document.body) walk(document.body, 0);
 	return {
+		layout: [...layout].sort().join('|'),
 		url: location.href,
 		title: document.title.slice(0, 120),
 		lang: document.documentElement.lang || '',
@@ -140,7 +153,8 @@ export async function observePage(page, { log, inScope, origin }) {
 		forms: raw.forms,
 		features,
 		api: apiCallsFrom(log, origin),
-		fingerprint: sha(`${status}|${raw.shape}`)
+		fingerprint: sha(`${status}|${raw.shape}`),
+		layout: sha(raw.layout)
 	};
 }
 
@@ -160,4 +174,14 @@ export function describeFeatures(features) {
 	if (features.apiCalls) parts.push(`${features.apiCalls} API calls`);
 	if (features.queryParams) parts.push('URL parameters');
 	return parts.join(', ') || 'static content';
+}
+
+/** Pages under one parent path (/blog/*, /docs/*) are candidates for sharing a template. */
+export function templateGroup(url) {
+	try {
+		const parsed = new URL(url);
+		const segments = parsed.pathname.split('/').filter(Boolean);
+		if (segments.length < 2) return undefined;
+		return `${parsed.origin}/${segments.slice(0, -1).join('/')}/*`;
+	} catch { return undefined; }
 }
