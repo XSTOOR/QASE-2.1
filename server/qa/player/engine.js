@@ -38,6 +38,7 @@ import { chooseTools } from './decide.js';
 import { clearBlockers } from './blockers.js';
 import { PAGE_TOOLS, SITE_TOOLS } from './tools.js';
 import { createReplayStore, settingsKey } from './replay.js';
+import { polishFindings, compareWithPrevious, identityOf } from './polish.js';
 import { planSuites, runSuites, graphAdapter, suiteTargetsText } from './suites.js';
 import { discoverAuthRoutes } from '../detectors/security.js';
 import { routeTemplate } from '../uiCrawl.js';
@@ -709,6 +710,11 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		limitation('triage', 'Verification failed; findings were selected by detector confidence only.');
 		await stage('triage', 'failed', 'Detector confidence used');
 	}
+	// One issue in several places becomes one finding; third-party failures say whose they are.
+	result.findings = polishFindings(result.findings, { origin });
+	// Since the last run of this site: what is new, what was fixed. A run that stopped early or saw no page is not a baseline.
+	const previousRun = await replay.previousFindings?.(host).catch(() => undefined);
+	const changes = compareWithPrevious(result.findings, previousRun);
 	await stage('publish', 'running');
 	try {
 		const refined = await refineWithReasoner({ models, target: session.targetUrl, findings: result.findings, coverage: state.coverage, limitations: state.limitations, signal: AbortSignal.timeout(150_000) }).catch(() => ({}));
@@ -730,7 +736,8 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				evidence: [item.evidence, item.viewports?.length ? `Reproduced at: ${item.viewports.join(', ')}` : '', item.urls?.length > 1 ? `Also on: ${item.urls.slice(1, 6).join(', ')}` : '', item.verification ? `Verified by ${item.verification.by} (p=${item.verification.probability})` : 'Not model-verified (detector confidence)'].filter(Boolean).join('\n'),
 				engine: session.engine, status: 'open', statusTs: Date.now(), statusNote: '',
 				selector: item.selector, viewports: item.viewports, fix: refined.fixes?.get(index) ?? item.fix ?? DEFAULT_FIX[item.category] ?? DEFAULT_FIX.functional,
-				artifactId: item.artifactId, source: item.source, detector: item.detector, score: item.score, scenarioIds: stepsFor(item)
+				artifactId: item.artifactId, source: item.source, detector: item.detector, score: item.score, scenarioIds: stepsFor(item),
+				...(changes ? { isNew: changes.newIds.has(identityOf(item)) } : {})
 			});
 			state.findingDetails[finding.id] = { selector: finding.selector, viewports: finding.viewports, fix: finding.fix, artifactId: finding.artifactId, source: finding.source, detector: finding.detector };
 			session.findings = [...(session.findings ?? []), finding];
@@ -739,6 +746,15 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		}
 		const report = redact(session.id, buildReport({ session, findings: published, dismissed: result.dismissed, coverage: state.coverage, limitations: state.limitations, models, triageStats: result.stats, loaded, refined,
 			runtime: { engine: session.runtimeFacts?.launchedEngineId, version: session.runtimeFacts?.browserVersion } }));
+		if (changes) {
+			report.changes = { since: changes.since, new: changes.newCount, fixed: changes.fixed, stillOpen: changes.stillOpen };
+			const fixedText = changes.fixed.length ? `${plural(changes.fixed.length, 'earlier issue')} no longer found (${changes.fixed.slice(0, 3).map(item => item.title).join('; ')}${changes.fixed.length > 3 ? '…' : ''})` : 'nothing fixed';
+			report.summary = `${report.summary} Since the last run: ${plural(changes.newCount, 'new issue')}, ${fixedText}, ${changes.stillOpen} still open.`;
+		}
+		if (!stopped() && state.pages.length) {
+			await replay.rememberFindings?.(host, result.findings.map(item => ({ id: identityOf(item), title: item.title, severity: item.severity })));
+			await replay.save(host).catch(() => undefined);
+		}
 		report.engine = { architecture: PLAYER_ARCHITECTURE, views: state.views, pages: state.pages.length, replayed: state.replayed, decisions: { jev: state.decisions.jev, rules: state.decisions.rules, averageMs: state.decisions.jev ? Math.round(state.decisions.msTotal / state.decisions.jev) : undefined, toolsSkipped: state.decisions.skipped }, elapsedMs: Date.now() - started - pausedMs, plan };
 		session.report = report;
 		state.status = 'done';

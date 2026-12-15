@@ -1,0 +1,90 @@
+/**
+ * Last pass over verified findings before they are published, so the report
+ * reads like a tester wrote it:
+ *
+ * - One issue seen in several places is one finding. "Text spills outside its
+ *   box" for "engineer", "humans" and "finish" is one styling problem with three
+ *   examples, not three bugs.
+ * - A failing request to someone else's service (analytics, chat widget, ads)
+ *   says whose service it is, and ranks below the site's own failures.
+ */
+const RANK = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+const quoted = /"[^"]{1,120}"/g;
+
+/** The finding's shape with its examples taken out: findings with the same shape are the same issue. */
+export function shapeOf(finding) {
+	return `${finding.detector ?? ''}|${finding.category ?? ''}|${String(finding.title ?? '').replace(quoted, '"…"').replace(/\d+(\.\d+)?/g, '#')}`;
+}
+
+const examplesOf = finding => [...String(finding.title ?? '').matchAll(quoted)].map(match => match[0]);
+
+export function groupSimilar(findings, { min = 3 } = {}) {
+	const groups = new Map();
+	for (const finding of findings) {
+		const key = shapeOf(finding);
+		const list = groups.get(key) ?? [];
+		list.push(finding);
+		groups.set(key, list);
+	}
+	const out = [];
+	for (const list of groups.values()) {
+		// Only findings whose titles name an example ("…: "engineer"") are grouped; distinct issues stay apart.
+		if (list.length < min || !examplesOf(list[0]).length) { out.push(...list); continue; }
+		const sorted = [...list].sort((a, b) => (RANK[a.severity] ?? 5) - (RANK[b.severity] ?? 5));
+		const first = sorted[0];
+		const examples = [...new Set(list.flatMap(examplesOf))];
+		const urls = [...new Set(list.flatMap(item => [item.url, ...(item.urls ?? [])]).filter(Boolean))];
+		const viewports = [...new Set(list.flatMap(item => item.viewports ?? []))];
+		const base = String(first.title).split(':')[0].replace(quoted, '').trim() || first.title;
+		out.push({
+			...first,
+			title: `${base} (${list.length} places)`,
+			actual: `${String(first.actual ?? '').replace(quoted, '').trim()} Seen at ${examples.slice(0, 8).join(', ')}${examples.length > 8 ? ` and ${examples.length - 8} more` : ''}${urls.length > 1 ? ` on ${urls.length} pages` : ''}.`,
+			urls, viewports, grouped: list.length,
+			steps: [...(first.steps ?? []), urls.length > 1 ? `Also on: ${urls.slice(1, 6).join(', ')}` : ''].filter(Boolean)
+		});
+	}
+	return out;
+}
+
+export function labelThirdParty(findings, origin) {
+	let site;
+	try { site = new URL(origin).hostname.replace(/^www\./, ''); } catch { return findings; }
+	const sameSite = host => host === site || host.endsWith(`.${site}`);
+	return findings.map(finding => {
+		if (!['page.failed_request', 'page.console_error'].includes(finding.detector)) return finding;
+		const match = String(`${finding.title} ${finding.actual}`).match(/https?:\/\/([^/\s"']+)/);
+		if (!match || sameSite(match[1].replace(/^www\./, ''))) return finding;
+		return {
+			...finding,
+			title: `A third-party service fails: ${match[1]}`,
+			severity: (RANK[finding.severity] ?? 5) < RANK.low ? 'low' : finding.severity,
+			actual: `${finding.actual} This request goes to ${match[1]}, a service the site embeds, not the site itself.`,
+			fix: `Check the ${match[1]} integration (account, configuration, script version) or remove it if it is no longer used. Make sure the page still works when it fails.`
+		};
+	});
+}
+
+export function polishFindings(findings, { origin } = {}) {
+	return groupSimilar(labelThirdParty(findings, origin));
+}
+
+/** A finding's identity across runs: the same issue on the same page, whatever its wording or examples. */
+export function identityOf(finding) {
+	let path = '';
+	try { path = new URL(finding.url).pathname; } catch { /* keep empty */ }
+	return `${shapeOf(finding)}|${path}`;
+}
+
+/**
+ * New, fixed and still-open findings compared with the previous run of the same
+ * site. `previous` is the stored list of { id, title, severity } from that run.
+ */
+export function compareWithPrevious(findings, previous) {
+	if (!previous) return undefined;
+	const before = new Map(previous.items.map(item => [item.id, item]));
+	const now = new Set(findings.map(identityOf));
+	const isNew = findings.filter(finding => !before.has(identityOf(finding)));
+	const fixed = previous.items.filter(item => !now.has(item.id));
+	return { since: previous.ts, newCount: isNew.length, fixed: fixed.map(item => ({ title: item.title, severity: item.severity })), stillOpen: findings.length - isNew.length, newIds: new Set(isNew.map(identityOf)) };
+}

@@ -124,6 +124,9 @@ test('player: a page JEV judges not worth a tool skips it, and a re-run replays 
 		assert.ok(second.session.hybrid.replayed >= 1, 'unchanged pages were replayed');
 		assert.ok(second.session.hybrid.pages.some(page => page.replayed && page.tools.length), 'a replayed page keeps the tools that produced its result');
 		assert.ok(Math.abs(second.session.findings.length - firstFindings) <= 2, `similar findings on replay (${firstFindings} → ${second.session.findings.length})`);
+		assert.match(second.session.report.summary, /Since the last run: \d+ new issue/);
+		assert.equal(first.session.report.changes, undefined, 'the first run has no baseline');
+		assert.ok(second.session.report.changes.stillOpen >= 1);
 		console.log(`[player] re-run with replay: ${Math.round((Date.now() - startedAt) / 1000)}s, ${second.session.hybrid.replayed} of ${second.session.hybrid.pages.length} pages replayed`);
 	} finally { await lab.close(); }
 });

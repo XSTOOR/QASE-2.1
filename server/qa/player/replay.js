@@ -52,6 +52,16 @@ export function createReplayStore({ dir = process.env.QASE_REPLAY_DIR || path.jo
 			const urls = Object.keys(data.pages);
 			if (urls.length > MAX_PAGES) for (const old of urls.sort((a, b) => data.pages[a].ts - data.pages[b].ts).slice(0, urls.length - MAX_PAGES)) delete data.pages[old];
 		},
+		/** The published findings of the last completed run of this site: { ts, items: [{ id, title, severity }] }. */
+		async previousFindings(host) {
+			if (!enabled) return undefined;
+			const last = (await load(host)).lastRun;
+			return last && now() - last.ts <= maxAgeMs * 4 ? last : undefined;
+		},
+		async rememberFindings(host, items) {
+			if (!enabled) return;
+			(await load(host)).lastRun = { ts: now(), items: items.slice(0, 500) };
+		},
 		async save(host) {
 			if (!enabled || !cache.has(host)) return;
 			await fs.mkdir(dir, { recursive: true });

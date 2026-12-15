@@ -137,3 +137,36 @@ test('the dashboard sees each page as a step with its tools, and a plain feature
 	assert.match(state.plan.scenarios[1].reason, /replayed/);
 	assert.equal(describeFeatures(obs().features), 'static content');
 });
+
+test('one issue in several places is published once, with every example', async () => {
+	const { polishFindings } = await import('./polish.js');
+	const spill = text => ({ detector: 'page.text_overflow_box', category: 'layout', severity: 'medium', title: `Text spills outside its box: "${text}"`, actual: 'The text is wider than its box.', url: 'https://drytis.com/', steps: ['Open the page'] });
+	const out = polishFindings([spill('engineer'), spill('humans'), spill('finish'), spill('right now'), { detector: 'page.text_overlap', category: 'layout', severity: 'high', title: 'Text overlaps other text', actual: 'x', url: 'https://drytis.com/' }], { origin: 'https://drytis.com' });
+	assert.equal(out.length, 2);
+	const grouped = out.find(item => item.grouped);
+	assert.equal(grouped.title, 'Text spills outside its box (4 places)');
+	assert.match(grouped.actual, /"engineer", "humans", "finish", "right now"/);
+	// Two of a kind stay separate: they may well be two different problems.
+	assert.equal(polishFindings([spill('a'), spill('b')], { origin: 'https://drytis.com' }).length, 2);
+});
+
+test('a failing request to another company\'s service says so and ranks low', async () => {
+	const { polishFindings } = await import('./polish.js');
+	const [third] = polishFindings([{ detector: 'page.failed_request', severity: 'medium', title: 'API request fails: https://sa.searchatlas.com/api/v2/x', actual: 'https://sa.searchatlas.com/api/v2/x → HTTP 404', url: 'https://drytis.com/blog/' }], { origin: 'https://drytis.com' });
+	assert.equal(third.title, 'A third-party service fails: sa.searchatlas.com');
+	assert.equal(third.severity, 'low');
+	const [own] = polishFindings([{ detector: 'page.failed_request', severity: 'medium', title: 'API request fails: https://api.drytis.com/v1/x', actual: '→ HTTP 500', url: 'https://drytis.com/' }], { origin: 'https://drytis.com' });
+	assert.equal(own.severity, 'medium', 'the site\'s own API (subdomain included) is not third-party');
+});
+
+test('a re-run says what is new and what was fixed since the last run of the site', async () => {
+	const { compareWithPrevious, identityOf } = await import('./polish.js');
+	const finding = (title, path = '/') => ({ detector: 'page.x', category: 'layout', severity: 'medium', title, url: `https://drytis.com${path}` });
+	const previous = { ts: 1, items: [finding('Logo is blurry'), finding('Footer overlaps', '/about')].map(item => ({ id: identityOf(item), title: item.title, severity: item.severity })) };
+	const changes = compareWithPrevious([finding('Logo is blurry'), finding('Menu does nothing')], previous);
+	assert.equal(changes.newCount, 1);
+	assert.deepEqual(changes.fixed.map(item => item.title), ['Footer overlaps']);
+	assert.equal(changes.stillOpen, 1);
+	assert.ok(changes.newIds.has(identityOf(finding('Menu does nothing'))));
+	assert.equal(compareWithPrevious([finding('x')], undefined), undefined, 'a first run has nothing to compare with');
+});
