@@ -341,3 +341,32 @@ test('a finding already about several pages is kept as worded, once', async () =
 	assert.deepEqual(out.map(item => item.title), ['3 pages share the title "Drytis"']);
 	assert.equal(out[0].urls.length, 3);
 });
+
+test('drytis.com false positives: every AI overlap claim from that run is recognised as one, real defects are not', async () => {
+	const { OVERLAP_CLAIM } = await import('../visualRules.js');
+	for (const claim of ['Hero input placeholder overlapped by sticky header', 'Marquee/ticker text overlaps header on mobile', 'Sticky header overlaps pricing cards content', 'Header overlaps hero text on desktop', 'Mobile menu panel overlaps page content without covering it', 'The sticky navigation header sits on top of the hero heading', 'Large ad overlaps form content', 'Ad overlay covers top content'])
+		assert.match(claim, OVERLAP_CLAIM, claim);
+	for (const other of ['Image does not load: logo.png', 'Table content cut off on right side', 'Button text truncated mid-word', 'Placeholder text "undefined" shown in the price', 'Misspelled label \'Permananet Address\''])
+		assert.doesNotMatch(other, OVERLAP_CLAIM, other);
+});
+
+test('a merged finding shows the screenshot of the page it names', async () => {
+	const { candidate, mergeCandidates } = await import('../findings.js');
+	const home = candidate({ source: 'visual', detector: 'player.layout_review', category: 'responsive', severity: 'high', confidence: 0.7, title: 'Hero input clipped', url: 'https://d.test/', actual: 'x' });
+	const blog = candidate({ source: 'visual', detector: 'player.layout_review', category: 'responsive', severity: 'high', confidence: 0.7, title: 'Hero input clipped', url: 'https://d.test/blog/post', viewport: 'Desktop', actual: 'x', artifactId: 'ART-BLOG' });
+	const [merged] = mergeCandidates([home, blog]);
+	assert.equal(merged.artifactId, 'ART-BLOG');
+	assert.equal(merged.url, 'https://d.test/blog/post', 'the finding names the page its screenshot shows');
+	assert.deepEqual(merged.urls.sort(), ['https://d.test/', 'https://d.test/blog/post']);
+});
+
+test('every vision prompt carries the design rules', async () => {
+	const { NOT_DEFECTS } = await import('../visualRules.js');
+	const fs = await import('node:fs/promises');
+	for (const file of ['../visualReview.js', './tools.js', '../triage.js']) {
+		const source = await fs.readFile(new URL(file, import.meta.url), 'utf8');
+		assert.match(source, /\$\{NOT_DEFECTS\}/, file);
+	}
+	assert.match(NOT_DEFECTS, /fixed, sticky or floating header/);
+	assert.match(NOT_DEFECTS, /Translucent/);
+});

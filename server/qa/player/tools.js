@@ -17,6 +17,7 @@
  * are never submitted (the browser blocks writes unless the owner allowed them),
  * and injection probes are the existing harmless reflection/SQL-error probes.
  */
+import { NOT_DEFECTS } from '../visualRules.js';
 import { candidate } from '../findings.js';
 import { auditPage } from '../detectors/page.js';
 import { testInteractions, testHoverMenus, testReducedMotion } from '../detectors/interactions.js';
@@ -61,10 +62,10 @@ const pageSecurity = {
 };
 
 /** One request to the vision model with this page from every browser/device side by side. */
-const LAYOUT_PROMPT = `You are a QA engineer reviewing screenshots of ONE web page, taken at the same moment in one or more browsers and devices.
-Report only real defects a visitor would notice: content cut off or overflowing the screen, overlapping or unreadable text, missing or broken images, controls hidden or unusable, layout that is broken on one device but fine on another, placeholder or broken text ("undefined", "NaN", "lorem ipsum", template tags).
-Do not report design opinions, and do not report differences that are normal responsive behaviour (a menu collapsing into a hamburger on mobile is normal).
-Answer JSON only: {"issues":[{"title":"short problem","device":"which screenshot (use its label)","actual":"what is wrong","expected":"what should happen","severity":"high|medium|low","confidence":0.0-1.0}]}. Return {"issues":[]} if nothing is wrong.`;
+const LAYOUT_PROMPT = `You are a QA engineer reviewing screenshots of ONE web page at the top of the page, taken at the same moment in one or more browsers and devices.
+Report only real UI defects a visitor would hit: text or controls cut off by the screen edge or their container, text colliding with other text so it cannot be read, a control that cannot be reached or clicked because something covers it, missing or broken images, placeholder or broken text ("undefined", "NaN", "lorem ipsum", template tags), a layout that is clearly broken on one device but fine on another.
+${NOT_DEFECTS}
+Answer JSON only: {"issues":[{"title":"short problem","device":"which screenshot (use its label)","element":"the element affected, by its visible text","actual":"what a visitor cannot read or use","expected":"what should happen","severity":"high|medium|low","confidence":0.0-1.0}]}. Return {"issues":[]} if nothing is wrong; that is the usual answer for a working page.`;
 
 const layoutReview = {
 	id: 'layout_review', label: 'Visual review of the page on every selected screen (one vision request)', scope: 'page',
@@ -74,6 +75,10 @@ const layoutReview = {
 	async run({ url, views, models, save, signal }) {
 		const shots = [];
 		for (const view of views) {
+			// Other tools may have scrolled the page: a fixed header over scrolled content looks like an
+			// overlap in a screenshot, so the review always sees the page from its top.
+			await view.page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
+			await view.page.waitForTimeout(250).catch(() => {});
 			const bytes = await view.page.screenshot({ type: 'jpeg', quality: 60, fullPage: false }).catch(() => undefined);
 			if (bytes) shots.push({ label: view.label, bytes });
 		}
@@ -83,11 +88,11 @@ const layoutReview = {
 		const result = await models.json([{ role: 'system', content: `${LAYOUT_PROMPT}\n${UNTRUSTED_CONTENT_RULE}` }, { role: 'user', content }], { maxTokens: 1500, signal, purpose: 'cross-device layout' }).catch(() => undefined);
 		const out = { candidates: [], tested: 1, evidence: [`Reviewed ${shots.length} screenshot(s) of ${pathOf(url)} (${shots.map(shot => shot.label).join(', ')}) in one request.`] };
 		for (const issue of Array.isArray(result?.issues) ? result.issues.slice(0, 6) : []) {
-			if (!issue?.title || !issue?.actual || Number(issue.confidence) < 0.5) continue;
+			if (!issue?.title || !issue?.actual || Number(issue.confidence) < 0.6) continue;
 			const shot = shots.find(item => item.label === issue.device) ?? shots[0];
 			const artifactId = await save(shot.bytes, `${shot.label}: ${url}`);
 			out.candidates.push(candidate({ source: 'visual', detector: 'player.layout_review', category: 'responsive', severity: ['high', 'low'].includes(issue.severity) ? issue.severity : 'medium',
-				confidence: Math.min(0.75, Number(issue.confidence) || 0.6), title: issue.title, url, viewport: shot.label, actual: issue.actual, expected: issue.expected || 'The page displays correctly on this device.',
+				confidence: Math.min(0.75, Number(issue.confidence) || 0.6), title: issue.title, url, viewport: shot.label, actual: `${issue.actual}${issue.element ? ` (element: ${String(issue.element).slice(0, 80)})` : ''}`, expected: issue.expected || 'The page displays correctly on this device.',
 				steps: [`Open ${url} on ${shot.label}`, 'Compare it with the same page on the other devices'], artifactId, data: { key: `${issue.title}|${shot.label}` } }));
 		}
 		return out;

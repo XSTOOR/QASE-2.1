@@ -60,6 +60,17 @@ export function fingerprint(item) {
 	return createHash('sha256').update(key).digest('hex').slice(0, 24);
 }
 
+/**
+ * A merged finding that takes its screenshot from another occurrence takes that occurrence's page and
+ * screen too, so the evidence always shows the page the finding names (the others stay in urls).
+ */
+function adoptEvidence(target, source) {
+	target.artifactId = source.artifactId;
+	if (source.url) target.url = source.url;
+	if (source.viewport) target.viewport = source.viewport;
+	if (source.selector) target.selector = source.selector;
+}
+
 /** Merges duplicates, keeping the strongest evidence and every viewport seen. */
 export function mergeCandidates(items) {
 	const byKey = new Map();
@@ -75,7 +86,7 @@ export function mergeCandidates(items) {
 		if (item.url && !existing.urls.includes(item.url) && existing.urls.length < 10) existing.urls.push(item.url);
 		if (SEVERITIES.indexOf(item.severity) < SEVERITIES.indexOf(existing.severity)) existing.severity = item.severity;
 		existing.confidence = Math.max(existing.confidence, item.confidence);
-		if (!existing.artifactId && item.artifactId) existing.artifactId = item.artifactId;
+		if (!existing.artifactId && item.artifactId) adoptEvidence(existing, item);
 		if (!existing.evidence && item.evidence) existing.evidence = item.evidence;
 	}
 	// The same automated finding on several pages (a shared header, the same
@@ -92,7 +103,7 @@ export function mergeCandidates(items) {
 		for (const url of item.urls) if (!existing.urls.includes(url) && existing.urls.length < 10) existing.urls.push(url);
 		if (SEVERITIES.indexOf(item.severity) < SEVERITIES.indexOf(existing.severity)) existing.severity = item.severity;
 		existing.confidence = Math.max(existing.confidence, item.confidence);
-		if (!existing.artifactId && item.artifactId) existing.artifactId = item.artifactId;
+		if (!existing.artifactId && item.artifactId) adoptEvidence(existing, item);
 	}
 	// Model-reported issues (explorer, brain, visual review) describing the same defect in
 	// different words ("Sticky header overlaps FAQ heading" / "…overlaps section heading at
@@ -109,7 +120,7 @@ export function mergeCandidates(items) {
 		if (SEVERITIES.indexOf(item.severity) < SEVERITIES.indexOf(twin.severity)) twin.severity = item.severity;
 		twin.confidence = Math.max(twin.confidence, item.confidence);
 		twin.variants = [...(twin.variants ?? []), `${item.title}: ${String(item.actual ?? '').slice(0, 160)}`].slice(0, 8);
-		if (!twin.artifactId && item.artifactId) twin.artifactId = item.artifactId;
+		if (!twin.artifactId && item.artifactId) adoptEvidence(twin, item);
 	}
 	return merged;
 }

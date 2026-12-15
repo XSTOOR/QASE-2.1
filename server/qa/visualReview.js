@@ -7,18 +7,18 @@
  */
 import { UNTRUSTED_CONTENT_RULE } from '../untrustedContent.js';
 import { candidate } from './findings.js';
+import { NOT_DEFECTS } from './visualRules.js';
 
-const PROMPT = `You are reviewing screenshots of a website for VISUAL DEFECTS that a user would notice.
+const PROMPT = `You are reviewing screenshots of a website for real UI DEFECTS that stop a visitor from reading or using something.
 Report only clear, concrete defects you can see, for example:
-- elements overlapping each other, text colliding, content hidden behind other elements
-- text cut off, truncated mid-word, or overflowing its container/button
+- text colliding with other text so neither can be read; a control covered so it cannot be clicked
+- text cut off, truncated mid-word, or overflowing its container or button
 - broken or missing images, empty placeholders, icons that failed to load
-- layout broken at this viewport: misaligned columns, elements off-screen, horizontal overflow, huge gaps
-- unreadable text (very low contrast, text over busy images)
-- for animation filmstrips (frames in time order): elements flying in from the wrong place, flicker, content jumping, a menu/panel that appears behind content, ends half-transparent or misplaced
-Do NOT report design preferences, missing features, or anything you are unsure about.
+- layout broken at this viewport: elements pushed off-screen, a page that scrolls sideways, columns collapsed onto each other
+- for animation filmstrips (frames in time order): judge the LAST frame, when the animation has settled. Report only an end state that is broken (a menu that opens behind the content and cannot be used, a panel that ends off-screen, an element that never appears), or flicker/jumping across frames. Earlier frames are mid-transition and are expected to be partly transparent, moving or overlapping.
+${NOT_DEFECTS}
 The test harness blocks form submissions and navigations to other websites, so a loading spinner on a just-clicked sign-in-with or submit button, or a page that did not change after such a click, is NOT a defect.
-Answer with JSON only: {"issues":[{"title":"…","severity":"high|medium|low","category":"layout|visual|animation|responsive|content|accessibility","location":"where on screen / which element","actual":"what is wrong","expected":"what it should look like","confidence":0.0-1.0}]}. Use {"issues":[]} when nothing is clearly wrong.`;
+Answer with JSON only: {"issues":[{"title":"…","severity":"high|medium|low","category":"layout|visual|animation|responsive|content|accessibility","location":"where on screen / which element","actual":"what a visitor cannot read or use","expected":"what it should look like","confidence":0.0-1.0}]}. Use {"issues":[]} when nothing is clearly wrong; that is the usual answer.`;
 
 const image = bytes => ({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${bytes.toString('base64')}` } });
 
@@ -44,7 +44,7 @@ export async function reviewVisuals({ models, shots, filmstrips, save, signal, d
 		if (!issues) return;
 		let artifactId;
 		for (const issue of issues) {
-			if (!issue?.title || !issue?.actual || Number(issue.confidence) < 0.5) continue;
+			if (!issue?.title || !issue?.actual || Number(issue.confidence) < 0.6) continue;
 			artifactId ??= await save(shot.bytes, `${shot.viewport}: ${shot.url}`);
 			out.push(candidate({ source: 'visual', detector: 'visual.review', category: issue.category, severity: issue.severity === 'high' ? 'high' : issue.severity === 'low' ? 'low' : 'medium',
 				confidence: Math.min(0.75, Number(issue.confidence) || 0.6), title: issue.title, url: shot.url, viewport: shot.viewport,
@@ -60,7 +60,7 @@ export async function reviewVisuals({ models, shots, filmstrips, save, signal, d
 			if (!issues) return;
 			let artifactId;
 			for (const issue of issues) {
-				if (!issue?.title || !issue?.actual || Number(issue.confidence) < 0.55) continue;
+				if (!issue?.title || !issue?.actual || Number(issue.confidence) < 0.65) continue;
 				artifactId ??= await save(strip.frames.at(-1), `Animation: ${strip.label}`);
 				out.push(candidate({ source: 'visual', detector: 'visual.animation', category: 'animation', severity: issue.severity === 'high' ? 'high' : issue.severity === 'low' ? 'low' : 'medium',
 					confidence: Math.min(0.75, Number(issue.confidence) || 0.6), title: issue.title, url: strip.url, viewport: strip.label.split(' · ')[0],

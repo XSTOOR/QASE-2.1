@@ -15,6 +15,7 @@
  * Nothing in triage can fail the run: if both models are down, the deterministic
  * confidences are used and the report says verification was unavailable.
  */
+import { NOT_DEFECTS } from './visualRules.js';
 import { UNTRUSTED_CONTENT_RULE } from '../untrustedContent.js';
 import { mergeCandidates, SEVERITIES, severityRank } from './findings.js';
 
@@ -53,7 +54,7 @@ async function verifyWithJev(models, batch, context, signal) {
 	batch.forEach((item, index) => {
 		// Truth and impact are separate questions: a real but minor problem (a missing security
 		// header, a small contrast shortfall) is a true defect with low severity, not a false one.
-		questions[`g${index}`] = { type: 'noul', instructions: `Is this a TRUE defect: correctly observed, present for real users of the website, and something the site owner should fix? Give the probability that it is true. Judge truth, not severity: impact is rated in a separate question, so a real but minor problem (a missing security header, a small contrast shortfall, a cosmetic misalignment) gets a HIGH probability. Answer LOW only for: false positives of automated tooling, intentional design (e.g. an icon button placed inside a field), screenshots taken mid-animation or mid-scroll, and side-effects of the test harness.\n${HARNESS_NOTE}\n\n${summary(item)}` };
+		questions[`g${index}`] = { type: 'noul', instructions: `Is this a TRUE defect: correctly observed, present for real users of the website, and something the site owner should fix? Give the probability that it is true. Judge truth, not severity: impact is rated in a separate question, so a real but minor problem (a missing security header, a small contrast shortfall, a cosmetic misalignment) gets a HIGH probability. Answer LOW only for: false positives of automated tooling, intentional design (e.g. an icon button placed inside a field), screenshots taken mid-animation or mid-scroll, and side-effects of the test harness.${item.source === 'visual' ? `\nThis one is an AI reading of a screenshot. ${NOT_DEFECTS}` : ''}\n${HARNESS_NOTE}\n\n${summary(item)}` };
 		questions[`s${index}`] = { type: 'score', instructions: `Rate the user impact of this defect using the criteria. Be conservative: most automated accessibility and header findings are medium or low.\n\n${summary(item)}`, criteria: SEVERITY_RUBRIC };
 	});
 	const answers = await models.decide({ task: 'QA defect triage', target: context.target, pages: context.pages, viewports: context.viewports, harness: HARNESS_NOTE, blockedDuringRun: context.blocked }, questions, { signal });
@@ -66,7 +67,7 @@ async function verifyWithJev(models, batch, context, signal) {
 
 async function verifyWithReasoner(models, batch, context, signal, purpose = 'triage') {
 	const result = await models.json([
-		{ role: 'system', content: `You triage automated QA results for a website. For each candidate decide how likely it is a TRUE defect (0–1): correctly observed, present for real users, something the owner should fix. Judge truth, not severity: a real but minor problem gets a high probability and a low severity. Give a low probability only to false positives of tooling, intentional design, mid-animation or mid-scroll screenshots and harness side-effects. Give a low probability, too, to anything that is not a defect a user or the owner would agree is wrong: a guess ("likely", "could", "might"), a best-practice preference with no effect on users, a date judged against your training data instead of today's date, or a check that misread the page. Each finding you keep must say what is wrong, where, and what the user would see or suffer. Then grade its severity. ${HARNESS_NOTE}\nSeverity scale:\n${SEVERITY_RUBRIC.join('\n')}\nAnswer JSON only: {"results":[{"index":0,"probability":0.0,"severity":"medium","reason":"one sentence"}]}\n${UNTRUSTED_CONTENT_RULE}` },
+		{ role: 'system', content: `You triage automated QA results for a website. For each candidate decide how likely it is a TRUE defect (0–1): correctly observed, present for real users, something the owner should fix. Judge truth, not severity: a real but minor problem gets a high probability and a low severity. Give a low probability only to false positives of tooling, intentional design, mid-animation or mid-scroll screenshots and harness side-effects. For candidates from an AI reading of a screenshot (source "visual"): ${NOT_DEFECTS} Give a low probability, too, to anything that is not a defect a user or the owner would agree is wrong: a guess ("likely", "could", "might"), a best-practice preference with no effect on users, a date judged against your training data instead of today's date, or a check that misread the page. Each finding you keep must say what is wrong, where, and what the user would see or suffer. Then grade its severity. ${HARNESS_NOTE}\nSeverity scale:\n${SEVERITY_RUBRIC.join('\n')}\nAnswer JSON only: {"results":[{"index":0,"probability":0.0,"severity":"medium","reason":"one sentence"}]}\n${UNTRUSTED_CONTENT_RULE}` },
 		{ role: 'user', content: `Site: ${context.target}\n\n${batch.map((item, index) => `### Candidate ${index}\n${summary(item)}`).join('\n\n')}` }
 	], { maxTokens: 3000, signal, purpose });
 	if (!Array.isArray(result?.results)) return undefined;
@@ -95,7 +96,7 @@ async function visualSecondLook(models, items, context, signal) {
 			content.push({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${item.image.toString('base64')}` } });
 		});
 		const result = await models.json([
-			{ role: 'system', content: `You verify automated QA results for a website using screenshots. ${HARNESS_NOTE}\nSeverity scale:\n${SEVERITY_RUBRIC.join('\n')}\n${UNTRUSTED_CONTENT_RULE}` },
+			{ role: 'system', content: `You verify automated QA results for a website using screenshots. ${NOT_DEFECTS}\n${HARNESS_NOTE}\nSeverity scale:\n${SEVERITY_RUBRIC.join('\n')}\n${UNTRUSTED_CONTENT_RULE}` },
 			{ role: 'user', content }
 		], { maxTokens: 1500, signal, purpose: 'escalation' });
 		if (!Array.isArray(result?.results)) break;

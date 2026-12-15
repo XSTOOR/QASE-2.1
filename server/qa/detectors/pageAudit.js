@@ -283,6 +283,42 @@ export function pageAudit(options = {}) {
 		}
 	}
 
+	// ---------- Content hidden under a fixed header at the top of the page ----------
+	// A fixed header over content that has scrolled beneath it is design; at the very top of the
+	// page nothing can be scrolled out from under it, so text it covers there is never seen.
+	if (window.scrollY < 2) {
+		const bars = [...document.body.querySelectorAll('*')].filter(element => {
+			const position = style(element).position;
+			if (position !== 'fixed' && position !== 'sticky') return false;
+			const r = element.getBoundingClientRect();
+			return visible(element) && r.top < 60 && r.width > vw * 0.5 && r.height > 20 && r.height < vh * 0.3;
+		}).filter((element, _, list) => !list.some(other => other !== element && other.contains(element)));
+		for (const bar of bars) {
+			const box = bar.getBoundingClientRect();
+			const hidden = [];
+			for (const element of allText) {
+				if (hidden.length >= 4 || bar.contains(element) || fixedAncestor(element)) continue;
+				const r = element.getBoundingClientRect();
+				const overlap = intersect(r, box);
+				if (!overlap || overlap.height < 4 || overlap.width < 8) continue;
+				const hit = document.elementFromPoint(overlap.left + overlap.width / 2, overlap.top + overlap.height / 2);
+				if (!hit || !bar.contains(hit)) continue;
+				// A see-through bar over hero text is a design choice unless its own text lands on the text below.
+				let painted = false;
+				for (let node = hit; node && node !== bar.parentElement; node = node.parentElement) if (!transparent(style(node).backgroundColor) || style(node).backdropFilter !== 'none') { painted = true; break; }
+				const textOnText = [...bar.querySelectorAll('*')].some(child => child.childElementCount === 0 && (child.textContent ?? '').trim() && intersect(child.getBoundingClientRect(), r));
+				if (painted || textOnText) hidden.push({ element, r, overlap });
+			}
+			if (!hidden.length) continue;
+			const first = hidden[0];
+			add({ kind: 'text_obscured', severity: 'medium', confidence: 0.8,
+				title: 'Text is hidden under the fixed header at the top of the page',
+				actual: `At the top of the page, ${hidden.map(item => `"${label(item.element).slice(0, 50)}"`).join(', ')} ${hidden.length > 1 ? 'sit' : 'sits'} under the fixed header "${cssPath(bar)}" (up to ${Math.round(Math.max(...hidden.map(item => item.overlap.height)))}px covered), and the page cannot scroll ${hidden.length > 1 ? 'them' : 'it'} out from under the header.`,
+				expected: 'Content starts below a fixed header (padding or margin equal to the header height).',
+				selector: cssPath(first.element), otherSelector: cssPath(bar), rect: toPage(first.r), key: `under-header|${cssPath(bar)}` });
+		}
+	}
+
 	// ---------- Touch targets ----------
 	if (options.touch) {
 		// WCAG 2.5.8 spacing exception: an undersized target passes when a 24px-diameter

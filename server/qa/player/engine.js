@@ -17,6 +17,7 @@
  * The results go through the same verification (triage) and report as every
  * QASE QA run, so findings, the PDF, the Full review and the UI all work as before.
  */
+import { OVERLAP_CLAIM } from '../visualRules.js';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import { redact } from '../../secrets.js';
@@ -73,6 +74,8 @@ const DEFAULT_FIX = {
 
 const TOOL_LABEL = Object.fromEntries([...PAGE_TOOLS, ...SITE_TOOLS].map(tool => [tool.id, tool.label]));
 const CREDENTIAL_JOURNEY = /\b(log ?in|logs ?in|sign ?in|signs ?in|password|passcode|credential|username|2fa|otp|one-time code)\b/i;
+/** Checks that measure overlap from the page's boxes, not from a picture. */
+const MEASURED_OVERLAP = /^page\.(text_overlap|text_obscured|control_obscured|text_clipped|text_overflow_box|horizontal_overflow)$/;
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 const JOURNEY_CHECK_PROMPT = 'You check whether an automated tester reached the goal of one test journey on a website. You get the goal and the tester\'s numbered steps, each with what the page did in response. Answer from the steps only. "reached" is true only when the steps show every part of the goal being done and its expected result being observed; false when the steps show a part was not done or the site did not respond as expected; "unknown" when they do not show it either way. If the site itself misbehaved (a correct action got a wrong result), say so in siteProblem. Answer JSON only: {"reached":true|false|"unknown","siteProblem":"one sentence or empty","evidence":"one sentence naming the steps that show it"}.';
@@ -374,9 +377,16 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			}
 		}
 		enqueue(session.targetUrl);
+		// The plan's priority paths are the model's guesses: one that does not exist (a /login the site
+		// never had) is not a page of the site, and testing its error page would report the server's 404.
+		const guessed = [];
 		for (const path of plan?.priorityPaths ?? []) {
-			try { const url = new URL(path, session.targetUrl).toString(); if (primaryBrowser.inScope(url)) enqueue(url); } catch { /* not a path */ }
+			try { const url = new URL(path, session.targetUrl).toString(); if (primaryBrowser.inScope(url) && url !== session.targetUrl) guessed.push(url); } catch { /* not a path */ }
 		}
+		const exists = await Promise.all(guessed.map(async url => {
+			try { const response = await fetchGuarded(url, { redirect: 'follow', signal: AbortSignal.timeout(8000) }); await response.body?.cancel?.().catch(() => {}); return response.status < 400; } catch { return true; /* unknown: let the browser try */ }
+		}));
+		guessed.forEach((url, index) => { if (exists[index]) enqueue(url); });
 		await sayOutages();
 		await stage('open', 'done', plan?.summary || `Testing ${host} in ${plural(active.length, 'view')}`);
 		await say(`I'm testing ${host} in ${active.map(view => view.label).join(', ')}. ${plan?.focus?.length ? `Priorities: ${plan.focus.join('; ')}.` : ''}`.trim(), { id: `player-start-${state.startedAt}` });
@@ -798,6 +808,19 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	// ── Verify and publish (same path as every QA run) ──────────────────────
 	if (stopped()) limitation(state.phase, 'Stopped by the owner; the report covers the pages tested until then.', true);
 	for (const [id] of STAGES) if (!state.phases[id] && !['triage', 'publish'].includes(id)) state.phases[id] = { status: 'skipped', detail: 'Not reached' };
+	// An AI reading of a screenshot that says one thing overlaps or covers another is kept only when a
+	// measured check (text boxes and what is on top at each point) found an overlap on the same page.
+	// Screenshots cannot tell a fixed header over scrolled content, a glass panel or a decorative overlap
+	// from a broken layout; the measurement can.
+	{
+		const measured = new Set(candidates.filter(item => MEASURED_OVERLAP.test(String(item.detector))).map(item => pathOf(item.url)));
+		const unconfirmed = candidates.filter(item => item.source === 'visual' && OVERLAP_CLAIM.test(`${item.title} ${item.actual ?? ''}`) && !measured.has(pathOf(item.url)));
+		if (unconfirmed.length) {
+			for (const item of unconfirmed) candidates.splice(candidates.indexOf(item), 1);
+			state.coverage.visualUnconfirmed = unconfirmed.length;
+			state.dismissedVisual = unconfirmed.map(item => ({ title: item.title, url: item.url, reason: 'No measured overlap on this page' }));
+		}
+	}
 	await stage('triage', 'running');
 	let result;
 	try {
