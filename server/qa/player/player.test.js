@@ -255,3 +255,38 @@ test('an in-page notice is not a blocking pop-up; a dialog over the page is', { 
 		assert.equal((await clearBlockers(page)).blocked, undefined, 'an in-flow alert banner is content');
 	} finally { await browser.close(); }
 });
+
+test('an AI finding that restates a check result in other words is merged into it', async () => {
+	const { polishFindings } = await import('./polish.js');
+	const out = polishFindings([
+		{ detector: 'page.viewport_meta', category: 'responsive', severity: 'medium', url: 'https://b.test/', title: 'No responsive viewport meta tag', actual: 'No meta viewport.' },
+		{ detector: 'security.mixed_content', category: 'security', severity: 'medium', url: 'https://b.test/', title: 'HTTPS page loads insecure HTTP resources', actual: 'x' },
+		{ detector: 'visual.layout', source: 'visual', category: 'responsive', severity: 'medium', url: 'https://b.test/catalogue/a/', title: 'Missing viewport scaling on mobile', actual: 'y' },
+		{ detector: 'agent.finding', source: 'agent', category: 'security', severity: 'high', url: 'https://b.test/', title: 'Mixed content: insecure jQuery script blocked', actual: 'z' },
+		{ detector: 'security.plain_http', category: 'security', severity: 'low', url: 'https://b.test/', title: 'The site is also served over plain HTTP', actual: 'w' },
+		{ detector: 'visual.layout', source: 'visual', category: 'visual', severity: 'medium', url: 'https://b.test/', title: 'Header text and font size not optimized for mobile', actual: 'v' }
+	], { origin: 'https://b.test' });
+	assert.deepEqual(out.map(item => item.title).sort(), ['HTTPS page loads insecure HTTP resources', 'Header text and font size not optimized for mobile', 'No responsive viewport meta tag', 'The site is also served over plain HTTP']);
+	const mixed = out.find(item => item.detector === 'security.mixed_content');
+	assert.equal(mixed.severity, 'high', 'the higher severity is kept');
+	assert.match(mixed.actual, /Also reported as: "Mixed content/);
+});
+
+test('broken images reported by three checks become one finding', async () => {
+	const { polishFindings } = await import('./polish.js');
+	const page = 'https://h.test/broken_images';
+	const out = polishFindings([
+		{ detector: 'player.layout_review', source: 'visual', category: 'visual', severity: 'medium', url: page, title: 'Two broken images displayed', actual: 'v' },
+		{ detector: 'page.broken_image', category: 'content', severity: 'medium', url: page, title: 'Image does not load: asdf.jpg', actual: 'Broken.' },
+		{ detector: 'page.broken_image', category: 'content', severity: 'low', url: page, title: 'Image does not load: hjkl.jpg', actual: 'Broken.' },
+		{ detector: 'page.failed_request', category: 'network', severity: 'low', url: page, title: 'image fails: /asdf.jpg', actual: 'x' },
+		{ detector: 'page.failed_request', category: 'network', severity: 'low', url: page, title: 'image fails: /hjkl.jpg', actual: 'x' },
+		{ detector: 'page.distorted_image', category: 'visual', severity: 'low', url: page, title: 'Image is stretched or squashed: avatar-blank.jpg', actual: 'y' }
+	], { origin: 'https://h.test' });
+	const titles = out.map(item => item.title);
+	assert.equal(out.length, 2, titles.join(' | '));
+	const broken = out.find(item => /does not load/.test(item.title));
+	assert.equal(broken.title, 'Image does not load (2 places)');
+	assert.match(broken.actual, /asdf\.jpg, hjkl\.jpg/);
+	assert.match(broken.actual, /Two broken images/);
+});

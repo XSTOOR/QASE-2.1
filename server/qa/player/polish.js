@@ -14,7 +14,7 @@ const quoted = /"[^"]{1,120}"/g;
 /** The finding's wording with its specifics taken out: addresses, quoted examples, counts and plurals. */
 export function wordingShape(title) {
 	return String(title ?? '').toLowerCase()
-		.replace(/https?:\/\/\S+/g, 'url').replace(/"[^"]{0,200}"|'[^']{0,200}'/g, 'q')
+		.replace(/https?:\/\/\S+/g, 'url').replace(/: \S+\.[a-z0-9]{2,5}$/, ': file').replace(/"[^"]{0,200}"|'[^']{0,200}'/g, 'q')
 		.replace(/\d+(\.\d+)?/g, '#').replace(/\b(has|have|is|are|was|were|does|do)\b/g, '').replace(/\b([a-z]{3,})s\b/g, '$1').replace(/\s+/g, ' ').trim();
 }
 
@@ -23,7 +23,8 @@ export function shapeOf(finding) {
 	return `${finding.detector ?? ''}|${finding.category ?? ''}|${wordingShape(finding.title)}`;
 }
 
-const examplesOf = finding => [...String(finding.title ?? '').matchAll(quoted)].map(match => match[0]);
+const trailingFile = /: (\S+\.[a-z0-9]{2,5})$/i;
+const examplesOf = finding => { const title = String(finding.title ?? ''); const quotes = [...title.matchAll(quoted)].map(match => match[0]); const file = title.match(trailingFile)?.[1]; return quotes.length ? quotes : file ? [file] : []; };
 
 export function groupSimilar(findings, { min = 3 } = {}) {
 	const groups = new Map();
@@ -36,8 +37,10 @@ export function groupSimilar(findings, { min = 3 } = {}) {
 	const out = [];
 	for (const list of groups.values()) {
 		// Grouped: findings that name an example ("…: "engineer"", a URL) or a count ("1 image", "3 images").
-		const specific = examplesOf(list[0]).length || /https?:\/\/|'[^']+'|^\d+ /.test(String(list[0].title));
-		const needed = /^\d+ /.test(String(list[0].title)) ? 2 : min;
+		const specific = examplesOf(list[0]).length || /https?:\/\/|'[^']+'|^\d+ |: \S+\.\w{2,5}$/.test(String(list[0].title));
+		// Two of the same check on one page ("Image does not load: a.jpg", "…: b.jpg") are one listing.
+		const onePage = new Set(list.map(item => item.url)).size === 1;
+		const needed = /^\d+ /.test(String(list[0].title)) || (onePage && trailingFile.test(String(list[0].title))) ? 2 : min;
 		if (list.length < needed || !specific) { out.push(...list); continue; }
 		const sorted = [...list].sort((a, b) => (RANK[a.severity] ?? 5) - (RANK[b.severity] ?? 5));
 		const first = sorted[0];
@@ -79,11 +82,15 @@ export function labelThirdParty(findings, origin) {
 /** A browser console line about mixed content repeats what the mixed-content security check reports. */
 export function dropEchoes(findings) {
 	const mixed = findings.some(item => item.detector === 'security.mixed_content');
-	return mixed ? findings.filter(item => !(item.detector === 'page.console_error' && /mixed content/i.test(item.title))) : findings;
+	// "image fails: /asdf.jpg" from the network check repeats "Image does not load: asdf.jpg" on the same page.
+	const fileOf = title => String(title).match(/([^/\s:]+\.(?:png|jpe?g|gif|webp|svg|avif|ico))\b/i)?.[1]?.toLowerCase();
+	const broken = new Set(findings.filter(item => item.detector === 'page.broken_image').map(item => `${item.url}|${fileOf(item.title)}`));
+	return findings.filter(item => !(mixed && item.detector === 'page.console_error' && /mixed content/i.test(item.title))
+		&& !(item.detector === 'page.failed_request' && /^image\b/i.test(item.title) && broken.has(`${item.url}|${fileOf(item.title)}`)));
 }
 
 export function polishFindings(findings, { origin } = {}) {
-	return groupSimilar(mergeAiDuplicates(labelThirdParty(dropEchoes(findings), origin)));
+	return mergeAiDuplicates(groupSimilar(labelThirdParty(dropEchoes(findings), origin)));
 }
 
 /** A finding's identity across runs: the same issue on the same page, whatever its wording or examples. */
@@ -117,14 +124,38 @@ export const isAiFinding = finding => ['visual', 'exploration', 'agent', 'brain'
  * words mostly overlap are merged when at least one of them was written by the AI; two
  * findings from the engine's own checks are never merged here.
  */
+const TOPICS = [
+	['viewport', /\bviewport\b/i],
+	['mixed-content', /mixed content|insecure (http|script|resource)/i],
+	['contrast', /\bcontrast\b/i],
+	['framing', /clickjack|can be framed|x-frame-options/i],
+	['csp', /content-security-policy|\bcsp\b/i],
+	['alt-text', /\balt text\b|alternative text/i],
+	['touch-targets', /\b(touch|tap) targets?\b/i],
+	['page-language', /language is not declared|\blang attribute\b/i],
+	['horizontal-scroll', /scrolls sideways|horizontal(ly)? scroll/i],
+	['broken-image', /broken images?\b|image does not load|images? (fail|failed) to load/i]
+];
+/** A well-defined problem the title names, so the AI's wording and a check's wording can be matched. */
+export const topicOf = finding => TOPICS.find(([, pattern]) => pattern.test(String(finding.title ?? '')))?.[0];
+
 export function mergeAiDuplicates(findings, { threshold = 0.5 } = {}) {
 	const pathOf = finding => { try { return new URL(finding.url).pathname; } catch { return String(finding.url ?? ''); } };
 	const words = findings.map(finding => stems(`${finding.title}`));
 	const parent = findings.map((_, index) => index);
 	const root = index => (parent[index] === index ? index : (parent[index] = root(parent[index])));
+	const restated = new Set(); // AI findings already folded into one check's finding by topic
 	for (let a = 0; a < findings.length; a++) {
 		for (let b = a + 1; b < findings.length; b++) {
 			if (!isAiFinding(findings[a]) && !isAiFinding(findings[b])) continue;
+			// The AI restating a check's result in its own words ("Missing viewport scaling on mobile"):
+			// folded into one finding of that check, never used to chain two checks' findings together.
+			const topic = topicOf(findings[a]);
+			if (topic && topic === topicOf(findings[b]) && isAiFinding(findings[a]) !== isAiFinding(findings[b])) {
+				const ai = isAiFinding(findings[a]) ? a : b;
+				if (!restated.has(ai)) { restated.add(ai); parent[root(b)] = root(a); }
+				continue;
+			}
 			if (pathOf(findings[a]) !== pathOf(findings[b])) continue;
 			const shared = [...words[a]].filter(word => words[b].has(word)).length;
 			const smaller = Math.min(words[a].size, words[b].size);
