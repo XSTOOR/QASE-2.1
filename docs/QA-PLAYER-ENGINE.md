@@ -62,6 +62,11 @@ Then the run continues in this order:
   submissions count) but in sequence: typing beside the interactions check made its opens-behind
   measurement miss a seeded defect.
 - **Replay:** unchanged pages and, for an unchanged site, the suites reuse the last result.
+- **Browser lanes:** each parallel page slot has its own browser per engine (sign-in copied to each),
+  so screenshot work spreads over cores instead of queueing in one GPU process.
+- **Leak checks:** opening and closing a control three more times to find memory leaks is limited
+  to 6 per run; leaks belong to components, which a site reuses.
+- **Visual review needs proven vision:** it runs only after the model read the test image.
 
 ## Report quality
 
@@ -137,7 +142,12 @@ There is no per-page time limit: a page is tested completely or the run says it 
 | First player run (6 views) | 26 | 10.3 min | before the fixes below |
 | Same, 2 views | 26 | 12.2 min | first page ran alone for 3.5 min |
 | After scheduler, light pass, lighter reloads | 26 | 8.7 min | replay off |
-| Re-run, replay on | 26 | 5.8 min | 18 pages unchanged |
+| + click-through stop, leak budget, browser lanes | 26 | **5.8 min** | replay off; same 14 findings |
+| Re-run, replay on (before lanes) | 26 | 5.8 min | 18 pages unchanged |
+
+Pages stage alone: 593 s → 254 s. The single biggest gain was **browser lanes**: headless Chrome
+draws every screenshot in one GPU process per browser, which sat at 100% of one core while the Mac
+was 74% idle; each parallel page slot now has its own browser.
 
 ## Measured (QASE's seeded-defect test site, sandbox, simulated models)
 
