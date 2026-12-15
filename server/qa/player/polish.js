@@ -66,7 +66,7 @@ export function labelThirdParty(findings, origin) {
 }
 
 export function polishFindings(findings, { origin } = {}) {
-	return groupSimilar(labelThirdParty(findings, origin));
+	return groupSimilar(mergeAiDuplicates(labelThirdParty(findings, origin)));
 }
 
 /** A finding's identity across runs: the same issue on the same page, whatever its wording or examples. */
@@ -87,4 +87,39 @@ export function compareWithPrevious(findings, previous) {
 	const isNew = findings.filter(finding => !before.has(identityOf(finding)));
 	const fixed = previous.items.filter(item => !now.has(item.id));
 	return { since: previous.ts, newCount: isNew.length, fixed: fixed.map(item => ({ title: item.title, severity: item.severity })), stillOpen: findings.length - isNew.length, newIds: new Set(isNew.map(identityOf)) };
+}
+
+const STOP = new Set(['the', 'and', 'with', 'for', 'from', 'that', 'this', 'into', 'onto', 'are', 'was', 'has', 'not', 'its', 'when', 'page', 'on', 'in', 'of', 'to', 'a', 'an', 'is', 'by', 'at', 'or', 'be']);
+const stems = text => new Set(String(text).toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(word => word.length > 2 && !STOP.has(word)).map(word => word.length >= 5 ? word.slice(0, 5) : word));
+/** Written by an AI model (visual review, journeys) rather than by one of the engine's own checks. */
+export const isAiFinding = finding => ['visual', 'exploration', 'agent', 'brain'].includes(finding.source) || /^(agent|visual)\.|layout_review/.test(String(finding.detector ?? ''));
+
+/**
+ * The AI can describe one problem several ways ("404 page exposes server configuration",
+ * "Internal server config name leaked in 404 message"). Findings on the same page whose key
+ * words mostly overlap are merged when at least one of them was written by the AI; two
+ * findings from the engine's own checks are never merged here.
+ */
+export function mergeAiDuplicates(findings, { threshold = 0.5 } = {}) {
+	const pathOf = finding => { try { return new URL(finding.url).pathname; } catch { return String(finding.url ?? ''); } };
+	const words = findings.map(finding => stems(`${finding.title}`));
+	const parent = findings.map((_, index) => index);
+	const root = index => (parent[index] === index ? index : (parent[index] = root(parent[index])));
+	for (let a = 0; a < findings.length; a++) {
+		for (let b = a + 1; b < findings.length; b++) {
+			if (!isAiFinding(findings[a]) && !isAiFinding(findings[b])) continue;
+			if (pathOf(findings[a]) !== pathOf(findings[b])) continue;
+			const shared = [...words[a]].filter(word => words[b].has(word)).length;
+			const smaller = Math.min(words[a].size, words[b].size);
+			if (smaller >= 3 && shared / smaller >= threshold) parent[root(b)] = root(a);
+		}
+	}
+	const groups = new Map();
+	findings.forEach((finding, index) => { const key = root(index); groups.set(key, [...(groups.get(key) ?? []), finding]); });
+	return [...groups.values()].map(list => {
+		if (list.length === 1) return list[0];
+		// The engine's own check wins as the base (it has exact evidence); then the most severe.
+		const [base, ...rest] = [...list].sort((x, y) => Number(isAiFinding(x)) - Number(isAiFinding(y)) || (RANK[x.severity] ?? 5) - (RANK[y.severity] ?? 5));
+		return { ...base, severity: list.map(item => item.severity).sort((x, y) => (RANK[x] ?? 5) - (RANK[y] ?? 5))[0], actual: `${base.actual ?? ''} Also reported as: ${rest.map(item => `"${item.title}"`).join('; ')}.`, merged: list.length };
+	});
 }

@@ -58,9 +58,9 @@ export function createReplayStore({ dir = process.env.QASE_REPLAY_DIR || path.jo
 			const last = (await load(host)).lastRun;
 			return last && now() - last.ts <= maxAgeMs * 4 ? last : undefined;
 		},
-		async rememberFindings(host, items) {
+		async rememberFindings(host, items, { ai = false } = {}) {
 			if (!enabled) return;
-			(await load(host)).lastRun = { ts: now(), items: items.slice(0, 500) };
+			(await load(host)).lastRun = { ts: now(), ai, items: items.slice(0, 500) };
 		},
 		async save(host) {
 			if (!enabled || !cache.has(host)) return;

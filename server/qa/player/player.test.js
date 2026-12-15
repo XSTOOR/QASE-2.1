@@ -178,3 +178,23 @@ test('the visual review runs only once the model has proven it can read screensh
 	assert.equal(tool.applies(obs(), withVision(false)), false);
 	assert.equal(tool.applies(obs(), withVision(true)), true);
 });
+
+test('the AI describing one problem three ways becomes one finding; two different checks never merge', async () => {
+	const { polishFindings } = await import('./polish.js');
+	const ai = (title, severity = 'medium') => ({ source: 'visual', detector: 'player.layout_review', category: 'security', severity, title, actual: 'Seen on the page.', url: 'https://drytis.com/login' });
+	const out = polishFindings([
+		ai('Login page returns 404 with server misconfiguration message exposed', 'high'),
+		ai('Internal server config name leaked in 404 message'),
+		ai('404 page exposes server configuration details'),
+		{ source: 'detector', detector: 'security.csp_missing', category: 'security', severity: 'medium', title: 'No Content-Security-Policy header', actual: 'x', url: 'https://drytis.com/' },
+		{ source: 'detector', detector: 'security.hsts_missing', category: 'security', severity: 'medium', title: 'No Strict-Transport-Security (HSTS) header', actual: 'x', url: 'https://drytis.com/' },
+		{ ...ai('Header overlaps hero text on desktop'), url: 'https://drytis.com/' }
+	], { origin: 'https://drytis.com' });
+	const login = out.filter(item => item.url.endsWith('/login'));
+	assert.equal(login.length, 1, out.map(item => item.title).join(' | '));
+	assert.equal(login[0].severity, 'high');
+	assert.equal(login[0].merged, 3);
+	assert.match(login[0].actual, /Also reported as/);
+	assert.equal(out.filter(item => item.detector?.startsWith('security.')).length, 2, 'CSP and HSTS stay separate');
+	assert.equal(out.length, 4);
+});

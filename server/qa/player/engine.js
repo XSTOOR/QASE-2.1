@@ -664,7 +664,9 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					if (outcome.inconclusive || outcome.blocked) limitation('journey', `Your journey "${journey.goal}": ${outcome.blocked ?? outcome.inconclusive}`, true);
 				} else {
 					record.outcome = !record.steps ? 'inconclusive' : (result.candidates ?? []).some(item => ['critical', 'high'].includes(item.severity)) ? 'failed' : 'passed';
-					if (!record.steps) record.reason = result.summary.error ? `It could not start: ${result.summary.error.slice(0, 160)}` : 'No AI model was available to click through it.';
+					if (!record.steps) record.reason = result.summary.error ? `It could not start: ${result.summary.error.slice(0, 160)}`
+						: result.summary.skipped ? 'No AI model was available to click through it.'
+							: `No step could be taken on this site${result.summary.summary ? `: ${String(result.summary.summary).slice(0, 200)}` : ' (the controls for it lead to another site, or did nothing)'}.`;
 				}
 				state.coverage.exploration = (state.coverage.exploration ?? 0) + record.steps;
 			}
@@ -781,8 +783,13 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	// One issue in several places becomes one finding; third-party failures say whose they are.
 	result.findings = polishFindings(result.findings, { origin });
 	// Since the last run of this site: what is new, what was fixed. A run that stopped early or saw no page is not a baseline.
-	const previousRun = await replay.previousFindings?.(host).catch(() => undefined);
+	const previousStored = await replay.previousFindings?.(host).catch(() => undefined);
+	// Findings are only comparable between runs verified the same way: AI verification rejects some
+	// detector findings and words its own, so against a rules-only run "no longer found" would mislead.
+	const verifiedByAi = Boolean(models.state.jev?.calls > (models.state.jev?.failures ?? 0));
+	const previousRun = previousStored && Boolean(previousStored.ai) === verifiedByAi ? previousStored : undefined;
 	const changes = compareWithPrevious(result.findings, previousRun);
+	if (previousStored && !previousRun) limitation('publish', `Not compared with the last run of ${host}: that run was ${previousStored.ai ? 'verified by AI' : 'not verified by AI'} and this one ${verifiedByAi ? 'was' : 'was not'}, so their findings are not comparable.`);
 	await stage('publish', 'running');
 	try {
 		const refined = await refineWithReasoner({ models, target: session.targetUrl, findings: result.findings, coverage: state.coverage, limitations: state.limitations, signal: AbortSignal.timeout(150_000) }).catch(() => ({}));
@@ -820,7 +827,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			report.summary = `${report.summary} Since the last run: ${plural(changes.newCount, 'new issue')}, ${fixedText}, ${changes.stillOpen} still open.`;
 		}
 		if (!stopped() && state.pages.length) {
-			await replay.rememberFindings?.(host, result.findings.map(item => ({ id: identityOf(item), title: item.title, severity: item.severity })));
+			await replay.rememberFindings?.(host, result.findings.map(item => ({ id: identityOf(item), title: item.title, severity: item.severity })), { ai: verifiedByAi });
 			await replay.save(host).catch(() => undefined);
 		}
 		report.engine = { architecture: PLAYER_ARCHITECTURE, views: state.views, pages: state.pages.length, replayed: state.replayed, decisions: { jev: state.decisions.jev, rules: state.decisions.rules, averageMs: state.decisions.jev ? Math.round(state.decisions.msTotal / state.decisions.jev) : undefined, toolsSkipped: state.decisions.skipped }, elapsedMs: Date.now() - started - pausedMs, plan };
