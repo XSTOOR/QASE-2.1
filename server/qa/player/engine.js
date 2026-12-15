@@ -245,6 +245,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	const blockedByContext = new WeakMap();
 	const browsers = new Map(); // engine id → QaBrowser
 	const templates = new Map(); // parent path → { full, layouts, examples } of fully tested pages
+	const uiWalk = { barren: 0, noted: false }; // pages in a row where clicking through revealed no new screen
 	const siteWide = new Set(); // fingerprints of findings from the site-wide tools
 	const enqueueLate = new Set(); // screens reached by journeys
 	let loaded = false;
@@ -470,7 +471,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					pageRecord.state = 'failed';
 					pageRecord.note = `HTTP ${obs.status}`;
 				}
-				const context = { views: ready, primary, models, signedIn: state.signedIn };
+				const context = { views: ready, primary, models, signedIn: state.signedIn, uiWalkDone: uiWalk.barren >= 3 };
 				const choice = lightOf
 					? { run: PAGE_TOOLS.filter(tool => LIGHT_TOOLS.includes(tool.id)), skipped: [], by: 'template' }
 					: await chooseTools(PAGE_TOOLS, obs, context, { models, site: session.targetUrl, goal: focus, plan, signal,
@@ -498,6 +499,10 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 						if (tool.id === 'hover_menus') pageCoverage.hoverMenus += result.tested ?? 0;
 						if (tool.id === 'injection') pageCoverage.injectionUrls += 1;
 						if (tool.id === 'layout_review') pageCoverage.visualReviews += 1;
+						if (tool.id === 'ui_walk') {
+							uiWalk.barren = result.screens ? 0 : uiWalk.barren + 1;
+							if (uiWalk.barren === 3 && !uiWalk.noted) { uiWalk.noted = true; state.uiWalkStopped = 'Clicking through buttons found no screen without a link on 3 pages in a row, so it stopped; the site\'s links reach its pages.'; }
+						}
 						if (tool.id === 'ui_walk') { pageCoverage.uiViews = (pageCoverage.uiViews ?? 0) + (result.panels?.length ?? 0); pageCoverage.interactions += result.tested ?? 0; if (result.panels?.length) pageRecord.panels = result.panels.slice(0, 12); }
 						if (['page_security', 'injection', 'api_authz'].includes(tool.id)) pageCoverage.securityChecks += result.tested ?? 0;
 					} catch (error) {
@@ -549,6 +554,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		const notReached = queue.splice(0);
 		if (notReached.length) limitation('pages', `${plural(notReached.length, 'page')} found but not tested because the run time limit (${Math.round(options.budgetMs / 60000)} min) was reached: ${notReached.slice(0, 8).map(pathOf).join(', ')}${notReached.length > 8 ? '…' : ''}. Raise QASE_QA_MAX_MINUTES to cover them.`, true);
 		if (state.overflow) limitation('pages', `The site links to more pages than this run's limit of ${options.maxPages}; ${plural(state.overflow, 'further link')} were not queued. Raise QASE_PLAYER_MAX_PAGES to test more.`, true);
+		if (state.uiWalkStopped) limitation('pages', state.uiWalkStopped);
 		await stage('pages', 'done', `${plural(state.pages.length, 'page')} tested${state.replayed ? `, ${state.replayed} unchanged and replayed` : ''}; JEV chose the tools on ${state.decisions.jev}`);
 		try { await runStore.updateActivity(session, progressActivity, { status: 'done', summary: state.phases.pages.detail }); } catch { /* best effort */ }
 

@@ -3682,6 +3682,14 @@ function renderFinding(finding, selection, syncSelection) {
 		title.append(tag, ' ');
 	}
 	title.append(split.title);
+	// New since the last run of this site (QA engine comparison).
+	if (finding.isNew === true) {
+		const fresh = document.createElement('span');
+		fresh.className = 'finding-new';
+		fresh.textContent = 'New';
+		fresh.title = 'Not found in the last run of this site';
+		title.append(' ', fresh);
+	}
 	const sev = document.createElement('span');
 	sev.className = 'sev';
 	sev.textContent = finding.severity;

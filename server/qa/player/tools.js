@@ -286,7 +286,8 @@ const apiAuthz = {
 const uiWalk = {
 	id: 'ui_walk', label: 'Click through buttons, tabs and menus to find screens and panels without links', scope: 'page', independent: true,
 	question: 'Does this page have buttons, tabs or menus that may open other screens or panels (an app-like page), so clicking through them could reveal parts of the site that links do not reach?',
-	applies: obs => (obs.features.buttons || 0) + (obs.features.disclosures || 0) + (obs.features.menus || 0) > 0,
+	// Stops once 3 pages in a row revealed no new screen: on a site whose links reach every page it adds no coverage.
+	applies: (obs, ctx) => !ctx.uiWalkDone && (obs.features.buttons || 0) + (obs.features.disclosures || 0) + (obs.features.menus || 0) > 0,
 	async run({ url, primary, deadline, enqueue, uiMemory, testedTemplates }) {
 		const panels = [];
 		let screens = 0;
@@ -303,7 +304,7 @@ const uiWalk = {
 				if (view.kind === 'route') { if (enqueue(view.url)) screens++; }
 				else panels.push(`${view.kind} "${view.label}"`);
 			} }).catch(() => []);
-		return { candidates: [], tested: (stats.clicks ?? 0), panels, evidence: [`Clicked ${stats.clicks ?? 0} control(s) on ${pathOf(url)}: ${panels.length} panel/tab/dialog(s)${screens ? `, ${screens} new screen(s) queued` : ''}.`] };
+		return { candidates: [], tested: (stats.clicks ?? 0), panels, screens, evidence: [`Clicked ${stats.clicks ?? 0} control(s) on ${pathOf(url)}: ${panels.length} panel/tab/dialog(s)${screens ? `, ${screens} new screen(s) queued` : ''}.`] };
 	}
 };
 

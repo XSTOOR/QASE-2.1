@@ -256,7 +256,7 @@
     },
     {
       "path": "public/app.js",
-      "sha256": "81deaabaff94fad9a9881c46dd29030b96659d7742312504ff9b09afde4c88a2"
+      "sha256": "9c5c2fa688d2d5ebce26e44e5ba2b17e97835bfeff6b4d743820d1cdc2b121d2"
     },
     {
       "path": "public/auth.css",
@@ -476,7 +476,7 @@
     },
     {
       "path": "public/fullReview.css",
-      "sha256": "d268d880ff917817b0f60d159f3b535e0cac7af773502e09c35a707ec38d0dad"
+      "sha256": "d079a257de26a63fe26c0e5679f75a7af1fac6cbe89b515bec1f72fce1db9ec6"
     },
     {
       "path": "public/fullReviewView.js",
@@ -496,7 +496,7 @@
     },
     {
       "path": "public/index.html",
-      "sha256": "3f9394de0e30bccc8422782454839e261052a1570df3c0d8caeb24ddaa80ccd6"
+      "sha256": "ac6b1133e75061051503fb18f7e2bfeba6eb31169f4819fa7d4bda6979638d95"
     },
     {
       "path": "public/jevExecutionView.js",
@@ -716,7 +716,7 @@
     },
     {
       "path": "public/release.json",
-      "sha256": "97880f4b005e91671e7df6295eed8f2767e26c700fbc3ed9368f1de8a457f544"
+      "sha256": "23af1402823729ef16088a52da71fcc5601dc6bbc56af580834b738e3d07b4f4"
     },
     {
       "path": "public/renderHealth.js",
@@ -2444,7 +2444,7 @@
     },
     {
       "path": "server/qa/player/engine.js",
-      "sha256": "3f4b68206d87db2c312ce86f169320e4c207a790c62fc218bb511e3910c7fe94"
+      "sha256": "ff0bd18c0e2e162418182c6f0ae323c93628981e317ed16930e4571713db3f41"
     },
     {
       "path": "server/qa/player/observe.js",
@@ -2472,7 +2472,7 @@
     },
     {
       "path": "server/qa/player/tools.js",
-      "sha256": "db52f908c33d2d1dee42b05f807d4df50aeb196dd897e92f729c638d3906f2b5"
+      "sha256": "8e95d93ce3845e7af2937d1c79427632606471dd4868c73b6cb08639b40c7ccb"
     },
     {
       "path": "server/qa/qa.test.js",
