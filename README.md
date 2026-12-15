@@ -1,5 +1,7 @@
 # QASE
 
+**QA team working on `codex/qa-navigation-results`** — [Start with the December 16 handover, build plan and live test instructions](docs/qa-handover/README.md).
+
 QASE tests live websites in a real browser and reports what is broken, with
 evidence and a ready-to-paste fix prompt for every defect.
 

@@ -184,7 +184,35 @@
     },
     {
       "path": "docs/QA-HANDOVER.md",
-      "sha256": "cffb1dcadb275af22668d5a48a7cbe3629998d0de5ab7f1d46cf4c9e9f790305"
+      "sha256": "06748a37b1eddbabf6321748968ce97fa81a232bed22bc26a81b73b0735d2171"
+    },
+    {
+      "path": "docs/qa-handover/progress-2026-12-14.xlsx",
+      "sha256": "cf5b7f2ee262115074509c47e5f7b63202bd430e0cc6a59c84dabee2d3856110"
+    },
+    {
+      "path": "docs/qa-handover/QASE-QA-build-and-demo-plan-2026-12-12.md",
+      "sha256": "6c6b4c765e702133949aa757eb079a28910ace27b428986543a3f7ee2a74fb4e"
+    },
+    {
+      "path": "docs/qa-handover/QASE-QA-plan-2026-12-13.md",
+      "sha256": "15dfba564b6f0fd49c6900ebd874fdcc0210292e85bcb671f09f7e6398ef617d"
+    },
+    {
+      "path": "docs/qa-handover/README.md",
+      "sha256": "0dc02c6432810c40f2f29cc797ed6f928b11550f5b835721308659b5f623fcae"
+    },
+    {
+      "path": "docs/qa-handover/reference.md",
+      "sha256": "2e73940bc81a6a85fad949aa9d8b8ac70417ccae087c826acd45a1b2f3dd4664"
+    },
+    {
+      "path": "docs/qa-handover/sprint-2026-12-14-to-18.xlsx",
+      "sha256": "8a6a24f51fab88c70b065e2d908ebcd4810588fa3934cb109ab7680985cd06d1"
+    },
+    {
+      "path": "docs/qa-handover/validation.md",
+      "sha256": "dd9fca71207a27fbf32cd9ac71fd2aad9be4675a7365224944c278d9b3145dd5"
     },
     {
       "path": "docs/smtp-password-reset-setup.md",
@@ -924,7 +952,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "4dd4ab96475bdacadd3716b9a00213d68589fff78ea83853824d6defd4d8997b"
+      "sha256": "7f0303a640389b0a687ba472fbdbed9d50b9db0ddff90010820d2d1db88e4fbb"
     },
     {
       "path": "RELEASE_NOTES.md",

@@ -1,5 +1,7 @@
 # QA mode — handover (5 Dec 2026)
 
+> For the December 16 integration branch, see the [current QA handover](qa-handover/README.md). The following results describe the December 5 build.
+
 Status of QASE's QA mode at handover, what was validated and how, and what is still open.
 Branch: `qa-agent-upgrade-2026-11-24`. Engine details: [QA-ENGINE.md](QA-ENGINE.md).
 
