@@ -174,11 +174,21 @@ async function readContrast(page, item) {
 async function verifyContrast(issue, page, review) {
 	const confirmed = [];
 	for (const item of issue.measurements ?? []) {
-		const sample = await readContrast(page, item).catch(() => undefined);
+		const documentKey = await page.evaluate(() => [location.href, performance.timeOrigin].join('|')).catch(() => undefined);
+		let sample = await readContrast(page, item).catch(() => undefined);
+		// A late render may replace the original node during capture. Retry
+		// once on the same document, still requiring both selector and label.
+		if (!sample && !page.isClosed()) {
+			await page.waitForTimeout(200);
+			if (documentKey && documentKey === await page.evaluate(() => [location.href, performance.timeOrigin].join('|')).catch(() => undefined)) {
+				sample = await readContrast(page, item).catch(() => undefined);
+			}
+		}
 		// Text rarely fills its box, so rendered contrast can only under-state; a clearly
 		// higher rendered value means the computed colours were wrong.
 		if (!sample) {
 			review.gap = 'Could not verify text contrast on screen.';
+			review.notes.add('Contrast capture remained unverified at ' + item.selector.slice(0, 180) + '.');
 			continue;
 		}
 		const rendered = Math.max(...sample.readings);
@@ -223,6 +233,8 @@ async function settleText(target) {
 export async function auditPage(page, { url, viewport, touch = false, log, save, maxScreens = 6 }) {
 	const candidates = [];
 	const seen = new Set();
+	const contrastSamples = new Map();
+	const contrastChecks = [];
 	const review = { notes: new Set() };
 	let metrics;
 	const height = await page.evaluate(() => document.documentElement.scrollHeight).catch(() => 0);
@@ -240,10 +252,19 @@ export async function auditPage(page, { url, viewport, touch = false, log, save,
 			else if (motion) review.notes.add(`Measured text after ${motion.count} finite animation(s) finished.`);
 			result = await page.evaluate(pageAudit, { touch, mobileCheck: touch, viewportWidth: size?.width, viewportHeight: size?.height, unsettled: motion?.unsettled });
 			for (const note of result.visualEvidence ?? []) review.notes.add(note);
+			if (result.contrast) contrastChecks.push(result.contrast);
 		}
 		catch { review.gap = 'Could not inspect every planned screen.'; continue; }
 		metrics ??= result.metrics;
 		for (const issue of result.issues) {
+			// Each screen returns one contrast group. Keep later labels even if
+			// the first screen's samples all turn out to be transient colours.
+			if (issue.kind === 'low_contrast') {
+				for (const item of issue.measurements ?? []) {
+					const id = JSON.stringify([item.selector, item.label]);
+					if (!contrastSamples.has(id)) contrastSamples.set(id, item);
+				}
+			}
 			const key = `${issue.kind}|${issue.key ?? issue.selector}`;
 			if (seen.has(key)) continue;
 			seen.add(key);
@@ -271,7 +292,10 @@ export async function auditPage(page, { url, viewport, touch = false, log, save,
 	}
 
 	for (const entry of candidates) {
-		if (entry.issue.kind === 'low_contrast') entry.issue = await verifyContrast(entry.issue, page, review);
+		if (entry.issue.kind === 'low_contrast') {
+			entry.issue.measurements = [...contrastSamples.values()];
+			entry.issue = await verifyContrast(entry.issue, page, review);
+		}
 	}
 	const out = [];
 	let shots = 0;
@@ -324,10 +348,19 @@ export async function auditPage(page, { url, viewport, touch = false, log, save,
 
 	// ---------- Performance ----------
 	if (metrics) {
-		if (metrics.lcpMs > 4000 || metrics.loadMs > 8000) out.push(candidate({ detector: 'page.slow_load', category: 'performance', severity: metrics.lcpMs > 6000 || metrics.loadMs > 12000 ? 'medium' : 'low', confidence: 0.6,
-			title: `Page is slow to show its main content (${Math.round((metrics.lcpMs || metrics.loadMs) / 100) / 10}s)`, url, viewport,
-			actual: `Largest contentful paint ${metrics.lcpMs ?? 'n/a'} ms, load event ${metrics.loadMs ?? 'n/a'} ms.`, expected: 'Main content appears within 2.5 s (good) and no later than 4 s.',
-			fix: FIX_GUIDANCE.slow_load, data: { key: 'slow_load' } }));
+		// A late load event can be caused by background resources after the
+		// main content is visible. Only slow paint belongs to the LCP check.
+		const slowPaint = metrics.lcpMs > 4000;
+		if (slowPaint || metrics.loadMs > 8000) {
+			const key = slowPaint ? 'slow_load' : 'late_load_event';
+			out.push(candidate({ detector: 'page.' + key, category: 'performance', severity: metrics.lcpMs > 6000 || metrics.loadMs > 12000 ? 'medium' : 'low', confidence: 0.6,
+				title: slowPaint ? `Page is slow to show its main content (${Math.round(metrics.lcpMs / 100) / 10}s)`
+					: `Page load event took ${Math.round(metrics.loadMs / 100) / 10} s`, url, viewport,
+				actual: `Largest contentful paint ${metrics.lcpMs ?? 'n/a'} ms, load event ${metrics.loadMs ?? 'n/a'} ms.`,
+				expected: slowPaint ? 'Main content appears within 2.5 s (good) and no later than 4 s.' : 'The page load event fires within the QA threshold of 8 s.',
+				fix: slowPaint ? FIX_GUIDANCE.slow_load : 'Inspect the slowest resources that delay the load event and defer nonessential requests.',
+				data: { key } }));
+		}
 		if (metrics.cls > 0.1) out.push(candidate({ detector: 'page.layout_shift', category: 'animation', severity: metrics.cls > 0.25 ? 'medium' : 'low', confidence: 0.8,
 			title: `Layout jumps while the page loads (CLS ${metrics.cls})`, url, viewport,
 			actual: `Cumulative layout shift is ${metrics.cls}.${metrics.shiftSources.length ? ` Shifted elements: ${metrics.shiftSources.map(item => `${item.nodes.join(', ') || 'unknown'} (${item.value} at ${item.at} ms)`).join('; ')}.` : ''}`,
@@ -343,5 +376,12 @@ export async function auditPage(page, { url, viewport, touch = false, log, save,
 			title: 'HTTPS page loads insecure HTTP resources', url, viewport, actual: `Insecure resources: ${metrics.mixedContent.join(', ')}.`,
 			expected: 'Every resource on an HTTPS page is loaded over HTTPS.', fix: FIX_GUIDANCE.mixed_content, data: { key: 'mixed', siteWide: true } }));
 	}
-	return { candidates: out, metrics, visualEvidence: [...review.notes].slice(0, 10), visualGap: review.gap };
+	const visualEvidence = [...review.notes].slice(0, 10);
+	if (contrastChecks.length) {
+		const peak = Math.max(...contrastChecks.map(sample => sample.measured));
+		const below = Math.max(...contrastChecks.map(sample => sample.below));
+		visualEvidence.push('Contrast sampled at ' + contrastChecks.length + ' scroll positions. Peak text samples per position: '
+			+ peak + '. Peak below threshold: ' + below + '. Distinct targets sent for pixel checks: ' + contrastSamples.size + '.');
+	}
+	return { candidates: out, metrics, visualEvidence, visualGap: review.gap };
 }

@@ -107,17 +107,31 @@ async function history(ctx, scenario) {
 	const candidates = [];
 	if (urls.length < 2) return { candidates, tested: 0, evidence: ['Only one page was available; back/forward needs two.'], notApplicable: 'Only one page is reachable.' };
 	await withPage(ctx, urls[0], {}, async (page, log) => {
-		for (const url of urls.slice(1)) await ctx.browser.goto(page, url, log, { quietMs: 600 }).catch(() => {});
+		const verifyVisit = (url, status) => {
+			if (page.url() !== url || !Number.isInteger(status) || status >= 400 || ctx.isLoginUrl?.(page.url())) {
+				throw new Error('History setup could not verify ' + pathOf(url) + '.');
+			}
+		};
+		if (scenario.pairHistory) verifyVisit(urls[0], log.mainResponse?.status);
+		for (const url of urls.slice(1)) {
+			const response = await ctx.browser.goto(page, url, log, { quietMs: 600 });
+			if (scenario.pairHistory) verifyVisit(url, response?.status());
+		}
 		const expectBack = [...urls].reverse().slice(1);
 		const seen = [];
 		for (const expected of expectBack) {
-			await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+			const back = await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15000 });
+			if (scenario.pairHistory && back?.status() >= 400) throw Error('Back returned an error response.');
 			await ctx.browser.settle(page, { quietMs: 400 });
 			seen.push({ expected, actual: page.url() });
 		}
-		await page.goForward({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+		const forward = await page.goForward({ waitUntil: 'domcontentloaded', timeout: 15000 });
+		if (scenario.pairHistory && forward?.status() >= 400) throw Error('Forward returned an error response.');
 		await ctx.browser.settle(page, { quietMs: 400 });
 		seen.push({ expected: urls[1], actual: page.url() });
+		if (scenario.pairHistory && seen.some(item => ctx.isLoginUrl?.(item.actual))) {
+			throw Error('History navigation reached a sign-in page.');
+		}
 		const wrong = seen.filter(item => item.actual.split('#')[0] !== item.expected.split('#')[0] && !ctx.isLoginUrl?.(item.actual));
 		evidence.push(`Visited ${urls.map(pathOf).join(' → ')}, then back ×${expectBack.length} and forward ×1: ${seen.map(item => pathOf(item.actual)).join(', ')}.`);
 		if (wrong.length) candidates.push(candidate({ detector: 'state.history_mismatch', category: 'navigation', severity: 'medium', confidence: 0.7, url: urls[0], viewport: ctx.profile.name, title: 'Back/forward lands on the wrong page', actual: wrong.map(item => `expected ${pathOf(item.expected)}, got ${pathOf(item.actual)}`).join('; '), expected: 'The browser history restores each previous page.', steps: [...urls.map(url => `Open ${url}`), 'Press Back, then Forward'], data: { key: urls.join('|') } }));

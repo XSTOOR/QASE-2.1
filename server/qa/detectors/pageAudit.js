@@ -547,6 +547,7 @@ export function pageAudit(options = {}) {
 		return { r: 255, g: 255, b: 255, a: 1 };
 	};
 	const lowContrast = [];
+	let measured = 0;
 	for (const element of allText.slice(0, 400)) {
 		if (options.unsettled && inTransition(element)) continue;
 		const s = style(element);
@@ -561,6 +562,7 @@ export function pageAudit(options = {}) {
 		const ratio = (Math.max(luminance(fg), luminance(bg)) + 0.05) / (Math.min(luminance(fg), luminance(bg)) + 0.05);
 		const size = parseFloat(s.fontSize), bold = Number(s.fontWeight) >= 700;
 		const required = size >= 24 || size >= 18.66 && bold ? 3 : 4.5;
+		measured++;
 		if (ratio < required) lowContrast.push({ element, ratio, required, opaque: fg.a === 1 && bg.a === 1 && faded === 1 });
 	}
 	if (lowContrast.length) add({ kind: 'low_contrast', severity: lowContrast.some(item => item.ratio < 3) ? 'medium' : 'low', confidence: 0.8,
@@ -638,7 +640,7 @@ export function pageAudit(options = {}) {
 		links: [...document.querySelectorAll('a[href]')].map(anchor => ({ href: anchor.href, text: label(anchor), rel: anchor.rel, target: anchor.target })).slice(0, 400),
 		blankTargets: [...document.querySelectorAll('a[target=_blank]')].filter(anchor => !/noopener|noreferrer/i.test(anchor.rel) && anchor.href.startsWith('http') && new URL(anchor.href).origin !== location.origin).length
 	};
-	return { issues, metrics, visualEvidence: visualEvidence.slice(0, 12) };
+	return { issues, metrics, contrast: { measured, below: lowContrast.length }, visualEvidence: visualEvidence.slice(0, 12) };
 }
 
 /**

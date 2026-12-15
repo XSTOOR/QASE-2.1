@@ -79,6 +79,17 @@ test('a positive answer cannot authorize a conflicting page, redirect, action, e
 	assert.equal(result.reason, 'Review');
 });
 
+test('read all posts requires visible article links, a collection title and path, and affirmative review', async () => {
+	const listing = { label: 'Read all posts', heading: 'From our team', title: 'Engineering essays | Company',
+		declared: '/blog/', actual: '/blog/', childLinks: 12, articleLinks: 3 };
+	const { opts, check, requests } = fixture([{}, { articleLinks: 2 }, { childLinks: 2 }, { title: 'Company' },
+		{ actual: '/billing/', declared: '/billing/' }, { label: 'Read more' }, { status: 404 }].map(edit => control({ ...listing, ...edit })));
+	await reviewNavigationIntent(opts);
+	assert.equal(requests[0].batch.length, 1);
+	assert.deepEqual(check.navigation.controls.map(c => c.verdict), ['passed', ...Array(6).fill('inconclusive')]);
+	assert.match(check.navigation.controls[0].intent.proof, /3 distinct article/);
+});
+
 test('a section needs actual visible child links and a positive review', async () => {
 	const blog = { label: 'Blog', actual: '/blog/', declared: '/blog/', heading: 'Latest writing', title: 'Essays and analysis' };
 	const { opts, check, requests } = fixture([control({ ...blog, childLinks: 5 }), control({ ...blog, childLinks: 0 })]);
@@ -114,6 +125,33 @@ test('scope is checked again after the model returns', async () => {
 	assert.equal(check.navigation.controls[0].verdict, 'inconclusive');
 });
 
+test('a length-limited navigation reply cannot verify a link, even if it contains valid JSON', async () => {
+	const { opts, check } = fixture(Array.from({ length: 16 }, (_, i) => control({
+		label: 'Product ' + i, title: 'Product ' + i, heading: 'Product ' + i,
+		actual: '/products/' + i, declared: '/products/' + i
+	})));
+	const requests = [];
+	const settings = qaModelSettings({ QASE_REASONER_API_KEY: 'fixture', QASE_QA_REASONER_CALLS: '4' }, {});
+	opts.callsLeft = 4;
+	opts.models = createQaModels({ settings, fetchImpl: async (_, init) => {
+		requests.push(JSON.parse(init.body));
+		const first = requests.length === 1;
+		return Response.json({
+			choices: [{ finish_reason: first ? 'length' : 'stop',
+				message: { content: JSON.stringify({ matches: [first ? 'n1' : 'n16'] }) } }],
+			usage: { prompt_tokens: 1209, completion_tokens: first ? 3500 : 535 }
+		});
+	} });
+	await reviewNavigationIntent(opts);
+	assert.equal(requests.length, 2);
+	assert.equal(JSON.parse(requests[0].messages[1].content).length, 16);
+	assert.equal(requests[0].messages[1].content, requests[1].messages[1].content);
+	assert.notEqual(requests[0].messages[0].content, requests[1].messages[0].content);
+	assert.equal(check.navigation.controls[0].verdict, 'inconclusive');
+	assert.equal(check.navigation.controls[15].verdict, 'passed');
+	assert.equal(opts.models.state.reasoner.outputTokens, 4035);
+});
+
 test('a transient gateway failure spends one call and leaves the check unresolved', async () => {
 	const { opts, check } = fixture();
 	const settings = qaModelSettings({ QASE_REASONER_API_KEY: 'fixture', QASE_QA_REASONER_CALLS: '3' }, {});
@@ -122,4 +160,40 @@ test('a transient gateway failure spends one call and leaves the check unresolve
 	await reviewNavigationIntent(opts);
 	assert.equal(calls, 1);
 	assert.equal(check.navigation.controls[0].verdict, 'inconclusive');
+});
+
+test('one spare review repairs invalid structured output, never a valid refusal or a stale run', async () => {
+	for (const mode of ['invalid', 'unparsed', 'refused', 'stale', 'duplicate']) {
+		const { opts, check } = fixture([control(), control()]);
+		opts.callsLeft = 4;
+		let calls = 0;
+		opts.models.json = async () => {
+			if (++calls === 2) return { matches: ['n1'] };
+			if (mode === 'refused') return { matches: [] };
+			if (mode === 'stale') opts.session.id = 'another';
+			if (mode === 'unparsed') return;
+			return { matches: mode === 'duplicate' ? ['n1','n1'] : ['unknown'] };
+		};
+		const changed = await reviewNavigationIntent(opts);
+		const recovered = !['refused', 'stale'].includes(mode);
+		assert.equal(calls, recovered ? 2 : 1);
+		assert.equal(changed.size, recovered ? 1 : 0);
+		assert.ok(check.navigation.controls.every(c => c.verdict === (recovered ? 'passed' : 'inconclusive')));
+		if (recovered) assert.deepEqual(check.navigationReview, { status: 'reviewed', groups: 1, attempts: 2 });
+	}
+});
+
+test('a malformed slow reply leaves a new bounded timer for the spare call', async () => {
+	const { opts, check } = fixture();
+	opts.deadline = Date.now() + 120000;
+	opts.callsLeft = 4;
+	const signals = [];
+	opts.models.json = async (messages, options) => {
+		signals.push(options.signal);
+		return signals.length === 1 ? {} : { matches: ['n1'] };
+	};
+	await reviewNavigationIntent(opts);
+	assert.equal(signals.length, 2);
+	assert.notEqual(signals[0], signals[1]);
+	assert.equal(check.navigation.controls[0].verdict, 'passed');
 });

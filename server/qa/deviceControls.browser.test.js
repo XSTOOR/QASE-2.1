@@ -78,8 +78,10 @@ test('form validation uses taps on touch profiles and never submits a corrected 
 	const { browser, targetUrl, events } = await setup(t, 'chromium');
 	const { page } = await browser.openPage(VIEWPORTS.mobile);
 	const presses = [];
+	let loads = 0;
 	await page.exposeFunction('recordPress', type => presses.push(type));
 	const reload = async () => {
+		loads++;
 		await page.goto(targetUrl);
 		assert.equal(await clearBlockingDialogs(page, { touch: browser.isTouchPage(page) }), undefined);
 		await page.evaluate(() => document.querySelector('form button').addEventListener('pointerdown', e => window.recordPress(e.pointerType)));
@@ -92,4 +94,26 @@ test('form validation uses taps on touch profiles and never submits a corrected 
 	assert.deepEqual(presses, ['touch', 'touch']);
 	assert.equal(events.filter(e => e.startsWith('GET /event/corrected/')).length, 1);
 	assert.ok(!events.some(e => e.startsWith('POST ')));
+	assert.equal(loads, 2, 'initial form and clean malformed-email form only');
+});
+
+test('two forms restore the original document between checks and stop after the last one', { timeout: 30000 }, async t => {
+	const { browser, targetUrl } = await setup(t, 'chromium');
+	const { page } = await browser.openPage(VIEWPORTS.desktop);
+	const attempts = [];
+	let loads = 0;
+	await page.exposeFunction('recordInvalid', name => attempts.push(name));
+	const reload = async () => {
+		loads++;
+		await page.setContent(`
+			<form><input required name="first" oninvalid="recordInvalid(this.name); document.forms[1].remove()"><button>First</button></form>
+			<form><input required name="second" oninvalid="recordInvalid(this.name)"><button>Second</button></form>`);
+	};
+	await reload();
+	const result = await testForms(page, { url: targetUrl, viewport: 'desktop', browser, reload,
+		blocked: () => browser.blocked().write_blocked ?? 0, save: async () => undefined });
+	assert.deepEqual(attempts, ['first', 'second']);
+	assert.equal(result.tested, 2);
+	assert.equal(result.inconclusive, undefined);
+	assert.equal(loads, 2);
 });

@@ -82,6 +82,9 @@ export async function testForms(page, { url, viewport, browser, blocked, reload,
 	const forms = (await inventory(page)).filter(form => form.visible && form.fields.length && form.role !== 'search').slice(0, limit);
 	let tested = 0;
 	for (const form of forms) {
+		// Each attempt needs a clean form. The caller closes the tab after
+		// the final validation, so restore only when there is more work.
+		if (tested) await reload();
 		const dialog = await guard();
 		if (dialog) return { ...dialog, candidates: out, inventory: [] };
 		if (form.index !== forms[0].index) await inventory(page);
@@ -138,10 +141,10 @@ export async function testForms(page, { url, viewport, browser, blocked, reload,
 				actual: 'The form did not submit with empty required fields, but it showed no message explaining why.', expected: 'Users see which fields need attention.',
 				steps: [`Open ${url}`, 'Submit the empty form'], fix: FORM_FIX.silent_rejection, data: { key: `silent:${form.action}` } }));
 		}
-		await reload();
 
 		// 2. Malformed email.
 		if (emailField) {
+			await reload();
 			const dialog = await guard();
 			if (dialog) return { ...dialog, candidates: out, inventory: [] };
 			const reloaded = (await inventory(page))[form.index];
@@ -181,7 +184,6 @@ export async function testForms(page, { url, viewport, browser, blocked, reload,
 				evidence.push(...recovery.evidence);
 				if (!recovery.verified || malformed.attempted) inconclusive = 'Could not verify all three email validation steps.';
 			}
-			await reload();
 		}
 
 		// 3. Password field hygiene.

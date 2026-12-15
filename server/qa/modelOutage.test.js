@@ -80,6 +80,26 @@ test('reasoner waits only between allowed attempts, including the final budgeted
 	} finally { globalThis.setTimeout = original; }
 });
 
+test('JEV 402 backs off at once without disabling reasoning or counting an unmade request', async () => {
+	let clock = 1000;
+	const events = [];
+	const settings = qaModelSettings({ JEV_API_KEY: 'fixture', QASE_API_KEY: 'test', QASE_REASONER_BASE_URL: 'https://llm.test/v1' }, {});
+	const models = createQaModels({ settings, now: () => clock, onOutage: event => events.push(event),
+		fetchImpl: async () => models.state.jev.calls === 1 ? new Response('', { status: 402 })
+			: Response.json({ answers: { tool: { choice: 'next' } } }) });
+	const action = () => models.decide({}, { tool: { type: 'choice', instructions: 'Select a tool.', criteria: { next: 'Next', skip: 'Skip' } } }, { purpose: 'action' });
+	assert.equal(await action(), undefined);
+	assert.equal(events[0].httpStatus, 402);
+	assert.equal(models.reasonerAvailable(), true);
+	clock += 59999;
+	assert.equal(await action(), undefined);
+	assert.equal(models.state.jev.calls, 1);
+	assert.equal(models.state.jev.failures, 1);
+	clock++;
+	assert.equal((await action()).tool.choice, 'next');
+	assert.deepEqual(events.map(e => e.down), [true, false]);
+});
+
 test('JEV stops after three failures, recovers on a later action and preserves the triage reserve', async () => {
 	let clock = 1000;
 	const events = [];

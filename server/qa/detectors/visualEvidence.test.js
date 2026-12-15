@@ -8,14 +8,37 @@ let browser;
 test.before(async () => { browser = await chromium.launch(); });
 test.after(async () => { await browser?.close(); });
 
-async function audit(html) {
+async function audit(html, maxScreens = 1) {
 	const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 	try {
 		await page.setContent('<!doctype html><html lang="en"><title>Text fixture</title><body style="font:16px Arial;color:black;background:white"><main><h1>Text fixture</h1>' + html + '</main></body></html>');
-		const result = await auditPage(page, { url: 'https://fixture.test/', viewport: 'desktop', save: async () => 'shot', maxScreens: 1 });
+		const result = await auditPage(page, { url: 'https://fixture.test/', viewport: 'desktop', save: async () => 'shot', maxScreens });
 		return { ...result, kinds: result.candidates.map(c => c.detector) };
 	} finally { await page.close(); }
 }
+
+test('a late load event does not mislabel an early or missing largest contentful paint', async () => {
+	const results = async (lcpMs, loadMs) => {
+		const page = {
+			viewportSize: () => ({ width: 1440, height: 900 }),
+			waitForTimeout: async () => {},
+			evaluate: async (_fn, input) => input?.viewportWidth
+				? { issues: [], metrics: { lcpMs, loadMs, mixedContent: [] } } : 900
+		};
+		return (await auditPage(page, { url: 'https://fixture.test/', viewport: 'desktop', maxScreens: 1 })).candidates;
+	};
+	const [late] = await results(1104, 12093);
+	assert.match(late.title, /load event.*12\.1\s*s/i);
+	assert.equal(late.detector, 'page.late_load_event');
+	assert.match(late.actual, /1104 ms.*12093 ms/);
+	assert.match(late.expected, /8 s/);
+	assert.equal((await results(undefined, 8100))[0].detector, 'page.late_load_event');
+	const slow = await results(5100, 12100);
+	assert.equal(slow.length, 1);
+	assert.equal(slow[0].detector, 'page.slow_load');
+	assert.match(slow[0].title, /main content.*5\.1\s*s/);
+	assert.deepEqual(await results(4000, 8000), []);
+});
 
 test('tight lines and a filled badge have overlapping font rectangles but separate painted text', async () => {
 	const result = await audit('<div style="font: bold 96px/.88 Arial"><span>Tools</span><br><span>can</span></div>' +
@@ -58,6 +81,36 @@ test('small text just under 4.5 retains matching browser proof even if the model
 	assert.equal(noShot.dismissed[0]?.verification?.by, 'jev');
 	const checked = await triage({ candidates: [issue], ...options });
 	assert.equal(checked.findings[0]?.verification?.by, 'browser');
+});
+
+test('contrast keeps newly revealed text even when an earlier screen had a different sample', async () => {
+	const result = await audit('<span style="color:#aaa">First label</span><div style="height:1100px"></div>' +
+		'<span id="badge" style="opacity:0;color:#1c8a4e">Second label</span><div style="height:1000px"></div>' +
+		'<script>addEventListener("scroll",()=>{if(scrollY>700)badge.style.opacity=1})</script>', 2);
+	const issues = result.candidates.filter(c => c.detector === 'page.low_contrast');
+	assert.equal(issues.length, 1);
+	assert.match(issues[0].actual, /Second label.*4\.38:1/);
+	assert.equal(issues[0].data.contrastProof.length, 2);
+	assert.match(result.visualEvidence.join(' '), /2 scroll positions.*Distinct targets sent for pixel checks: 2/);
+});
+
+test('a replaced contrast target needs the original label and two new readings', async t => {
+	const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+	t.after(() => page.close());
+	const evaluate = page.evaluateHandle.bind(page);
+	let swaps = 0;
+	page.evaluateHandle = async (fn, item) => {
+		const handle = await evaluate(fn, item);
+		if (item?.selector === '#badge' && !swaps++) {
+			await page.evaluate(() => document.querySelector('#badge').replaceWith(document.querySelector('#badge').cloneNode(true)));
+		}
+		return handle;
+	};
+	await page.setContent('<body style="background:white;font:16px Arial"><span id="badge" style="color:#aaa">Ready now</span></body>');
+	const result = await auditPage(page, { url: 'https://fixture.test/', viewport: 'desktop', save: async () => 'shot', maxScreens: 1 });
+	assert.equal(swaps, 2);
+	assert.equal(result.visualGap, undefined);
+	assert.equal(result.candidates.find(c => c.detector === 'page.low_contrast')?.data.contrastProof[0].readings.length, 2);
 });
 
 test('scroll-driven text is rechecked in view after its class and colour change', async () => {

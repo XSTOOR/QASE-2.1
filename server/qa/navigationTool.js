@@ -77,43 +77,126 @@ async function stableDestination(page, href) {
 	} catch { return false; }
 }
 
+// A Playwright click can time out while waiting for a navigation to commit.
+// Only observe the GET that was already in flight. Never issue a second
+// click, a fresh request or a direct visit to the declared destination.
+async function waitForArrival(page, pending, href, { deadline, signal, current }) {
+	const remaining = Math.min(3000, deadline - Date.now());
+	if (remaining <= 0 || signal.aborted || !current() || page.isClosed()) return false;
+	return new Promise(resolve => {
+		const finish = arrived => {
+			clearTimeout(timer);
+			page.off('response', inspect);
+			page.off('framenavigated', inspect);
+			page.off('request', inspect);
+			page.off('requestfailed', failed);
+			page.off('close', stop);
+			signal.removeEventListener('abort', stop);
+			resolve(arrived);
+		};
+		const stop = () => finish(false);
+		const failed = request => { if (request === pending.request) stop(); };
+		const inspect = () => {
+			if (pending.ambiguous || pending.request.failure() || !current() || Date.now() >= deadline) return stop();
+			if (pending.responded && page.url() === href) finish(true);
+		};
+		const timer = setTimeout(stop, remaining);
+		page.on('response', inspect);
+		page.on('framenavigated', inspect);
+		page.on('request', inspect);
+		page.on('requestfailed', failed);
+		page.on('close', stop);
+		signal.addEventListener('abort', stop, { once: true });
+		inspect();
+	});
+}
+
 // A scoped browser adapter. JEV sees section counts, never the user's goal or page content.
 export function navigationAdapter({ browser, save, request, isSignInPage, dialogProof, visitedLinks, deferNavigation }) {
-	async function follow(first, selection, { page, deadline, signal, current = () => true }) {
+	async function follow(first, selection, { page, deadline, signal, current = () => true, inventory }) {
 		const { sourceUrl, runId, checkId } = selection;
 		const unresolved = reason => ({ runId, checkId, verdict: 'inconclusive', reason });
 		if (!first || page.url() !== sourceUrl || !browser.inScope(first.href)) return unresolved('The selected link changed before the click.');
 		// Composite cards can include visible text hidden from the accessibility
 		// tree. Match the same DOM text used by inventory, never a prefix.
 		const role = page.getByRole('link');
-		const link = page.locator('a[href]').nth(first.index).and(role);
+		const link = page.locator('a[href]').nth(first.currentIndex ?? first.index).and(role);
 		const source = await link.evaluate((el, expected) => {
 			const matches = !el.hasAttribute('download') && !el.closest('[inert],[aria-disabled=true],[contenteditable=true]')
 			&& (!el.target || el.target === '_self') && el.href === expected.href
 			&& (el.getAttribute('aria-label') || el.innerText || '').trim().replace(/\s+/g, ' ') === expected.text;
 			if (!matches) return;
-			const heading = el.querySelector('h1,h2,h3,h4,[role=heading]');
-			const card = heading?.getClientRects().length && getComputedStyle(heading).visibility === 'visible'
-				? heading.innerText.trim().replace(/\s+/g, ' ') : '';
-			return { card: card && card.length <= 140 && expected.text.includes(card) ? card : undefined };
+			const visible = node => node.getClientRects().length && !node.closest('[hidden],[aria-hidden=true]')
+				&& getComputedStyle(node).visibility === 'visible' && (!node.checkVisibility || node.checkVisibility({ opacityProperty: true }));
+			const text = node => node && visible(node) && [...node.querySelectorAll('*')].every(visible)
+				? node.innerText.trim().replace(/\s+/g, ' ') : '';
+			// Listing cards can render the same headline as a heading or as
+			// styled text beside a reading time. Keep the teaser local to this click.
+			let heading = el.querySelector('h1,h2,h3,h4,[role=heading]');
+			if (!heading && /\b\d+\s*min(?:ute)?s?\s+read\b/i.test(expected.text)) {
+				heading = [...el.querySelectorAll('span')].slice(0, 40).find(node => !node.childElementCount
+					&& text(node).split(/\s+/).length >= 5 && text(node.nextElementSibling).split(/\s+/).length >= 8);
+			}
+			const card = text(heading);
+			if (!card || card.length > 140 || !expected.text.includes(card)) return {};
+			const teaser = text(heading.nextElementSibling);
+			return { card, teaser: teaser.length <= 400 && expected.text.includes(teaser) ? teaser : undefined };
 		},
 			{ href: first.href, text: first.fullLabel ?? first.label }, { timeout: 1500 }).catch(() => false);
-		if (!source) return unresolved('The link changed before the click.');
+		if (!source) {
+			// A late widget can insert anchors *after* the restore scan. Rebind
+			// once, before dispatch only, and require unique identities on both sides.
+			const active = () => current() && !signal.aborted && Date.now() < deadline && page.url() === sourceUrl;
+			if (inventory && active() && !await isSignInPage(page) && !await dialogProof?.(page, checkId)) {
+				const fresh = await page.evaluate(navigationSections, { inventory: true });
+				const rebound = restoredAnchor(first, inventory, fresh, true);
+				if (rebound && active()) {
+					const result = await follow(rebound, selection, { page, deadline, signal, current });
+					return { ...result, currentIndex: rebound.currentIndex };
+				}
+			}
+			return unresolved('The link changed before the click.');
+		}
 		const declared = new URL(first.href).pathname;
 		const expected = request.expected ?? declared;
 		const responses = new Map();
-		const observe = response => {
-			if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) responses.set(response.url(), response.status());
+		const pending = {};
+		const track = req => {
+			if (!req.isNavigationRequest()) return;
+			try {
+				if (req.frame() !== page.mainFrame()) return;
+				if (pending.request || req.method() !== 'GET' || req.url() !== first.href || req.redirectedFrom()) pending.ambiguous = true;
+				else pending.request = req;
+			} catch { pending.ambiguous = true; }
 		};
+		const observe = response => {
+			if (!response.request().isNavigationRequest() || response.frame() !== page.mainFrame()) return;
+			responses.set(response.url(), response.status());
+			if (response.request() === pending.request) pending.responded = true;
+			else pending.ambiguous = true;
+		};
+		let recovered = false;
+		page.on('request', track);
 		page.on('response', observe);
 		try {
 			signal.throwIfAborted();
-			if (!current() || page.url() !== sourceUrl) return unresolved('The selection changed before activation.');
-			await browser.interact(() => browser.activate(link, { timeout: Math.max(1, Math.min(5000, deadline - Date.now())) }));
+			if (!current() || Date.now() >= deadline || page.url() !== sourceUrl) return unresolved('The selection changed before activation.');
+			try {
+				await browser.interact(() => browser.activate(link, { timeout: Math.max(1, Math.min(5000, deadline - Date.now())) }));
+			} catch (error) {
+				if (error?.name !== 'TimeoutError' || !pending.request || pending.ambiguous
+					|| !await waitForArrival(page, pending, first.href, { deadline, signal, current })) throw error;
+				recovered = true;
+			}
 			if (!deferNavigation || !responses.has(first.href) || !await stableDestination(page, first.href))
 				await browser.settle(page, { quietMs: 600 });
-		} finally { page.off('response', observe); }
+		} finally {
+			page.off('request', track);
+			page.off('response', observe);
+		}
 		signal.throwIfAborted();
+		if (!current() || (recovered && (pending.ambiguous || responses.size !== 1 || !responses.has(first.href)
+			|| page.url() !== first.href || Date.now() >= deadline))) return unresolved('The late destination could not be confirmed.');
 		const destination = new URL(page.url());
 		if (destination.origin !== new URL(sourceUrl).origin || !browser.inScope(destination.href)
 			|| destination.username || destination.password || await isSignInPage(page)) return unresolved('A sign-in or scope boundary prevented verification.');
@@ -126,7 +209,7 @@ export function navigationAdapter({ browser, save, request, isSignInPage, dialog
 		signal.throwIfAborted();
 		const shot = await page.screenshot({ type: 'jpeg', quality: 70, timeout: 3000 }).catch(() => undefined);
 		signal.throwIfAborted();
-		if (page.url() !== destination.href) return unresolved('The destination changed during capture.');
+		if (!current() || page.url() !== destination.href) return unresolved('The destination changed during capture.');
 		const artifactId = await save(shot, 'Navigation · ' + first.label, { checkId, controlIndex: first.index });
 		const reached = actual !== new URL(sourceUrl).pathname && status >= 200 && status < 300 && heading.trim();
 		const matchesLabel = corroborates(first.fullLabel ?? first.label, heading, title, actual);
@@ -141,13 +224,20 @@ export function navigationAdapter({ browser, save, request, isSignInPage, dialog
 			// A visible collection of child links can corroborate a section link
 			// even when the page uses an editorial headline instead of its name.
 			observed.card = source.card;
-			Object.assign(observed, await page.evaluate(label => {
+			Object.assign(observed, await page.evaluate(({ label, card, teaser, observedHeading }) => {
 				const prefix = location.pathname.replace(/\/?$/, '/');
 				const children = new Set();
+				const posts = new Set();
 				for (const link of Array.from(document.links).slice(0, 400)) {
-					if (link.origin === location.origin && link.pathname.startsWith(prefix) && link.pathname !== prefix
-						&& !link.closest('nav,header,footer,[hidden],[inert]') && link.getClientRects().length
-						&& getComputedStyle(link).visibility === 'visible') children.add(link.pathname);
+					if (link.origin !== location.origin || !link.pathname.startsWith(prefix) || link.pathname === prefix
+						|| link.closest('nav,header,footer,[hidden],[inert],[aria-hidden=true],[role=navigation]')
+						|| !link.getClientRects().length || getComputedStyle(link).visibility !== 'visible') continue;
+					children.add(link.pathname);
+					const text = link.innerText.trim();
+					if (/\b\d+\s*min(?:ute)?s?\s+read\b/i.test(text) && text.split(/\s+/).length >= 7
+						&& (!link.checkVisibility || link.checkVisibility({ opacityProperty: true, visibilityProperty: true }))) {
+						posts.add(link.pathname);
+					}
 				}
 				// Ignore repeated navigation chrome. Return only matching topic
 				// text and a price witness, never an arbitrary block of page text.
@@ -157,7 +247,31 @@ export function navigationAdapter({ browser, save, request, isSignInPage, dialog
 				const headline = [...document.querySelectorAll('h1,[role=heading]')].find(visible);
 				const hero = headline?.closest('section,article,header,main') ?? headline?.parentElement;
 				const normal = s => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-				const facts = { childLinks: children.size };
+				const facts = { childLinks: children.size, articleLinks: posts.size };
+				// Compare only a visible paragraph in the article containing the
+				// observed headline. Never export body text or the entire teaser.
+				const article = headline?.closest('article');
+				if (article && card && teaser && headline.innerText.trim() === observedHeading
+					&& [...headline.querySelectorAll('*')].every(visible) && normal(teaser).split(' ').length >= 8) {
+					const terms = normal(card).split(' ');
+					const title = ' ' + normal(headline.innerText) + ' ';
+					const pairs = terms.slice(1).map((word, i) => terms[i] + ' ' + word)
+						.filter(pair => pair.length >= 10 && title.includes(' ' + pair + ' '));
+					const detail = [...new Set(normal(teaser).split(' '))].filter(word => word.length >= 7
+						&& word.length <= 32 && !terms.includes(word) && !title.includes(' ' + word + ' '));
+					for (const p of Array.from(article.querySelectorAll('p')).slice(0, 12)) {
+						if (!pairs.length || detail.length < 2) break;
+						if (!visible(p) || p.closest('article') !== article || p.closest('aside,[role=complementary]')
+							|| p.querySelector('a,button') || ![...p.querySelectorAll('*')].every(visible)) continue;
+						const body = ' ' + normal(p.innerText.slice(0, 1500)) + ' ';
+						const subject = pairs.find(pair => body.includes(' ' + pair + ' '));
+						const matches = detail.filter(word => body.includes(' ' + word + ' '));
+						if (subject && matches.length >= 2) {
+							facts.articleMatch = { subject, terms: matches.slice(0, 3) };
+							break;
+						}
+					}
+				}
 				for (const el of Array.from(hero?.querySelectorAll('p,span,div,small,h2') ?? []).slice(0, 100)) {
 					if (!visible(el) || [...el.children].some(child => child.textContent.trim()
 						|| child.matches('a,button,[role=link],input,select,textarea'))) continue;
@@ -176,7 +290,7 @@ export function navigationAdapter({ browser, save, request, isSignInPage, dialog
 					}
 				}
 				return facts;
-			}, first.label));
+			}, { label: first.label, card: source.card, teaser: source.teaser, observedHeading: observed.heading }));
 			if (page.url() !== destination.href) return unresolved('The destination changed during review.');
 		} else verdict = 'passed';
 		return {
@@ -209,9 +323,10 @@ export function navigationAdapter({ browser, save, request, isSignInPage, dialog
 			for (const url of result.discoveredUrls ?? []) discovered.add(url);
 			controls.push({
 				index: link.index, section: link.section, label: link.label, declared: new URL(link.href).pathname,
+				...(result.currentIndex !== undefined ? { currentIndex: result.currentIndex } : {}),
 				actual: result.actual, heading: result.heading, title: result.title, status: result.status, verdict: result.verdict,
-				reviewable: result.reviewable, childLinks: result.childLinks,
-				card: result.card, topic: result.topic, price: result.price,
+				reviewable: result.reviewable, childLinks: result.childLinks, articleLinks: result.articleLinks,
+				card: result.card, articleMatch: result.articleMatch, topic: result.topic, price: result.price,
 				reason: result.reason, artifactId: result.artifactId
 			});
 		};
@@ -219,7 +334,7 @@ export function navigationAdapter({ browser, save, request, isSignInPage, dialog
 		for (const link of links) {
 			signal.throwIfAborted();
 			if (Date.now() >= deadline || (controls.length && deadline - Date.now() < 1000)) break;
-			let result;
+			let result, attempted = false, interrupted = false;
 			try {
 				if (controls.length && page.url() !== sourceUrl) {
 					await browser.goto(page, sourceUrl, undefined, { quietMs: 300, timeoutMs: Math.min(8000, deadline - Date.now()) });
@@ -227,18 +342,24 @@ export function navigationAdapter({ browser, save, request, isSignInPage, dialog
 				signal.throwIfAborted();
 				const dialog = await dialogProof?.(page);
 				if (dialog) return { ...snapshot(), outcome: dialog };
-				result = await follow(link, selection, options);
+				attempted = true;
+				result = await follow(link, selection, { ...options, inventory: truncated ? undefined : links });
 			} catch (error) {
 				signal.throwIfAborted();
 				if (Date.now() >= deadline || (error?.name === 'TimeoutError' && deadline - Date.now() < 100)) break;
-				result = unresolved('Could not restore the source or activate this link.');
+				interrupted = attempted;
+				result = unresolved(attempted ? 'The link outcome could not be verified. The action was not repeated.'
+					: 'The source could not be restored before the click.');
 			}
 			record(link, result);
 			options.onProgress?.(snapshot());
 			// In a mixed run leave room for the other tools. Only the unclicked
 			// inventory from this JEV decision can use spare execution time.
-			if (deferNavigation && !request.label && links.length > 4 && controls.length === 1 && result.actual) {
-				deferNavigation({ selection, pending: links.slice(1), snapshot, record, follow, isSignInPage, dialogProof });
+			// A failed first link must not consume the whole page budget.
+			// The untouched tail still requires a fresh source and all scope checks.
+			if (deferNavigation && !request.label && links.length > 4 && controls.length === 1
+				&& (result.actual || interrupted)) {
+				deferNavigation({ selection, pending: links.slice(1), inventory: truncated ? undefined : links, snapshot, record, follow, isSignInPage, dialogProof });
 				break;
 			}
 		}
@@ -246,9 +367,21 @@ export function navigationAdapter({ browser, save, request, isSignInPage, dialog
 	};
 }
 
+// A late widget may shift the anchor index. A moved link needs a unique
+// full identity in both complete inventories. Duplicate labels, a changed
+// href or a different page section are never a substitute for the original.
+export function restoredAnchor(link, inventory, current, requireUnique = false) {
+	const same = item => item.section === link.section && item.href === link.href
+		&& item.label === link.label && item.fullLabel === link.fullLabel;
+	const matches = current.links.filter(same);
+	if (!requireUnique && matches.some(item => item.index === link.index)) return link;
+	if (!inventory || current.truncated || matches.length !== 1 || inventory.filter(same).length !== 1) return;
+	return { ...link, currentIndex: matches[0].index };
+}
+
 // This queue lives only for the current run. Enforce scope again after
-// restoring each source, including the exact safe anchor at the original index.
-export async function finishNavigation({ jobs, session, browser, signal, parallel, deadline, update }) {
+// restoring each source, including the exact safe anchor.
+export async function finishNavigation({ jobs, session, browser, signal, parallel, capacity, deadline, update, takeMore = () => true }) {
 	const pending = [];
 	for (let i = 0; jobs.some(job => job.pending.length > i); i++) {
 		for (const job of jobs) if (job.pending[i]) pending.push([job, job.pending[i]]);
@@ -256,9 +389,22 @@ export async function finishNavigation({ jobs, session, browser, signal, paralle
 	if (!pending.length || deadline <= Date.now()) return;
 	const timer = AbortSignal.timeout(Math.ceil(deadline - Date.now()));
 	const stop = signal ? AbortSignal.any([signal, timer]) : timer;
-	async function worker() {
-		while (pending.length && !stop.aborted && deadline - Date.now() > 1000) {
+	// If several tabs cannot restore their sources, let a single worker
+	// recover before starting more page loads. Never repeat an activation.
+	let slowUntil = 0, pressureUntil = 0;
+	// Only public batches offer elastic capacity. Keep ordinary drains at
+	// three tabs, and leave the document-load semaphore in the browser intact.
+	const workers = Math.min(capacity ? 5 : 3, parallel, pending.length);
+	async function worker(slot) {
+		while (pending.length && !stop.aborted && deadline - Date.now() > 1000 && takeMore()) {
+			const now = Date.now();
+			if ((slot && now < slowUntil) || (slot >= 2 && now < pressureUntil)
+				|| (capacity && slot >= capacity())) {
+				await new Promise(resolve => setTimeout(resolve, 200));
+				continue;
+			}
 			const [job, link] = pending.shift();
+			const retrying = job.restoreRetries?.has(link);
 			const { selection, check, profile } = job;
 			const { sourceUrl, runId, checkId } = selection;
 			const current = () => !stop.aborted && session.id === runId && check.id === checkId
@@ -266,28 +412,51 @@ export async function finishNavigation({ jobs, session, browser, signal, paralle
 				&& check.navigation?.runId === runId && check.navigation.checkId === checkId
 				&& allowedTool(session, check) && browser.inScope(sourceUrl) && browser.inScope(link.href);
 			if (!current()) continue;
-			let page, result;
+			// Claim before opening a tab. A later drain can pick up work that has
+			// not started but must never replay a click whose outcome is unknown.
+			const pendingIndex = job.pending.indexOf(link);
+			if (pendingIndex < 0) continue;
+			job.pending.splice(pendingIndex, 1);
+			let page, result, dispatched = false;
+			const started = Date.now();
 			const close = () => page?.close().catch(() => {});
 			try {
 				({ page } = await browser.openPage(profile));
 				stop.addEventListener('abort', close, { once: true });
 				if (!current()) continue;
-				const response = await browser.goto(page, sourceUrl, undefined, { restoringLinks: true, timeoutMs: Math.min(10000, deadline - Date.now()) });
+				const restore = () => browser.goto(page, sourceUrl, undefined, { restoringLinks: true, timeoutMs: Math.max(1, Math.min(10000, deadline - Date.now())) });
+				let response;
+				try { response = await restore(); }
+				catch (error) {
+					if (retrying || !current() || !/timeout|timed out|navigation deadline|net::ERR_(?:CONNECTION_RESET|NETWORK_CHANGED|CONNECTION_CLOSED)/i.test(error.name + ' ' + error.message)
+						|| deadline - Date.now() < 4000) throw error;
+					slowUntil = Date.now() + 5000;
+					// No control was touched. Give other links a turn and move
+					// this one to the tail, even if a later drain owns the retry.
+					(job.restoreRetries ??= new WeakSet()).add(link);
+					job.pending.push(link);
+					pending.push([job, link]);
+					continue;
+				}
+				if (Date.now() - started > 4000) pressureUntil = Date.now() + 2500;
 				if (!response?.ok() || page.url() !== sourceUrl || await job.isSignInPage(page) || await job.dialogProof?.(page, checkId)) {
 					result = { verdict: 'inconclusive', reason: 'The original page was unavailable, redirected or blocked.' };
 				} else {
-					const matches = async () => (await page.evaluate(navigationSections, { section: link.section }))
-						.some(item => item.index === link.index && item.href === link.href && item.label === link.label && item.fullLabel === link.fullLabel);
-					let same = await matches();
-					if (!same && current()) {
+					const restoreAnchor = async () => restoredAnchor(link, job.inventory, await page.evaluate(navigationSections, { inventory: true }));
+					let anchor = await restoreAnchor();
+					if ((!anchor || anchor.currentIndex !== undefined) && current()) {
 						await browser.settle(page, { quietMs: 300 });
-						same = page.url() === sourceUrl && !await job.isSignInPage(page) && !await job.dialogProof?.(page, checkId) && await matches();
+						anchor = page.url() === sourceUrl && !await job.isSignInPage(page) && !await job.dialogProof?.(page, checkId) && await restoreAnchor();
 					}
-					result = same ? await job.follow(link, selection, { page, deadline, signal: stop, current })
+					dispatched = Boolean(anchor && current());
+					result = dispatched ? await job.follow(anchor, selection, { page, deadline, signal: stop, current, inventory: job.inventory })
 						: { verdict: 'inconclusive', reason: 'The original link changed before activation.' };
+					if (dispatched && anchor.currentIndex !== undefined) result = { currentIndex: anchor.currentIndex, ...result };
 				}
 			} catch {
-				result = { verdict: 'inconclusive', reason: 'Could not restore the source or activate this link.' };
+				result = { verdict: 'inconclusive', reason: dispatched
+					? 'Activation started but the destination could not be verified. The click was not repeated.'
+					: 'The source page could not be restored and checked before activation.' };
 			} finally {
 				stop.removeEventListener('abort', close);
 				await close();
@@ -297,7 +466,9 @@ export async function finishNavigation({ jobs, session, browser, signal, paralle
 			await update(job, job.snapshot(), result);
 		}
 	}
-	await Promise.all(Array.from({ length: Math.min(3, parallel, pending.length) }, worker));
+	const results = await Promise.allSettled(Array.from({ length: workers }, (_, slot) => worker(slot)));
+	const failed = results.find(result => result.status === 'rejected');
+	if (failed) throw failed.reason;
 }
 
 export function navigationOutcome(dispatch, scenario, viewport, addCandidates) {

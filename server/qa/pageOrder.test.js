@@ -6,7 +6,143 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAppGraph } from './appGraph.js';
 import { createPlan, scenariosByPage, revisePlan, nextScenario } from './planner.js';
-import { engineOptions, pageCheckSlice } from './engine.js';
+import { engineOptions, pageCheckSlice, runPublicPage, scenarioEvidence, selectFilmstrips } from './engine.js';
+
+test('interaction evidence retains both viewports and repeat measurements without lifting unrelated limits', () => {
+	const lines = ['desktop', 'mobile'].flatMap(name => [name + ' summary',
+		...Array.from({ length: 8 }, (_, i) => [name + ' click ' + i, name + ' repeat ' + i]).flat()]);
+	assert.equal(lines.length, 34);
+	const saved = scenarioEvidence('interactions', [...lines, 'extra'], 8, value => value.replace('repeat', 'verified'));
+	assert.equal(saved.length, 34);
+	assert.equal(saved.at(-1), 'mobile verified 7');
+	assert.equal(scenarioEvidence('forms', lines, 8, String).length, 12);
+	assert.equal(scenarioEvidence('interactions', ['x'.repeat(500)], 8, String)[0].length, 400);
+});
+
+test('filmstrip review includes the phone menu even when the desktop fills eight slots first', () => {
+	const desktop = Array.from({ length: 8 }, (_, i) => 'desktop ' + i);
+	const phone = ['menu', 'help'];
+	assert.deepEqual(selectFilmstrips([desktop, phone], 8),
+		['desktop 0', 'menu', 'desktop 1', 'help', ...desktop.slice(2, 6)]);
+	assert.deepEqual(selectFilmstrips([[], phone], 1), ['menu']);
+	assert.deepEqual(selectFilmstrips([desktop], 8), desktop);
+	assert.deepEqual(selectFilmstrips([desktop, phone], 0), []);
+});
+
+test('public page keeps the audit alone, serializes JEV, and joins outstanding links', async () => {
+	const group = ['navigation', 'forms', 'page_audit', 'interactions', 'media'].map((unit, i) =>
+		({ unit, scoped: i < 2, standardCheck: i >= 2, state: 'pending' }));
+	const events = [];
+	let choosing = false;
+	const tick = () => new Promise(resolve => setImmediate(resolve));
+	const count = await runPublicPage({
+		group, slots: 6, deadline: Date.now() + 90000, stopped: () => false,
+		async run(item) {
+			events.push(item.unit);
+			await tick();
+			item.state = 'passed';
+			events.push('done ' + item.unit);
+		},
+		async select(item) {
+			assert.equal(choosing, false);
+			choosing = true;
+			events.push(item.unit);
+			await tick();
+			if (item.unit === 'navigation') item.navigation = { remaining: 2 };
+			item.state = 'inconclusive';
+			choosing = false;
+			return 1;
+		},
+		async drain(slots, takeMore) {
+			assert.equal(slots, 3);
+			assert.equal(takeMore(), true);
+			events.push('drain');
+			await tick();
+			await tick();
+			assert.equal(takeMore(), false);
+			events.push('joined');
+		}
+	});
+	assert.equal(count, group.length);
+	assert.deepEqual(events.slice(0, 2), ['page_audit', 'done page_audit']);
+	assert.ok(events.indexOf('drain') < events.indexOf('done interactions'));
+	assert.equal(events.at(-1), 'joined');
+});
+
+test('a two-slot public page stops without starting queued work or extra link workers', async () => {
+	const group = [{ scoped: true, unit: 'navigation' }, { standardCheck: true, unit: 'media' },
+		{ standardCheck: true, unit: 'keyboard' }].map(check => ({ ...check, state: 'pending' }));
+	let stopped = false;
+	const count = await runPublicPage({
+		group, slots: 2, deadline: Date.now() + 90000, stopped: () => stopped,
+		async select(item) { item.state = 'inconclusive'; item.navigation = {}; return 1; },
+		async run(item) { item.state = 'passed'; stopped = true; },
+		async drain() { assert.fail('No spare slots'); }
+	});
+	assert.equal(count, 2);
+	assert.equal(group[2].state, 'pending');
+});
+
+test('only a spare public slot can load the planned phone document while desktop JEV is busy', async () => {
+	for (const mode of ['pair', 'busy', 'stop', 'failure', 'desktop', 'write', 'different page']) {
+		const group = ['primary', 'mobile'].flatMap(profile => ['layout', 'scroll'].map(unit => ({
+			unit, profile, page: '/pricing', scoped: true, state: 'pending', sideEffects: false,
+			layoutScope: profile === 'primary' ? 'desktop-layout' : 'mobile-layout'
+		})));
+		if (mode === 'desktop') group.splice(2);
+		if (mode === 'write') group[2].sideEffects = true;
+		if (mode === 'different page') group[2].page = '/about';
+		const events = [];
+		let stop = false;
+		let resolveLoad;
+		const tab = { page: { close: async () => events.push('close') } };
+		if (mode === 'busy') group.push({ unit: 'media', standardCheck: true, state: 'pending' });
+		const count = await runPublicPage({ group, slots: mode === 'busy' ? 2 : 6,
+			deadline: Date.now() + 90000, stopped: () => stop,
+			async run(item) { item.state = 'passed'; },
+			async prepareDocument(item) {
+				assert.equal(item, group[2]);
+				events.push('load');
+				if (mode === 'failure') throw Error('load unavailable');
+				return new Promise(resolve => { resolveLoad = resolve; });
+			},
+			async select(item, end, prepared) {
+				events.push(item.profile);
+				if (item.profile === 'primary') {
+					assert.equal(prepared, undefined);
+					resolveLoad?.(tab);
+					stop = mode === 'stop';
+				} else assert.equal(prepared, mode === 'pair' ? tab : undefined);
+				for (const check of group.filter(check => check.profile === item.profile)) check.state = 'passed';
+				return 2;
+			}
+		});
+		assert.equal(count, stop ? 2 : group.length);
+		assert.deepEqual(events, [
+			...(['pair', 'stop', 'failure'].includes(mode) ? ['load'] : []), 'primary',
+			...(stop ? ['close'] : mode === 'desktop' ? [] : ['mobile'])
+		], mode);
+	}
+});
+
+test('a spare slot prepares only the next planned public document, with one decision at a time', async () => {
+	const group = ['navigation','forms','desktop-layout','mobile-layout'].map((id, i) => ({
+		unit: i < 2 ? id : 'layout', layoutScope: id, profile: i === 3 ? 'mobile' : 'primary',
+		scoped: true, state: 'pending', page: '/pricing', sideEffects: false
+	}));
+	const loads = [], selected = [];
+	await runPublicPage({ group, slots: 6, deadline: Date.now() + 90000, stopped: () => false,
+		async prepareDocument(item) { loads.push(item); return { item }; },
+		async select(item, end, prepared) {
+			assert.equal(prepared?.item, selected.length ? item : undefined);
+			assert.deepEqual(loads, group.slice(1, selected.length + 2));
+			selected.push(item);
+			item.state = 'passed';
+			return 1;
+		}
+	});
+	assert.deepEqual(selected, group);
+});
 
 const OPTIONS = { secondaryPages: 4, interactionPages: 3, maxPages: 12, maxScenarios: 200 };
 
@@ -30,6 +166,26 @@ function drain(plan) {
 	}
 	return order;
 }
+
+test('public forms share time with paired viewport loads and every remaining check still runs', async () => {
+	const group = [{ unit: 'forms' }, ...['desktop', 'mobile'].flatMap(profile =>
+		['layout', 'scroll'].map(unit => ({ unit, profile, layoutScope: profile + '-layout' })))]
+		.map(item => ({ ...item, scoped: true, state: 'pending' }));
+	const now = Date.now(), deadline = now + 70000;
+	const calls = [];
+	const count = await runPublicPage({ group, slots: 3, deadline, stopped: () => false,
+		async select(item, end) {
+			assert.ok(end <= deadline);
+			if (item.unit === 'forms') assert.equal(end, deadline - 20000);
+			calls.push(item);
+			// Simulate a page change between width and scroll, requiring another decision.
+			item.state = 'passed';
+			return 1;
+		}
+	});
+	assert.equal(count, 5);
+	assert.deepEqual(calls, group);
+});
 
 test('a scoped navigation check leaves room for the rest of its page, including short budgets', () => {
 	const nav = { unit: 'navigation', scoped: true };
@@ -131,4 +287,84 @@ test('a newly found page queues behind the pages already planned, even if it ran
 	assert.deepEqual(order, [...plannedPages, 'https://app.test/dashboard']);
 	// The start-page-only checks stay on the start page.
 	assert.ok(!plan.scenarios.some(item => item.page === 'https://app.test/dashboard' && item.unit === 'hover'));
+});
+
+test('public backlog overlaps the next decision only after timing and joins new work without competing drains', async () => {
+	const group = [{ unit: 'page_audit', standardCheck: true }, { unit: 'navigation', scoped: true },
+		{ unit: 'forms', scoped: true }].map(x => ({ ...x, state: 'pending' }));
+	let running = false;
+	let queued = 1;
+	const events = [];
+	await runPublicPage({ group, slots: 6, deadline: Date.now() + 60000, stopped: () => false,
+		queuedLinks: () => queued > 0,
+		async run(item) { events.push(item.unit); item.state = 'passed'; },
+		async select(item) {
+			events.push(item.unit);
+			if (item.unit === 'navigation') { item.navigation = {}; queued++; }
+			else await new Promise(resolve => setImmediate(resolve));
+			item.state = 'inconclusive';
+			return 1;
+		},
+		async drain(slots, active, capacity) {
+			assert.ok(active() && !running && capacity() <= 5 && slots <= 3);
+			running = true;
+			events.push('drain');
+			queued--;
+			await Promise.resolve();
+			running = false;
+		}
+	});
+	assert.equal(queued, 0);
+	assert.equal(running, false);
+	assert.deepEqual(events.slice(0, 3), ['page_audit', 'drain', 'navigation']);
+});
+
+test('public standard planning retains plain buttons and pairs newly discovered history routes', async () => {
+	const { standardChecks } = await import('./scopedTools.js');
+	const start = 'https://fixture.test/';
+	const session = { scopeSelection: ['navigation', 'ui-consistency'] };
+	const model = createAppGraph();
+	const plan = createPlan();
+	const derive = () => scenariosByPage({ graph: model, start, options: { ...OPTIONS, publicStandard: true } });
+	for (const route of ['', 'solutions/', 'pricing/', 'about/', 'contact/', 'blog/']) {
+		const menus = ['solutions/', 'pricing/'].includes(route) ? 3 : 0;
+		model.addPage(start + route, { status: 200, features: { controls: 10, menus, links: 6, forms: route === 'blog/' ? 1 : 0 } });
+		revisePlan(plan, standardChecks(derive(), session));
+	}
+	assert.equal(plan.scenarios.filter(s => s.unit === 'interactions').length, 6);
+	const history = plan.scenarios.filter(s => s.unit === 'history');
+	assert.ok(history.some(s => s.targets.includes(start + 'blog/')));
+	assert.ok(history.every(s => new Set(s.targets).size >= 2));
+	assert.ok(!standardChecks(derive(), { scopeSelection: ['navigation'] }).some(s => s.unit === 'interactions'));
+	assert.ok(!standardChecks(derive(), { scopeSelection: ['ui-consistency'] }).some(s => s.unit === 'history'));
+});
+
+test('paired browser history visits both routes and refuses login redirects', async t => {
+	const { chromium } = await import('playwright');
+	const { EXECUTORS } = await import('./executors.js');
+	const browser = await chromium.launch();
+	t.after(() => browser.close());
+	const { createServer } = await import('node:http');
+	const server = createServer((req, res) => {
+		if (req.url === '/protected') return res.writeHead(302, { Location: '/login' }).end();
+		res.writeHead(200, { 'Content-Type': 'text/html' }).end('<h1>Test route</h1>');
+	});
+	await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+	t.after(() => new Promise(resolve => server.close(resolve)));
+	const origin = 'http://127.0.0.1:' + server.address().port;
+	const ctx = {
+		profile: { name: 'Desktop' }, isLoginUrl: url => url.endsWith('/login'),
+		async open(url) {
+			const page = await browser.newPage();
+			const first = await page.goto(url);
+			return { page, log: { mainResponse: { status: first.status() }, pageErrors: [] } };
+		},
+		browser: { goto: (page, url) => page.goto(url), settle: page => page.waitForLoadState() }
+	};
+	const check = path => ({ targets: [origin + '/', origin + path], pairHistory: true });
+	const result = await EXECUTORS.history(ctx, check('/about/'));
+	assert.equal(result.tested, 1);
+	assert.equal(result.candidates.length, 0);
+	assert.match(result.evidence[0], /forward ×1: \/, \/about\//);
+	await assert.rejects(EXECUTORS.history(ctx, check('/protected')), /History setup/);
 });

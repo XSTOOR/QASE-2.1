@@ -7,7 +7,7 @@ import { createQaModels, qaModelSettings } from './models.js';
 import { createRouter } from './router.js';
 import { discoverViews } from './uiCrawl.js';
 import { navigationSections, dispatchNavigationSection } from './pageTools.js';
-import { navigationAdapter, navigationRequest, navigationOutcome, finishNavigation } from './navigationTool.js';
+import { navigationAdapter, navigationRequest, navigationOutcome, finishNavigation, restoredAnchor } from './navigationTool.js';
 import { triage } from './triage.js';
 import { EXECUTORS } from './executors.js';
 import { scopedAdapters } from './scopedTools.js';
@@ -88,10 +88,13 @@ test('the UI walk leaves initial links to navigation and still exercises menu bu
 	const browser = await createQaBrowser({ session: { targetUrl: origin, engine: 'chromium' },
 		env: { NODE_ENV: 'test', QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1' } });
 	t.after(() => browser.close());
-	for (const scoped of [true, false]) {
+	for (const mode of ['reserved', 'ordinary', 'refused']) {
+		const scoped = mode !== 'ordinary';
 		const events = [];
+		const stats = {};
 		await discoverViews({
-			browser, starts: [origin + '/'], inScope: browser.inScope, deadline: Date.now() + 15000, maxScreens: 1,
+			browser: mode === 'refused' ? { ...browser, activate: async () => { throw Error('Button disappeared'); } } : browser,
+			stats, starts: [origin + '/'], inScope: browser.inScope, deadline: Date.now() + 15000, maxScreens: 1,
 			reservedLinks: scoped ? async page => (await page.evaluate(navigationSections, { inventory: true })).links : undefined,
 			open: async url => {
 				const { page, log } = await browser.openPage(VIEWPORTS.desktop);
@@ -100,7 +103,9 @@ test('the UI walk leaves initial links to navigation and still exercises menu bu
 				return { page, log };
 			}
 		});
-		assert.deepEqual(events, scoped ? ['button'] : ['link', 'button']);
+		assert.deepEqual(events, mode === 'refused' ? [] : scoped ? ['button'] : ['link', 'button']);
+		assert.equal(stats.clicks, events.length);
+		assert.equal(stats.unconfirmedClicks ?? 0, mode === 'refused' ? 1 : 0);
 	}
 });
 
@@ -173,6 +178,46 @@ test('long blog cards match their full visible label but expose only a short rep
 	assert.doesNotMatch(JSON.stringify(requests), /Engineering example/);
 });
 
+test('a late click timeout can only use a real response and an independently verified destination', async t => {
+	const { args } = harness({ choice: 'navigation_main' });
+	const browser = await createQaBrowser({ session: { targetUrl: args.page.url(), engine: 'chromium' }, env: { NODE_ENV: 'test' } });
+	t.after(() => browser.close());
+	const { page } = await browser.openPage(VIEWPORTS.desktop);
+	await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: new URL(route.request().url()).pathname === '/'
+		? '<main><a href="/about/">About</a></main>' : '<title>About</title><h1>About</h1>' }));
+	await page.goto(args.page.url());
+	let attempts = 0;
+	browser.activate = async target => {
+		attempts++;
+		await target.click();
+		throw Object.assign(Error('timed out after navigation'), { name: 'TimeoutError' });
+	};
+	const navigate = navigationAdapter({ browser, request: {}, save: async () => 'shot', isSignInPage: async () => false });
+	const { result } = await dispatchNavigationSection({ ...args, page, navigate });
+	assert.equal(attempts, 1);
+	assert.equal(result.status, 200);
+	assert.equal(result.actual, '/about/');
+	assert.equal(result.heading, 'About');
+	assert.equal(result.verdict, 'passed');
+});
+
+test('article collections count only distinct visible reading links from the reached section', async t => {
+	const { args } = harness({ choice: 'navigation_main' });
+	const browser = await createQaBrowser({ session: { targetUrl: args.page.url(), engine: 'chromium' }, env: { NODE_ENV: 'test' } });
+	t.after(() => browser.close());
+	const { page } = await browser.openPage(VIEWPORTS.desktop);
+	const article = id => '<a href="/blog/' + id + '">The life of a fox ' + id + ' · 2 min read</a>';
+	await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: new URL(route.request().url()).pathname === '/'
+		? '<main><a href="/blog/">Read all posts</a></main>'
+		: '<title>Engineering essays</title><h1>From the team</h1><main>' + [1,2,3,3].map(article).join('')
+			+ '<div hidden>' + article(4) + '</div><footer>' + article(5) + '</footer><a href="/blog/nonarticle">Services</a></main>' }));
+	await page.goto(args.page.url());
+	const navigate = navigationAdapter({ browser, request: {}, save: async () => 'shot', isSignInPage: async () => false });
+	const { result } = await dispatchNavigationSection({ ...args, page, navigate });
+	assert.equal(result.controls[0].articleLinks, 3);
+	assert.equal(result.controls[0].verdict, 'inconclusive');
+});
+
 test('navigation captures section and price evidence without using the shared header, footer or hidden text', async t => {
 	const { args } = harness({ choice: 'navigation_main' });
 	const browser = await createQaBrowser({ session: { targetUrl: args.page.url(), engine: 'chromium' }, env: { NODE_ENV: 'test' } });
@@ -243,6 +288,110 @@ test('keyboard counts reachable navigation links only once and respects a skip l
 	assert.ok(!bypass.candidates.some(c => c.detector === 'keyboard.no_skip_link'));
 });
 
+test('a timeout on the first activation queues only untouched links from the same selection', async () => {
+	const { args } = harness();
+	const links = Array.from({ length: 6 }, (_, index) => ({ section: 'header', label: 'Test ' + index,
+		fullLabel: 'Test ' + index, href: 'https://fixture.test/' + index, index }));
+	const jobs = [];
+	let presses = 0;
+	const locator = { nth: () => locator, and: () => locator, evaluate: async () => ({}) };
+	const page = { url: args.page.url, locator: () => locator, getByRole: () => locator,
+		evaluate: async (_fn, options) => options?.inventory ? { links } : { header: 6 }, on() {}, off() {} };
+	const browser = { inScope: () => true, interact: fn => fn(), activate: async () => { presses++; throw Error('timeout'); } };
+	const navigate = navigationAdapter({ browser, request: {}, deferNavigation: job => jobs.push(job) });
+	const dispatch = await dispatchNavigationSection({ ...args, page, navigate });
+	assert.equal(presses, 1);
+	assert.equal(dispatch.result.verdict, 'inconclusive');
+	assert.equal(dispatch.result.remaining, 5);
+	assert.deepEqual(jobs[0].pending.map(link => link.index), [1, 2, 3, 4, 5]);
+	assert.equal(jobs[0].selection.checkId, args.checkId);
+});
+
+test('a moved link must be unique in both inventories and retain its full label, section and URL', () => {
+	const original = { index: 8, section: 'main', label: 'News', fullLabel: 'News article', href: 'https://fixture.test/story' };
+	const moved = { ...original, index: 9 };
+	const resolve = (links, prior = [original], truncated = false) => restoredAnchor(original, prior, { links, truncated });
+	assert.equal(resolve([moved]).currentIndex, 9);
+	assert.equal(resolve([moved, { ...moved, index: 10 }]), undefined);
+	assert.equal(resolve([moved], [original, moved]), undefined);
+	assert.equal(resolve([moved], [original], true), undefined);
+	for (const edit of [{ section: 'footer' }, { fullLabel: 'News story' }, { href: 'https://fixture.test/elsewhere' }]) {
+		assert.equal(resolve([{ ...moved, ...edit }]), undefined);
+	}
+});
+
+test('public navigation borrows released slots within the tab limit and never duplicates a click', async () => {
+	const { args } = harness();
+	const selection = { sourceUrl: 'https://fixture.test/', runId: args.session.id, checkId: args.checkId };
+	const links = Array.from({ length: 12 }, (_, index) => ({ index, label: 'Page ' + index, href: selection.sourceUrl + index }));
+	const check = { id: selection.checkId, page: selection.sourceUrl, unit: 'navigation', state: 'inconclusive', navigation: selection };
+	let active = 0, peak = 0, available = 2;
+	const browser = { openPage: async () => {
+		peak = Math.max(peak, ++active);
+		return { page: { url: () => selection.sourceUrl, close: async () => { active--; }, evaluate: async () => ({ links }) } };
+	}, inScope: () => true, goto: async () => ({ ok: () => true }) };
+	const pressed = [];
+	const job = { selection, check, pending: [...links], isSignInPage: async () => false, snapshot: () => ({}),
+		follow: async link => { pressed.push(link.index); await gate; return { verdict: 'passed' }; }, record() {} };
+	let release;
+	const gate = new Promise(resolve => { release = resolve; });
+	const work = finishNavigation({ jobs: [job], browser, session: args.session, deadline: Date.now() + 6000,
+		parallel: 6, capacity: () => available, update: async () => {} });
+	await new Promise(resolve => setImmediate(resolve));
+	const initial = active;
+	available = 6;
+	await new Promise(resolve => setTimeout(resolve, 300));
+	release();
+	await work;
+	assert.equal(initial, 2);
+	assert.equal(peak, 5);
+	assert.equal(active, 0);
+	assert.deepEqual(pressed.sort((a, b) => a - b), links.map(link => link.index));
+});
+
+test('a failed source restore yields to other links and retries only once across drains', async () => {
+	const { args } = harness();
+	const selection = { sourceUrl: 'https://fixture.test/', runId: args.session.id, checkId: args.checkId };
+	const links = [0,1].map(index => ({ index, label: 'Page ' + index, href: selection.sourceUrl + index }));
+	const check = { id: selection.checkId, page: selection.sourceUrl, unit: 'navigation', state: 'inconclusive', navigation: selection };
+	const page = { url: () => selection.sourceUrl, close: async () => {}, evaluate: async () => ({ links }) };
+	let loads = 0;
+	const browser = { openPage: async () => ({ page }), inScope: () => true, goto: async () => {
+		if (++loads !== 2) throw Object.assign(Error('source timeout'), { name: 'TimeoutError' });
+		return { ok: () => true };
+	} };
+	const pressed = [], recorded = [];
+	const job = { selection, check, pending: [...links], isSignInPage: async () => false, snapshot: () => ({}),
+		follow: async link => { pressed.push(link.index); return { verdict: 'passed' }; },
+		record: (link, result) => recorded.push([link.index, result.verdict]) };
+	const options = { jobs: [job], browser, session: args.session, deadline: Date.now() + 12000, parallel: 1, update: async () => {} };
+	await finishNavigation({ ...options, takeMore: () => loads < 2 });
+	assert.deepEqual(job.pending, [links[0]]);
+	await finishNavigation(options);
+	assert.equal(loads, 3);
+	assert.deepEqual(pressed, [1]);
+	assert.deepEqual(recorded, [[1, 'passed'], [0, 'inconclusive']]);
+});
+
+test('a timeout after dispatch never activates a deferred link twice', async () => {
+	const { args } = harness();
+	const selection = { sourceUrl: 'https://fixture.test/', runId: args.session.id, checkId: args.checkId };
+	const link = { index: 0, label: 'About', href: selection.sourceUrl + 'about' };
+	const check = { id: selection.checkId, page: selection.sourceUrl, unit: 'navigation', state: 'inconclusive', navigation: selection };
+	const page = { url: () => selection.sourceUrl, close: async () => {}, evaluate: async () => ({ links: [link] }) };
+	const browser = { openPage: async () => ({ page }), goto: async () => ({ ok: () => true }), inScope: () => true };
+	let attempts = 0, outcome;
+	const job = { selection, check, pending: [link], isSignInPage: async () => false, snapshot: () => outcome,
+		follow: async () => { attempts++; throw Error('click timeout'); },
+		record: (_, result) => { outcome = result; } };
+	const options = { jobs: [job], browser, session: args.session, deadline: Date.now() + 10000, parallel: 2, update: async () => {} };
+	await finishNavigation(options);
+	await finishNavigation(options);
+	assert.equal(attempts, 1);
+	assert.equal(outcome.verdict, 'inconclusive');
+	assert.match(outcome.reason, /not repeated/);
+});
+
 test('spare time continues the selected inventory with real, independently verified clicks', { timeout: 45000 }, async t => {
 	const events = [];
 	const server = http.createServer((req, res) => {
@@ -285,6 +434,25 @@ test('spare time continues the selected inventory with real, independently verif
 	await finishNavigation({ ...options, session: { ...args.session, scopeSelection: [] } });
 	await finishNavigation({ ...options, session: { ...args.session, id: 'other' } });
 	assert.deepEqual(clicks, ['/one']);
+	const restore = browser.goto;
+	let restoreAttempts = 0;
+	browser.goto = async (...params) => {
+		if (++restoreAttempts === 1) throw Object.assign(new Error('slow original page'), { name: 'TimeoutError' });
+		const response = await restore(...params);
+		await params[0].evaluate(() => {
+			const a = document.createElement('a');
+			a.href = '#ignored';
+			a.hidden = true;
+			document.body.prepend(a);
+		});
+		return response;
+	};
+	await finishNavigation({ ...options, parallel: 1, takeMore: () => clicks.length < 3 });
+	assert.equal(clicks.length, 3);
+	assert.equal(restoreAttempts, 3);
+	assert.equal(check.navigation.remaining, 3);
+	assert.equal(jobs[0].pending.length, 3);
+	await finishNavigation(options);
 	await finishNavigation(options);
 	assert.equal(requests.length, 1);
 	assert.equal(check.navigation.remaining, 0);
@@ -293,6 +461,7 @@ test('spare time continues the selected inventory with real, independently verif
 	assert.equal(events.filter(path => path === '/one').length, 2);
 	assert.ok(!events.includes('/logout'));
 	const controls = check.navigation.controls;
+	assert.equal(controls.filter(item => item.currentIndex === item.index + 1).length, 5);
 	assert.equal(new Set(controls.map(c => c.artifactId)).size, 6);
 	assert.equal(controls.filter(c => c.verdict === 'passed').length, 5);
 	assert.equal(controls.find(c => c.actual === '/about').verdict, 'inconclusive');

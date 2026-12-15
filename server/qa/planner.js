@@ -96,7 +96,10 @@ export function scenariosByPage({ graph: model, start, signedInUrl, signedIn, op
 		const interactive = ['forms', 'menus', 'search', 'filter', 'sort', 'pagination', 'tabs', 'dialogs', 'accordion', 'carousel', 'upload', 'table', 'draggable', 'dates', 'checkout'].some(name => (features[name] ?? 0) > 0);
 		if (options.journeysAvailable !== false && interactive) add('explore', { id: `explore:page:${path}`, title: `Journey — everything on ${path}`, goal: `Test everything on ${path}${page.heading ? ` ("${String(page.heading).slice(0, 60)}")` : ''} like a real user`, start: url, pageJourney: true });
 		if ((features.forms ?? 0) > 0) add('forms');
-		if ((features.menus ?? 0) > 0 || rank === 0) add('interactions');
+		// The public interaction detector also exercises ordinary buttons,
+		// filters and tabs. A late chat widget must not control whether the
+		// rest of the page gets tested. The detector still checks eligibility.
+		if ((features.menus ?? 0) > 0 || rank === 0 || (options.publicStandard && features.controls > 0)) add('interactions');
 		if ((features.search ?? 0) > 0 || (features.pagination ?? 0) > 0 || (features.sort ?? 0) > 0) add('search');
 		if ((features.media ?? 0) > 0) add('media');
 		if ((features.websocket ?? 0) > 0) add('websocket');
@@ -138,7 +141,15 @@ export function scenariosFromGraph({ graph: model, start, signedInUrl, signedIn,
 	for (const url of model.withFeature('websocket').slice(0, 2)) add('websocket', [url]);
 	add('viewports', key);
 	add('keyboard', key.slice(0, 3));
-	add('history', key.slice(0, 3));
+	const historyPages = key.slice(0, 3);
+	add('history', historyPages, options.publicStandard ? { pairHistory: true } : {});
+	// Keep history coverage for requested form pages even when an unrelated
+	// menu appears or disappears and changes the page ranking.
+	if (options.publicStandard) {
+		for (const url of ranked.slice(0, options.maxPages)) {
+			if (graph.pages[url].features?.forms && !historyPages.includes(url)) add('history', [url], { pairHistory: true });
+		}
+	}
 	add('persistence', [signedIn && signedInUrl ? signedInUrl : ranked[0]]);
 	add('hover', [ranked[0]]);
 	add('reduced_motion', [signedInUrl ?? ranked[0]]);
@@ -228,6 +239,19 @@ export function revisePlan(plan, derived, { trigger, journeys = [] } = {}) {
 		added.push(id);
 	}
 	if (!added.length) return undefined;
+	// Incremental discovery normally contributes one URL at a time. Pair
+	// pending singleton history checks with an already planned same-origin
+	// peer. Keep each original starting point and never edit completed rows.
+	const history = plan.scenarios.filter(item => item.pairHistory && item.standardCheck && item.unit === 'history');
+	const routes = [...new Set(history.flatMap(item => item.targets))];
+	for (const item of history) {
+		if (item.state !== 'pending' || item.targets.length !== 1) continue;
+		const [start] = item.targets;
+		const peer = routes.find(url => url !== start && new URL(url).origin === new URL(start).origin);
+		if (!peer) continue;
+		item.targets = [start, peer];
+		Object.assign(item, describe('history', item.targets));
+	}
 	const entry = { revision, ts: Date.now(), trigger: String(trigger ?? 'initial plan').slice(0, 200), added };
 	plan.revisions.push(entry);
 	plan.createdAt ??= entry.ts;

@@ -105,6 +105,26 @@ const UNIT_FLOOR_MS = { explore: 45_000, interactions: 30_000, ui_map: 45_000, v
 const QUICK_UNITS = new Set(['media', 'keyboard', 'dom_idle', 'reduced_motion', 'dark_mode', 'websocket', 'hover']);
 const QUICK_GRACE_MS = 25_000;
 
+// A page can have a desktop and a phone pass. Each produces a summary,
+// one line per control and at most one repeat measurement per control.
+export function scenarioEvidence(unit, evidence, triggersPerPage, sanitize) {
+	const limit = unit === 'interactions' ? 2 * (1 + 2 * triggersPerPage) : 12;
+	return (evidence ?? []).slice(0, limit).map(line => sanitize(String(line).slice(0, 400)));
+}
+
+// Take turns in the requested profile order. A fast tab must not consume
+// every visual review slot while the other tab is still capturing frames.
+export function selectFilmstrips(groups, remaining) {
+	const result = [];
+	for (let i = 0; groups.some(group => i < group.length); i++) {
+		for (const group of groups) {
+			if (result.length >= remaining) return result;
+			if (group[i]) result.push(group[i]);
+		}
+	}
+	return result;
+}
+
 // The page budget includes the next viewport and supplemental checks. A
 // minimum useful slice must never consume the last seconds they still need.
 export function pageCheckSlice(check, pending, left) {
@@ -114,6 +134,110 @@ export function pageCheckSlice(check, pending, left) {
 	return check.scoped && pending.length > 1 ? Math.min(share, left * 0.6) : share;
 }
 const UNIT_LABEL = scenario => String(scenario.title ?? scenario.unit).replace(/ — .*$/, '');
+
+// The standard public run has one decision stream. Keep it serial while
+// independent browser checks use other tabs on the SAME page. Finish all
+// active work before mapping another page or starting a timing measurement.
+export async function runPublicPage({ group, slots, deadline, stopped, run, select, drain, prepareDocument, queuedLinks }) {
+	const active = () => !stopped() && Date.now() < deadline;
+	let count = 0;
+	for (const check of group.filter(item => TIMING_UNITS.has(item.unit))) {
+		if (!active()) return count;
+		await run(check, deadline);
+		count++;
+	}
+	const ordinary = group.filter(item => item.standardCheck && !TIMING_UNITS.has(item.unit));
+	// Start long interactions early when there is enough time for the quick checks.
+	const ample = deadline - Date.now() > QUICK_GRACE_MS * 2;
+	ordinary.sort((a, b) => ample ? Number(b.unit === 'interactions') - Number(a.unit === 'interactions')
+		: Number(QUICK_UNITS.has(b.unit)) - Number(QUICK_UNITS.has(a.unit)));
+	const workers = Math.min(2, slots - 1, ordinary.length);
+	// Reserve a document slot only for an explicitly paired read-only layout.
+	const pair = slots === 6 && prepareDocument && group.some(item => item.scoped && !item.sideEffects
+		&& item.unit === 'layout' && item.layoutScope === 'desktop-layout'
+		&& group.some(other => other.scoped && other.page === item.page && other.profile === 'mobile'
+			&& other.unit === 'layout' && other.layoutScope === 'mobile-layout' && !other.sideEffects));
+	const linkSlots = group.some(item => item.scoped && item.unit === 'navigation')
+		? Math.min(3, slots - 1 - workers - Number(Boolean(pair))) : 0;
+	let spareSlots = slots - 1 - workers - linkSlots;
+	let prepared;
+	const pending = () => group.filter(item => item.state === 'pending' && item.scoped);
+	let links, busy = true, decisionsDone = false;
+	// Start outstanding clicks as soon as the exclusive timing checks
+	// finish. A second selection can append work while the first drain runs.
+	// Keep one drain at a time so each link has exactly one owner.
+	function startLinks() {
+		if (!linkSlots || !busy || !active()) return;
+		const capacity = () => linkSlots + Math.max(0, spareSlots - (prepared || (pair && !decisionsDone) ? 1 : 0));
+		const drainOnce = () => busy && active() ? drain(linkSlots, () => busy && active(), capacity) : undefined;
+		const previous = links;
+		links = Promise.allSettled([previous ? previous.then(([result]) => {
+			if (result.status === 'rejected') throw result.reason;
+			return drainOnce();
+		}) : drainOnce()]);
+	}
+	async function decisions() {
+		while (active()) {
+			const checks = pending();
+			if (!checks.length) return;
+			const now = Date.now();
+			// The tool chooser pairs width and scroll for one profile on a
+			// single document. Count their shared page load once for budgeting,
+			// retaining both checks, including a scroll left pending after a change.
+			const decisionsLeft = checks.filter((item, i) => !(item.unit === 'scroll' && !item.sideEffects
+				&& checks.slice(0, i).some(prev => prev.unit === 'layout' && !prev.sideEffects
+					&& prev.profile === item.profile && prev.layoutScope === item.layoutScope)));
+			// A public selection includes loading the source and the model turn.
+			// Leave one short slot per subsequent document, but let slow tools
+			// finish within the page budget rather than lose a completed action.
+			const left = deadline - now;
+			const slice = Math.max(pageCheckSlice(checks[0], decisionsLeft, left),
+				Math.min(55000, left - 10000 * (decisionsLeft.length - 1)));
+			// Overlap only document loading. Dialog handling, model turns and
+			// tool dispatch still wait for the preceding profile to finish.
+			const first = checks[0];
+			const opened = prepared?.check === first ? await prepared.ready : undefined;
+			if (!active()) return;
+			if (prepared?.check === first) prepared = undefined;
+			// Pipeline one same-page document in the reserved slot. No form
+			// actions, model proposals or navigation clicks run speculatively.
+			if (prepareDocument && !prepared && spareSlots > 0 && checks.every(item => !item.sideEffects && item.page === first.page)) {
+				const next = decisionsLeft[1];
+				const primaryNext = pair && next?.profile === 'primary' &&
+					((first.unit === 'navigation' && next.unit === 'forms') ||
+					(first.unit === 'forms' && next.unit === 'layout' && next.layoutScope === 'desktop-layout'));
+				const mobileNext = first.unit === 'layout' && first.layoutScope === 'desktop-layout' && first.profile !== 'mobile'
+					&& checks.every(item => ['layout', 'scroll'].includes(item.unit))
+					&& next?.unit === 'layout' && next.profile === 'mobile' && next.layoutScope === 'mobile-layout';
+				if (primaryNext || mobileNext) prepared = { check: next, ready: prepareDocument(next).catch(() => undefined) };
+			}
+			const ran = await select(first, Math.min(deadline, now + slice), opened);
+			count += ran;
+			if (checks.some(item => item.unit === 'navigation' && item.navigation)) startLinks();
+			if (pending().length >= checks.length) return;
+		}
+	}
+	async function worker() {
+		while (active() && ordinary.length) {
+			const item = ordinary.shift();
+			if (item.state !== 'pending') continue;
+			await run(item, deadline);
+			count++;
+		}
+		spareSlots++;
+	}
+	if (queuedLinks?.()) startLinks();
+	const results = await Promise.allSettled([decisions().then(() => { decisionsDone = true; return worker(); }), ...Array.from({ length: workers }, worker)]);
+	busy = false;
+	if (prepared) {
+		const unused = await prepared.ready;
+		if (unused) await unused.page.close().catch(() => {});
+	}
+	if (links) results.push(...await links);
+	const failure = results.find(result => result.status === 'rejected');
+	if (failure) throw failure.reason;
+	return count;
+}
 
 const plural = (count, word, many = `${word}s`) => `${count} ${count === 1 ? word : many}`;
 const pathOf = url => { try { const parsed = new URL(url); return `${parsed.pathname}${parsed.search}` || '/'; } catch { return url; } };
@@ -258,6 +382,11 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	// Keep existing checkpoints on their original executor.
 	const scoped = plan.scenarios.some(item => !item.scoped && !item.standardCheck && item.unit !== 'navigation')
 		? undefined : scopedRequest(session, requestedWorkflow(session));
+	// Public local QA may use three foreground workers plus the existing three
+	// link workers. An explicit operator limit applies to the entire group.
+	const publicSlots = env.QASE_QA_PARALLEL ? options.parallel : 6;
+	const publicBatch = () => scoped?.standard && !state.signedIn && !session.qaAuth?.authorized
+		&& !browser.plan.remote && options.order === 'page' && publicSlots > 1;
 	if (scoped) {
 		options.order = 'page';
 		state.coverage.selectedTools = scoped.standard ? session.selectedTests : scoped.tools;
@@ -306,7 +435,11 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	// visual result to the brain (bounded by maxArtifacts).
 	const evidenceBytes = new Map();
 	const save = async (bytes, text, { checkId = scenarioContext.getStore(), controlIndex } = {}) => {
-		if (!bytes || artifacts >= options.maxArtifacts) return undefined;
+		// Public navigation stores one image per observed control. Honour any
+		// configured cap, including deployments with smaller evidence stores.
+		const limit = !env.QASE_QA_MAX_ARTIFACTS && publicBatch() && !state.allowWrites
+			? Math.max(options.maxArtifacts, 180) : options.maxArtifacts;
+		if (!bytes || artifacts >= limit) return undefined;
 		try {
 			artifacts++;
 			const artifactId = artifactStore.save(session, {
@@ -320,10 +453,11 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	const usage = [];
 	// Model outages are told to the owner at once, not only in the final report.
 	const outageNotes = [];
-	const onOutage = ({ role, down, error, retryInMs, downForMs }) => {
+	const onOutage = ({ role, down, error, httpStatus, retryInMs, downForMs }) => {
 		const name = role === 'jev' ? 'JEV' : 'The reasoning model (the brain)';
+		const cause = httpStatus === 402 ? 'received HTTP 402. Check gateway billing or quota' : `is not responding (${error ?? 'no answer'})`;
 		outageNotes.push(down
-			? `${name} is not responding (${error ?? 'no answer'}). Other checks can continue. QASE can retry after ${Math.round(retryInMs / 60_000) || 1} min if the run still needs this model and has budget.`
+			? `${name} ${cause}. Other checks can continue. QASE can retry after ${Math.round(retryInMs / 60_000) || 1} min if the run still needs this model and has budget.`
 			: `${name} responded again after ${Math.max(1, Math.round(downForMs / 60_000))} min.`);
 		if (down) state.modelOutages = (state.modelOutages ?? 0) + 1;
 	};
@@ -419,7 +553,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		.filter(profile => !scoped || session.scopeSelection?.includes(profile.isMobile ? 'mobile-layout' : 'desktop-layout'));
 	const pages = new Map(state.pages ? Object.entries(state.pages) : []);
 	const shots = [];
-	let filmstrips = [];
+	const filmstrips = [];
 	const links = new Map(Object.entries(state.links ?? {}));
 	let mainResponse;
 	let cookies = [];
@@ -513,12 +647,17 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	/** Opens a page, re-authenticating once when a signed-in page bounces to sign-in. */
 	async function openPage(url, { profile = primary, anonymous, colorScheme, reducedMotion, isolated, noReauth, quietMs, dialogCheckId } = {}) {
 		let { page, log } = await browser.openPage(profile, { anonymous, colorScheme, reducedMotion, isolated });
-		if (url && url !== 'about:blank') await browser.goto(page, url, log, quietMs ? { quietMs } : undefined);
+		// Until this function returns the caller has no handle to close on failure.
+		const load = async () => {
+			try { await browser.goto(page, url, log, quietMs ? { quietMs } : undefined); }
+			catch (error) { await page.close().catch(() => {}); throw error; }
+		};
+		if (url && url !== 'about:blank') await load();
 		if (state.signedIn && !anonymous && !noReauth && url && url !== 'about:blank' && !isLoginUrl(url) && await isSignInPage(page)) {
 			await page.close().catch(() => {});
 			const again = await reauthenticate(url);
 			({ page, log } = await browser.openPage(profile, { anonymous, colorScheme, reducedMotion, isolated }));
-			await browser.goto(page, url, log, quietMs ? { quietMs } : undefined);
+			await load();
 			if (!again) log.sessionLost = true;
 		}
 		// Tours, welcome modals and consent banners block every click: clear them first.
@@ -597,10 +736,25 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	 * light: the quick map of a page-by-page run — status, features, sign-in form and
 	 * links only; the page's checks run later when its turn comes (page_audit).
 	 */
+	// Hand the just-discovered public document and its network log to the
+	// first audit. Never carry a tab across pages, auth changes or a resume.
+	let discoveryTab, auditedTab;
 	async function auditInto(url, { discoveredBy, depth = 0, from, frontier, anonymous = false, light = false, review } = {}) {
 		let page, log;
 		try {
-			({ page, log } = await openPage(url, { anonymous }));
+			const previous = discoveryTab;
+			discoveryTab = undefined;
+			if (auditedTab) {
+				await auditedTab.page.close().catch(() => {});
+				auditedTab = undefined;
+			}
+			if (previous && !light && review && publicBatch() && previous.url === url && !previous.page.isClosed()
+				&& previous.document === await documentState(previous.page) && !await isSignInPage(previous.page).catch(() => true)) {
+				({ page, log } = previous);
+			} else {
+				if (previous) await previous.page.close().catch(() => {});
+				({ page, log } = await openPage(url, { anonymous }));
+			}
 		} catch (error) {
 			if (error.dialog) throw error;
 			addCandidates([candidate({ detector: 'page.unreachable', category: 'functional', severity: 'high', confidence: 0.7, title: `Page fails to load: ${pathOf(url)}`, url, viewport: primary.name, actual: String(error.message).split('\n')[0], expected: 'The page loads.', steps: [`Open ${url}`], data: { key: url } })]);
@@ -682,9 +836,18 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			state.coverage.pages = pages.size;
 			state.pages = Object.fromEntries(pages);
 			state.links = Object.fromEntries([...links].slice(0, 400));
+			if (light && !anonymous && publicBatch() && !login && !log.dialog && finalUrl === url
+				&& standardChecks([{ unit: 'page_audit' }], session).length) {
+				const document = await documentState(page);
+				if (document) discoveryTab = { url, page, log, document };
+			} else if (review && !light && !anonymous && publicBatch() && !login && !log.dialog
+				&& finalUrl === url && log.mainResponse?.status === 200 && !page.isClosed()) {
+				const document = await documentState(page);
+				if (document) auditedTab = { url, page, log, document };
+			}
 			return 'ok';
 		} finally {
-			await page.close().catch(() => {});
+			if (page !== discoveryTab?.page && page !== auditedTab?.page) await page.close().catch(() => {});
 		}
 	}
 	const depthOf = new Map();
@@ -716,7 +879,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	}
 
 	const graphScenarios = () => (options.order === 'page' ? scenariosByPage : scenariosFromGraph)({ graph: model, start: session.targetUrl, signedInUrl: state.signedInUrl, signedIn: Boolean(state.signedIn),
-		options: { ...options, journeysAvailable: Boolean(baseModels.reasonerAvailable() || baseModels.jevActionsAvailable?.()), plannedPages: [...new Set(plan.scenarios.filter(item => item.phase === 'page').map(item => item.page))] } });
+		options: { ...options, publicStandard: Boolean(scoped?.standard && !state.signedIn && !session.qaAuth?.authorized && !state.allowWrites), journeysAvailable: Boolean(baseModels.reasonerAvailable() || baseModels.jevActionsAvailable?.()), plannedPages: [...new Set(plan.scenarios.filter(item => item.phase === 'page').map(item => item.page))] } });
 	const deriveScenarios = () => {
 		if (!scoped) return graphScenarios();
 		const urls = pageList().filter(url => !pages.get(url).login && (!state.signedIn || pages.get(url).signedIn));
@@ -863,15 +1026,37 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			devicePixelRatio, scrollX, scrollY, document.scrollingElement?.scrollHeight, document.scrollingElement?.scrollWidth]))
 			.catch(() => undefined);
 	}
-	async function runScopedCheck(first, deadline) {
+	async function prepareDocument(check) {
+		if (stopped() || state.allowWrites || !publicBatch() || primary.isMobile || !browser.inScope(check.page)) return;
+		const profile = check.profile === 'mobile' ? VIEWPORTS.mobile : primary;
+		const { page, log } = await browser.openPage(profile);
+		try {
+			if (!stopped() && check.state === 'pending') {
+				await browser.goto(page, check.page, log);
+				const document = await documentState(page);
+				if (document && page.url() === check.page && log.mainResponse?.status === 200) {
+					return { page, log, document, url: check.page, profile };
+				}
+			}
+		} catch { /* A failed preload leaves the ordinary launch path available. */ }
+		await page.close().catch(() => {});
+	}
+	async function runScopedCheck(first, deadline, prepared) {
 		const profile = first.profile === 'mobile' ? VIEWPORTS.mobile : first.profile === 'desktop' ? VIEWPORTS.desktop : primary;
 		const pending = plan.scenarios.filter(item => !item.standardCheck && item.state === 'pending' && item.page === first.page
 			&& (item.profile ?? 'primary') === (first.profile ?? 'primary'));
 		let page, decision;
 		try {
 			try {
-				const opened = await openPage(first.page, { profile, dialogCheckId: first.id });
+				const fresh = prepared ?? auditedTab;
+				auditedTab = undefined;
+				const reusable = fresh && profile === (prepared ? prepared.profile : primary) && publicBatch() && first.page === fresh.url
+					&& !fresh.page.isClosed() && fresh.page.url() === fresh.url
+					&& fresh.document === await documentState(fresh.page);
+				if (fresh && !reusable) await fresh.page.close().catch(() => {});
+				const opened = reusable ? fresh : await openPage(first.page, { profile, dialogCheckId: first.id });
 				page = opened.page;
+				if (reusable) opened.log.dialog = await dialogProof(page, first.id);
 				noteViewport(profile);
 				if (opened.log.dialog) {
 					decision = { dialog: opened.log.dialog };
@@ -982,12 +1167,19 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			// pages share the same header and menus, already tested at both sizes.
 			const phone = options.order !== 'page' || (scenario.pageRank ?? 0) < 2;
 			const profiles = [primary, ...(phone ? secondary.filter(profile => profile.isMobile).slice(0, 1) : [])];
+			const remaining = 8 - filmstrips.length;
+			const captures = profiles.map(() => []);
 			// Desktop and phone are tested at the same time, in their own tabs.
-			await Promise.all(profiles.map(async profile => {
+			const outcomes = await Promise.allSettled(profiles.map(async (profile, index) => {
 				for (const url of scenario.targets) {
-					if (Date.now() >= deadline || stopped()) break;
+					if (Date.now() >= deadline || stopped()) {
+						timingGap ??= 'The interaction budget ended before testing ' + profile.label + '.';
+						break;
+					}
 					await progress(`Clicking menus and toggles on ${pathOf(url)} (${profile.label})`);
-					const { page, log } = await openPage(url, { profile });
+					// A toggle may persist a colour scheme or other preference.
+					// Keep public probes out of later page audits and sibling tabs.
+					const { page, log } = await openPage(url, { profile, isolated: Boolean(publicBatch()) });
 					browser.setActivePage(page);
 					try {
 						const reload = async () => { await browser.goto(page, url, log, { quietMs: 800 }).catch(() => {}); };
@@ -995,19 +1187,36 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 						// A loader that never finishes does so in every viewport: check it once per page.
 						const loaders = !(state.loadersChecked ??= new Set()).has(url);
 						state.loadersChecked.add(url);
-						const result = await testInteractions(page, { url, viewport: profile.name, browser, reload, save, limit: options.triggersPerPage, deadline, seen, loaders, touch: Boolean(profile.hasTouch || profile.isMobile) });
+						const openPeer = publicBatch() && publicSlots === 6 ? async () => {
+							const other = await openPage(url, { profile, isolated: true });
+							if (other.page.url() !== url || other.log.mainResponse?.status >= 400 || await isSignInPage(other.page).catch(() => true)) {
+								await other.page.close().catch(() => {});
+								return;
+							}
+							return { page: other.page, reload: () => browser.goto(other.page, url, other.log, { quietMs: 800 }) };
+						} : undefined;
+						const result = await testInteractions(page, { url, viewport: profile.name, browser, reload, save, limit: options.triggersPerPage, deadline, seen, loaders, openPeer,
+							readOnlyPublic: Boolean(publicBatch()) && !state.allowWrites, touch: Boolean(profile.hasTouch || profile.isMobile) });
 						addCandidates(result.candidates);
 						state.coverage.interactions += result.tested;
 						tested += result.tested;
-						filmstrips.push(...result.filmstrips);
+						const usable = result.filmstrips.filter(strip => strip.frames.length >= 2);
+						captures[index].push(...usable.slice(0, remaining - captures[index].length));
 						evidence.push(`${pathOf(url)} (${profile.label}): ${result.tested} control(s) clicked, ${result.filmstrips.length} filmstrip(s).`);
 						evidence.push(...result.timings);
 						timingGap ??= result.timingGap;
 					} finally { await page.close().catch(() => {}); }
 				}
 			}));
-			filmstrips = filmstrips.slice(0, 8);
-			return { tested, evidence, inconclusive: timingGap, notApplicable: tested ? undefined : 'No clickable menus, toggles or dialogs were found on this page.' };
+			for (const [index, outcome] of outcomes.entries()) {
+				if (outcome.status !== 'rejected') continue;
+				if (!publicBatch() || stopped() || outcome.reason?.dialog || outcome.reason?.policyBlocked) throw outcome.reason;
+				const message = profiles[index].label + ': interaction check interrupted. ' + String(outcome.reason?.message ?? '').split('\n')[0].slice(0, 140);
+				timingGap ??= message;
+				evidence.push(message);
+			}
+			filmstrips.push(...selectFilmstrips(captures, 8 - filmstrips.length));
+			return { tested, evidence, inconclusive: timingGap, notApplicable: tested || timingGap ? undefined : 'No clickable menus, toggles or dialogs were found on this page.' };
 		},
 		async hover(scenario) {
 			const url = scenario.targets[0];
@@ -1053,7 +1262,9 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				const { page, log } = opened ?? await openPage(url);
 				browser.setActivePage(page);
 				try {
-					const result = await testForms(page, { url, viewport: primary.name, browser, guard: scoped ? () => dialogProof(page) : undefined, blocked: () => blocked.writes, reload: () => browser.goto(page, url, log, { quietMs: 800 }).catch(() => {}), save });
+					// Inspect uploads on the original page, before validation changes the DOM.
+					const uploads = await page.evaluate(() => [...document.querySelectorAll('input[type=file]')].map(input => ({ name: input.name || input.id || 'file', accept: input.accept, label: Boolean(input.labels?.length || input.getAttribute('aria-label')) }))).catch(() => []);
+					const result = await testForms(page, { url, viewport: primary.name, browser, guard: scoped ? () => dialogProof(page) : undefined, blocked: () => browser.blocked(page).write_blocked, reload: () => browser.goto(page, url, log, { quietMs: 800 }).catch(() => {}), save });
 					addCandidates(result.candidates);
 					if (result.blocked) return result;
 					evidence.push(...result.evidence);
@@ -1061,8 +1272,6 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					state.coverage.forms += result.tested;
 					tested += result.tested;
 					if (result.inventory.some(form => form.role === 'login')) state.coverage.loginForm = true;
-					// Upload inputs: inspected, never used.
-					const uploads = await page.evaluate(() => [...document.querySelectorAll('input[type=file]')].map(input => ({ name: input.name || input.id || 'file', accept: input.accept, label: Boolean(input.labels?.length || input.getAttribute('aria-label')) }))).catch(() => []);
 					for (const upload of uploads.filter(item => !item.accept)) addCandidates([candidate({ detector: 'forms.upload_no_type_limit', category: 'forms', severity: 'low', confidence: 0.55, url, viewport: primary.name, title: `File input "${upload.name}" accepts any file type`, actual: 'The file input has no accept attribute, so users get no guidance and any file can be chosen.', expected: 'Upload inputs declare the accepted types (and the server enforces them).', steps: [`Open ${url}`, `Inspect the "${upload.name}" file input`], data: { key: `${url}|${upload.name}`, harness: 'QASE did not upload a file; server-side type checks were not tested.' } })]);
 				} finally { await page.close().catch(() => {}); }
 			}
@@ -1106,9 +1315,14 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			const stats = (state.uiWalk ??= {});
 			const before = model.graph.views.length;
 			const clicksBefore = stats.clicks ?? 0;
+			const closesBefore = stats.dialogCloses ?? 0;
+			const unconfirmedBefore = stats.unconfirmedClicks ?? 0;
 			const views = await discoverViews({
-				browser, open: target => openPage(target), prepare: prepareView,
+				// Discovery clicks can change local storage (for example, a theme
+				// toggle). Keep that state within this walk on public local runs.
+				browser, open: target => openPage(target, { isolated: Boolean(publicBatch()) }), prepare: prepareView,
 				starts: [url], inScope: browser.inScope, deadline, maxScreens: 1, memory: uiMemory,
+				readOnlyPublic: Boolean(publicBatch()) && !state.allowWrites,
 				reservedLinks: scoped?.tools.includes('navigation')
 					? async page => (await page.evaluate(navigationSections, { inventory: true })).links
 					: undefined,
@@ -1123,11 +1337,17 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				}
 			});
 			state.coverage.uiViews = (state.coverage.uiViews ?? 0) + views.length;
-			// Controls the walk operated count as exercised controls in the report.
-			state.coverage.interactions += Math.max(0, (stats.clicks ?? 0) - clicksBefore);
+			const clicks = Math.max(0, (stats.clicks ?? 0) - clicksBefore);
+			const unconfirmed = (stats.unconfirmedClicks ?? 0) - unconfirmedBefore;
+			state.coverage.interactions += clicks;
 			const found = model.graph.views.length - before;
 			const routes = views.filter(view => view.kind === 'route').length;
-			return { tested: Math.max(1, views.length), evidence: [`${plural(found, 'panel/tab/dialog')} found on ${pathOf(url)}${routes ? `, ${plural(routes, 'new screen')} queued` : ''}.`] };
+			const evidence = [`${plural(found, 'panel/tab/dialog')} found on ${pathOf(url)}${routes ? `, ${plural(routes, 'new screen')} queued` : ''}.`];
+			if (clicks) evidence.push(`Page discovery recorded ${plural(clicks, 'click')}. Other checks may use the same controls.`);
+			const closed = (stats.dialogCloses ?? 0) - closesBefore;
+			if (closed) evidence.push(`Observed ${plural(closed, 'dialog')} close after dismissal.`);
+			const inconclusive = unconfirmed ? `Could not confirm ${plural(unconfirmed, 'click')} during page discovery.` : undefined;
+			return { tested: Math.max(1, views.length), evidence, inconclusive };
 		},
 		async explore(scenario, deadline) {
 			// Keep enough reasoning calls for visual review, verification and the report.
@@ -1262,7 +1482,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				return;
 			}
 			scenario.tested = result.tested ?? 0;
-			scenario.evidence = (result.evidence ?? []).slice(0, 12).map(text => redact(session.id, String(text).slice(0, 400)));
+			scenario.evidence = scenarioEvidence(scenario.unit, result.evidence, options.triggersPerPage, text => redact(session.id, text));
 			const added = addedSoFar();
 			scenario.candidates = added;
 			if (stopped()) { scenario.state = added || scenario.tested ? (added ? 'failed' : 'passed') : 'not_executed'; scenario.reason = scenario.state === 'not_executed' ? 'Stopped by the owner.' : undefined; }
@@ -1302,6 +1522,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		await runStore.setStatus(session, 'running', 'Testing the site');
 		browser = await createQaBrowser({
 			session, allowWrites: !scoped && state.allowWrites === true, env,
+			limitPageLoads: publicBatch,
 			onScreenMismatch: ({ viewport, screen }) => limitation('observe',
 				`The browser reported a ${screen.width}×${screen.height} screen for the ${viewport.width}×${viewport.height} emulated viewport. Checks that depend on screen dimensions may differ on the selected device.`),
 			publishFrame: frame => { try { runStore.publish?.(session, 'frame', { frame }); } catch { /* live view is best effort */ } },
@@ -1527,6 +1748,24 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 
 		// Stage E. Execute with continuous replanning.
 		await stage('execute', async deadline => {
+			let processed = 0;
+			const freeLinkSlots = () => publicBatch() && !state.allowWrites ? Math.min(5, publicSlots) : 0;
+			const drainLinks = async (parallel, takeMore, capacity) => {
+				const total = processed + navigationJobs.reduce((n, job) => n + job.pending.length, 0);
+				if (total === processed) return;
+				const reserve = models.reasonerAvailable() && settings.reasoner.maxCalls - baseModels.state.reasoner.calls >= 3
+					? Math.min(30000, Math.max(0, deadline - Date.now()) * 0.12) : 0;
+				await finishNavigation({
+					jobs: navigationJobs, session, browser, signal, parallel, takeMore, capacity, deadline: deadline - reserve,
+					async update({ check, selection, profile }, result, latest) {
+						for (const url of latest.discoveredUrls ?? []) model.addTransition(check.page, url, 'click ' + latest.label);
+						updateNavigation({ check, selection, profile }, result);
+						const count = ++processed;
+						if (count % 10 === 0) await persist({ checkpoint: true });
+						await progress(`Navigation · ${count} of ${total} queued controls checked`);
+					}
+				});
+			};
 			let scenario;
 			let ran = 0;
 			while (!stopped()) {
@@ -1564,7 +1803,8 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 						const toCome = Math.max(0, Math.min(pageFrontier?.pending ?? 0, options.maxPages - pages.size));
 						// A page is tested completely or not at all: it gets at least PAGE_MIN_MS
 						// (more for the first page), so fewer pages are covered rather than all half-done.
-						const minimum = plan.pagesStarted ? PAGE_MIN_MS : FIRST_PAGE_MIN_MS;
+						const minimum = (plan.pagesStarted ? PAGE_MIN_MS : FIRST_PAGE_MIN_MS)
+							+ (publicBatch() && pagePending.some(item => item.page === scenario.page && item.unit === 'interactions') ? 45000 : 0);
 						plan.pageDeadline = Math.min(plan.pagePhaseEnd, Date.now() + Math.max(minimum, (plan.pagePhaseEnd - Date.now()) * mine / (all + mine * toCome)));
 						// The journey runs last on a page; let it use the page's remaining time.
 						plan.pageDeadline = Math.max(plan.pageDeadline, Date.now() + 30_000);
@@ -1606,14 +1846,37 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				const group = sideBySide
 					? plan.scenarios.filter(item => (!scoped || item.standardCheck) && item.state === 'pending' && (item.phase ?? 'site') === (scenario.phase ?? 'site') && (scenario.phase !== 'page' || item.page === scenario.page) && (item.unit !== 'visual' || item === scenario))
 					: [scenario];
-				if (scoped && !scenario.standardCheck) {
+				if (publicBatch() && scenario.phase === 'page' && scenario.scoped) {
+					const checks = plan.scenarios.filter(item => item.state === 'pending' && item.phase === 'page'
+						&& item.page === scenario.page && (item.scoped || item.standardCheck));
+					ran += await runPublicPage({ group: checks, slots: publicSlots, deadline: Math.min(deadline, plan.pageDeadline),
+						stopped, run: runScenario, select: runScopedCheck, prepareDocument,
+						queuedLinks: () => navigationJobs.some(job => job.pending.length),
+						drain: (slots, more, capacity) => {
+							const max = freeLinkSlots();
+							return max ? drainLinks(max, more, capacity) : drainLinks(slots, more);
+						} });
+				} else if (scoped && !scenario.standardCheck) {
 					// A scoped tool used to consume the whole page, leaving no time
 					// for the other viewport, form checks or the parallel audit group.
 					ran += await runScopedCheck(scenario, Math.min(deadline, plan.pageDeadline, Date.now() + slice));
 				} else if (group.length > 1) {
 					const groupDeadline = Math.min(deadline, scenario.phase === 'page' ? plan.pageDeadline : scenario.phase === 'site_first' ? Date.now() + Math.max(45_000, remaining * 0.15) : deadline);
 					await progress(scenario.phase === 'page' ? `Page ${plan.pagesStarted} · ${pathOf(scenario.page)}: ${plural(group.length, 'check')} side by side` : scenario.phase === 'site_first' ? `Security and site checks: ${plural(group.length, 'check')} side by side` : `Site-wide checks: ${plural(group.length, 'check')} side by side`);
-					ran += await runSideBySide(group, groupDeadline);
+					const linkSlots = publicSlots - Math.min(group.length, options.parallel);
+					if (publicBatch() && scenario.phase === 'site' && linkSlots > 0
+						&& group.every(item => ['history', 'persistence', 'links'].includes(item.unit))) {
+						// The page queue has drained. Use idle workers during read-only
+						// site checks, and join before intent review or publishing.
+						let available = linkSlots;
+						const maximum = freeLinkSlots();
+						const siteWork = runSideBySide(group, groupDeadline).finally(() => { available = maximum || linkSlots; });
+						const [site, links] = await Promise.allSettled([siteWork,
+							drainLinks(maximum || linkSlots, undefined, maximum ? () => available : undefined)]);
+						if (site.status === 'rejected') throw site.reason;
+						if (links.status === 'rejected') throw links.reason;
+						ran += site.value;
+					} else ran += await runSideBySide(group, groupDeadline);
 				} else {
 					await progress(scenario.phase === 'page' ? `Page ${plan.pagesStarted} · ${scenario.title}` : scenario.title);
 					await runScenario(scenario, Math.min(deadline, Date.now() + slice));
@@ -1627,21 +1890,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				await persist({ checkpoint: true });
 			}
 			if (navigationReviews.size && !stopped() && !state.signedIn && Date.now() < deadline) {
-				let processed = 0;
 				const total = navigationJobs.reduce((n, job) => n + job.pending.length, 0);
 				if (total) await progress(`Checking the remaining ${total} navigation links`);
-				const reviewReserve = models.reasonerAvailable() && settings.reasoner.maxCalls - baseModels.state.reasoner.calls >= 3
-					? Math.min(30000, Math.max(0, deadline - Date.now()) * 0.12) : 0;
-				await finishNavigation({
-					jobs: navigationJobs, session, browser, signal, parallel: options.parallel, deadline: deadline - reviewReserve,
-					async update({ check, selection, profile }, result, latest) {
-						for (const url of latest.discoveredUrls ?? []) model.addTransition(check.page, url, 'click ' + latest.label);
-						updateNavigation({ check, selection, profile }, result);
-						const count = ++processed;
-						if (count % 10 === 0) await persist({ checkpoint: true });
-						await progress(`Navigation · ${count} of ${total} remaining controls checked`);
-					}
-				});
+				const maximum = freeLinkSlots();
+				await drainLinks(maximum || options.parallel, undefined, maximum ? () => maximum : undefined);
 				const changed = await reviewNavigationIntent({
 					session, checks: navigationReviews.keys(), models, signal, deadline,
 					callsLeft: settings.reasoner.maxCalls - baseModels.state.reasoner.calls,
@@ -1744,7 +1996,6 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 
 	state.phase = 'publish';
 	state.phases.publish = { status: 'running', startedAt: Date.now() };
-	await syncTodos();
 	try {
 		// The UI walker deliberately skips links owned by the navigator. Count
 		// only activations with an observed destination, once per saved control.
@@ -1756,7 +2007,11 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			state.coverage.navigationClicks = clicks;
 		}
 		const reportFailures = baseModels.state.reasoner.failures;
-		const refined = scoped && !scoped.standard ? {} : await refineWithReasoner({ models, target: session.targetUrl, findings: result.findings, checks: scoped?.standard ? plan.scenarios : undefined, coverage: state.coverage, limitations: state.limitations, signal: AbortSignal.timeout(150_000) }).catch(() => ({}));
+		const reportSignal = AbortSignal.timeout(scoped?.standard && state.coverage.navigationClicks ? 30000 : 150000);
+		// Publishing status and model guidance depend on the same completed
+		// triage. Join both before persisting the final report.
+		const [, refined] = await Promise.all([syncTodos(), scoped && !scoped.standard ? {} : refineWithReasoner({ models, target: session.targetUrl, findings: result.findings, checks: scoped?.standard ? plan.scenarios : undefined, coverage: state.coverage, limitations: state.limitations, signal: reportSignal }).catch(() => ({}))]);
+		if (reportSignal.aborted) limitation('publish', 'AI fix guidance timed out. The report uses browser evidence and the recorded fixes.');
 		if (!refined.summary && (baseModels.state.reasoner.failures > reportFailures || baseModels.temporarilyDown('reasoner'))) {
 			limitation('publish', 'The reasoning model was unavailable for the report. QASE summarized the recorded checks and findings directly.');
 		}

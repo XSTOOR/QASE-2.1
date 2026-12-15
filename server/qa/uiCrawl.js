@@ -1,3 +1,4 @@
+import { dialogOpener, waitForLateDialog } from './lateDialog.js';
 import { openOverlays } from './overlays.js';
 /**
  * Interactive feature discovery for single-page apps. Many apps navigate with
@@ -12,7 +13,7 @@ import { openOverlays } from './overlays.js';
  * Nothing is site specific: controls are found by role, landmark and layout.
  */
 
-const DESTRUCTIVE = /\b(delete|remove|destroy|erase|log ?out|sign ?out|unsubscribe|deactivate|pay|purchase|buy|checkout|place order|transfer|close account|reset|revoke|archive)\b/i;
+const DESTRUCTIVE = /\b(delete|remove|destroy|erase|log ?out|sign ?out|unsubscribe|deactivate|pay|purchase|buy|checkout|place order|transfer|close account|reset|revoke|archive|join (?:the |a )?(?:live )?(?:room|meeting|call))\b/i;
 
 /** URL with id-like path segments replaced by :id, so /chat/<uuid> is one screen. */
 export function routeTemplate(url) {
@@ -52,7 +53,7 @@ function tagNavControls({ max, reserved }) {
 	const out = [];
 	for (const el of document.querySelectorAll('a, button, [role=button], [role=tab], [role=menuitem], [role=link], [tabindex="0"]')) {
 		if (out.length >= max) break;
-		if (!visible(el) || el.closest('form') || el.closest('[data-qase-ignore]')) continue;
+		if (!visible(el) || el.form || el.closest('form,[data-qase-ignore]')) continue;
 		const region = inRegion(el);
 		if (!region) continue;
 		const text = label(el);
@@ -64,7 +65,8 @@ function tagNavControls({ max, reserved }) {
 		if (seen.has(key)) continue;
 		seen.add(key);
 		el.setAttribute('data-qase-nav', String(out.length));
-		out.push({ index: out.length, label: text, region, href: href ?? undefined });
+		out.push({ index: out.length, label: text, region, href: href ?? undefined,
+			id: el.id, controls: el.getAttribute('aria-controls') });
 	}
 	return out;
 }
@@ -76,7 +78,7 @@ function tagPanelControls(labels) {
 	for (const el of document.querySelectorAll('[data-qase-sub]')) el.removeAttribute('data-qase-sub');
 	const out = [];
 	for (const el of document.querySelectorAll('a, button, [role=button], [role=tab], [role=menuitem], [role=option], [tabindex="0"]')) {
-		if (!visible(el) || el.closest('form') || el.closest('[data-qase-ignore]')) continue;
+		if (!visible(el) || el.form || el.closest('form,[data-qase-ignore]')) continue;
 		const text = String(el.getAttribute('aria-label') || el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 60);
 		if (!wanted.has(text) || out.some(item => item.label === text)) continue;
 		el.setAttribute('data-qase-sub', String(out.length));
@@ -122,7 +124,15 @@ export function screenSignature() {
 		blocks++;
 		marks.add(`text:${own.slice(0, 60)}`);
 	}
-	return { url: location.href, heading, dialog: dialog ? clean(dialog.getAttribute('aria-label') || dialog.innerText).slice(0, 80) : '', marks: [...marks], controls: document.querySelectorAll('button, a, input, select, textarea').length };
+	// Keep dialog evidence separate from unrelated tickers and carousel text.
+	const dialogMarks = new Set();
+	if (dialog) for (const el of dialog.querySelectorAll('*')) {
+		if (dialogMarks.size >= 400) break;
+		if (!shown(el) || el.closest('[data-qase-ignore]')) continue;
+		const text = clean(el.getAttribute('aria-label') || el.innerText || el.placeholder).slice(0, 60);
+		if (text.length > 1) dialogMarks.add(el.tagName.toLowerCase() + ':' + text);
+	}
+	return { url: location.href, heading, dialog: dialog ? clean(dialog.getAttribute('aria-label') || dialog.innerText).slice(0, 80) : '', dialogMarks: [...dialogMarks], marks: [...marks], controls: document.querySelectorAll('button, a, input, select, textarea').length };
 }
 
 /** What appeared on screen between two signatures (new headings first). */
@@ -147,7 +157,7 @@ export function toggled(before, after) {
  * open(url) → { page, log } handles sign-in and pop-ups; prepare(page) clears
  * pop-ups; onView(view) receives { kind, url, from, label, heading, appeared }.
  */
-export async function discoverViews({ browser, open, prepare = async () => [], starts, inScope, deadline, maxScreens = 12, maxControls = 24, maxSubControls = 8, reservedLinks, knownTemplates = new Set(), knownPopupTexts = [], onView = () => {}, progress = () => {}, stats = {}, memory } = {}) {
+export async function discoverViews({ browser, open, prepare = async () => [], starts, inScope, deadline, maxScreens = 12, maxControls = 24, maxSubControls = 8, reservedLinks, knownTemplates = new Set(), knownPopupTexts = [], onView = () => {}, progress = () => {}, stats = {}, memory, readOnlyPublic = false } = {}) {
 	const queue = starts.map(url => ({ url, depth: 0 }));
 	const templates = new Set(knownTemplates);
 	for (const item of starts) templates.add(routeTemplate(item));
@@ -163,6 +173,18 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 	const novel = (label, items) => { const key = `${label}|${items.slice(0, 5).join('|')}`; if (seenContent.has(key)) return false; seenContent.add(key); return true; };
 	const views = [];
 	stats.clicks = stats.clicks ?? 0; stats.reloads = stats.reloads ?? 0; stats.backs = stats.backs ?? 0;
+	// Count dispatched discovery actions separately from attempts with an
+	// unknown outcome. Never replay an uncertain click just to get a count.
+	const activate = async target => {
+		try {
+			await browser.interact(() => browser.activate ? browser.activate(target, { timeout: 4000 }) : target.click({ timeout: 4000 }));
+			stats.clicks++;
+			return true;
+		} catch {
+			stats.unconfirmedClicks = (stats.unconfirmedClicks ?? 0) + 1;
+			return false;
+		}
+	};
 	const knownPopups = new Set(knownPopupTexts.map(text => String(text).split(' → ')[0].slice(0, 50)));
 	const clear = async page => {
 		const done = await prepare(page);
@@ -202,12 +224,15 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 				return sameScreen(page.url(), baseUrl);
 			};
 			const initial = new Set();
+			const scanStarted = Date.now();
+			let canWait = readOnlyPublic && baseUrl === base;
+			const eligible = item => !done.has(`${item.label}|${item.region}`) && !subLabels.has(item.label) && !DESTRUCTIVE.test(item.label);
 			let resets = 0;
 			for (let round = 0; round < maxControls && Date.now() < deadline; round++) {
 				let controls = await tag();
 				if (!round) for (const item of controls) initial.add(`${item.label}|${item.region}`);
 				if (sharedChrome.size) for (const item of controls) if (sharedChrome.has(`${item.label}|${item.region}`)) done.add(`${item.label}|${item.region}`);
-				let control = controls.find(item => !done.has(`${item.label}|${item.region}`) && !subLabels.has(item.label) && !DESTRUCTIVE.test(item.label));
+				let control = controls.find(eligible);
 				// Controls from the original screen were hidden by an earlier click (e.g. another tab is
 				// selected): restore the screen once, then continue with what is left.
 				const missing = [...initial].filter(key => !done.has(key) && !controls.some(item => `${item.label}|${item.region}` === key) && !DESTRUCTIVE.test(key));
@@ -216,7 +241,17 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 					await browser.goto(page, baseUrl, log, { quietMs: 700 }).catch(() => {});
 					await clear(page);
 					controls = await tag();
-					control = controls.find(item => !done.has(`${item.label}|${item.region}`) && !subLabels.has(item.label) && !DESTRUCTIVE.test(item.label));
+					control = controls.find(eligible);
+				}
+				let late;
+				if (!control && canWait) {
+					canWait = false;
+					// Waiting is not an action and must not consume the last slot.
+					late = await waitForLateDialog(page, baseUrl, deadline, scanStarted);
+					if (late) {
+						control = (await tag()).find(item => eligible(item) && item.id === late.id && item.controls === late.controls
+							&& !sharedChrome.has(`${item.label}|${item.region}`));
+					}
 				}
 				if (!control) break;
 				done.add(`${control.label}|${control.region}`);
@@ -226,9 +261,12 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 				const target = page.locator(`[data-qase-nav="${control.index}"]`).first();
 				if (!before || !await target.count().catch(() => 0)) continue;
 				await browser.pointAt?.(page, target, control.label);
-				stats.clicks++;
-				const clicked = await browser.interact(() => (browser.activate ? browser.activate(target, { timeout: 4000 }) : target.click({ timeout: 4000 }))).then(() => true).catch(() => false);
-				if (!clicked) continue;
+				if (late) {
+					const expected = { ...late, index: control.index };
+					const stillSafe = await page.evaluate(dialogOpener, { url: baseUrl, expected }).catch(() => false);
+					if (!stillSafe || Date.now() >= deadline) continue;
+				}
+				if (!await activate(target)) continue;
 				await browser.settle(page, { quietMs: 900 }).catch(() => {});
 				// After a navigation the new screen may open with a tour; known pop-ups are cleared anywhere.
 				if (!sameScreen(page.url(), before.url) || (await openOverlays(page)).some(item => knownPopups.has(item.text.slice(0, 50)))) await clear(page);
@@ -247,7 +285,8 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 					if (!await restore()) break;
 					continue;
 				}
-				const fresh = appeared(before, after);
+				const fresh = after.dialog && after.dialog !== before.dialog
+					? appeared({ marks: before.dialogMarks }, { marks: after.dialogMarks }) : appeared(before, after);
 				const key = `${baseTemplate}|${control.label}`;
 				// A panel/dialog/menu counts only when something new is on screen.
 				const meaningful = fresh.length >= 2 || Boolean(after.dialog && after.dialog !== before.dialog) || after.marks.some(mark => /^(h\d|\[role=heading\]):/.test(mark) && !before.marks.includes(mark));
@@ -279,8 +318,7 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 						const subBefore = await page.evaluate(screenSignature).catch(() => undefined);
 						const subTarget = page.locator('[data-qase-sub="0"]').first();
 						await browser.pointAt?.(page, subTarget, `${parent} › ${sub.label}`);
-						stats.clicks++;
-						if (!await browser.interact(() => (browser.activate ? browser.activate(subTarget, { timeout: 4000 }) : subTarget.click({ timeout: 4000 }))).then(() => true).catch(() => false)) continue;
+						if (!await activate(subTarget)) continue;
 						await browser.settle(page, { quietMs: 900 }).catch(() => {});
 						const subAfter = await page.evaluate(screenSignature).catch(() => undefined);
 						if (!subBefore || !subAfter) continue;
@@ -296,7 +334,12 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 							await restore();
 							continue;
 						}
-						const subFresh = appeared(subBefore, subAfter);
+						if (subBefore.dialog && !subAfter.dialog && /^(close|dismiss|cancel|back|×)$/i.test(sub.label)) {
+							stats.dialogCloses = (stats.dialogCloses ?? 0) + 1;
+							continue;
+						}
+						const subFresh = subBefore.dialog && subAfter.dialog
+							? appeared({ marks: subBefore.dialogMarks }, { marks: subAfter.dialogMarks }) : appeared(subBefore, subAfter);
 						if ((subFresh.length || (subAfter.dialog && subAfter.dialog !== subBefore.dialog)) && novel(`${parent} › ${sub.label}`, subFresh)) {
 							const view = { kind: subAfter.dialog && subAfter.dialog !== subBefore.dialog ? 'dialog' : 'panel', url: baseUrl, from: baseUrl, label: `${parent} › ${sub.label}`, heading: subAfter.dialog || subFresh.slice(0, 3).join(' · ').slice(0, 120), appeared: subFresh.slice(0, 10) };
 							views.push(view); await onView(view);
@@ -309,6 +352,7 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 				if (!sameScreen(page.url(), baseUrl)) { await restore(); continue; }
 				const stillOpen = async () => {
 					const now = await page.evaluate(screenSignature).catch(() => undefined);
+					if (after.dialog && after.dialog !== before.dialog) return now?.dialog === after.dialog;
 					return Boolean(now && fresh.slice(0, 4).some(text => now.marks.some(mark => mark.endsWith(`:${text}`))));
 				};
 				if (meaningful && await stillOpen()) {

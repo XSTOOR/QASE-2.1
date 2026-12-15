@@ -1,0 +1,127 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright';
+import { navigationAdapter, finishNavigation } from './navigationTool.js';
+
+async function fixture(t, mode) {
+	const instance = await chromium.launch();
+	t.after(() => instance.close());
+	const origin = 'https://fixture.test';
+	const sourceUrl = origin + '/';
+	const dest = origin + '/solutions/';
+	const session = { id: 'arrival', mode: 'qa', selectedTests: ['navigation'] };
+	const selection = { runId: session.id, checkId: 'navigation:/', sourceUrl, section: 'header' };
+	const check = { id: selection.checkId, page: sourceUrl, state: 'inconclusive', unit: 'navigation', navigation: selection };
+	const controller = new AbortController();
+	const clicks = [], arrivals = [], shots = [], jobs = [];
+	let expired = false;
+	const openPage = async () => {
+		const page = await instance.newPage();
+		await page.route('**/*', async route => {
+			const url = route.request().url();
+			const html = body => route.fulfill({ contentType: 'text/html', body });
+			if (url === sourceUrl) return html('<header><a href="/home/">Home</a><a href="/solutions/">Solutions</a></header>'
+				+ '<main><a href="/a/">A</a><a href="/b/">B</a><a href="/c/">C</a></main>');
+			if (url === dest) {
+				arrivals.push(url);
+				await delay(1150);
+				if (page.isClosed()) return;
+				if (mode === 'failed request') return route.abort('connectionreset');
+				if (mode === '404') return route.fulfill({ status: 404, contentType: 'text/html', body: '<title>Solutions</title><h1>Solutions</h1>' });
+				if (mode === 'redirect') return route.fulfill({ status: 302, headers: { location: origin + '/other/' } });
+			}
+			return html(url.endsWith('/home/') ? '<title>Home</title><h1>Home</h1>' : '<title>Solutions</title><h1>Solutions</h1>');
+		});
+		return { page };
+	};
+	const browser = {
+		openPage, goto: (page, url) => page.goto(url), inScope: url => new URL(url).origin === origin,
+		interact: fn => fn(),
+		activate: async link => {
+			const href = await link.getAttribute('href');
+			clicks.push(href);
+			if (href === '/home/') return link.click();
+			try { await link.click({ timeout: 650 }); }
+			catch (error) {
+				expired = error.name === 'TimeoutError';
+				if (mode === 'abort') setTimeout(() => controller.abort(), 80);
+				if (mode === 'stale') setTimeout(() => { session.id = 'another'; }, 80);
+				throw error;
+			}
+		}
+	};
+	const navigate = navigationAdapter({ browser, request: {}, isSignInPage: async () => mode === 'login' && expired,
+		save: async (bytes, label, meta) => { assert.ok(bytes?.length); shots.push(meta.controlIndex); return 'shot-' + meta.controlIndex; },
+		deferNavigation: job => jobs.push({ ...job, check }) });
+	const { page } = await openPage();
+	await page.goto(sourceUrl);
+	await navigate(selection, { page, deadline: Date.now() + 10000, signal: controller.signal });
+	await page.close();
+	assert.equal(jobs[0].pending[0].href, dest);
+	const options = { jobs, session, browser, signal: controller.signal, parallel: 1, deadline: Date.now() + 10000,
+		takeMore: () => clicks.length < 2, update: (_, snapshot) => { check.navigation = snapshot; } };
+	await finishNavigation(options);
+	assert.ok(expired, 'the document must still be pending when the click times out');
+	assert.deepEqual(clicks, ['/home/', '/solutions/']);
+	assert.deepEqual(arrivals, [dest]);
+	assert.equal(jobs[0].pending.length, 3);
+	assert.ok(!jobs[0].pending.some(link => link.href === dest));
+	return { outcome: check.navigation.controls?.[1], shots };
+}
+
+test('a widget inserted after inventory rebinds only a unique unchanged link before dispatch', async t => {
+	const instance = await chromium.launch();
+	t.after(() => instance.close());
+	const sourceUrl = 'https://fixture.test/';
+	for (const mode of ['shift', 'duplicate', 'different destination']) {
+		const page = await instance.newPage();
+		await page.route('**/*', route => route.fulfill({ contentType: 'text/html',
+			body: route.request().url() === sourceUrl ? '<header><a href="/solutions">Solutions</a></header>' : '<title>Solutions</title><h1>Solutions</h1>' }));
+		await page.goto(sourceUrl);
+		let clicks = 0;
+		const browser = { inScope: () => true, interact: fn => fn(), settle: async () => {},
+			activate: async link => { clicks++; assert.equal(await link.getAttribute('href'), '/solutions'); await link.click(); } };
+		const nav = navigationAdapter({ browser, request: {}, save: async () => 'shot', isSignInPage: async () => false,
+			dialogProof: async p => { await p.evaluate(mode => {
+				const header = document.querySelector('header');
+				if (header.querySelector('a[href="/promo"]')) return;
+				if (mode === 'duplicate') header.append(header.firstChild.cloneNode(true));
+				if (mode === 'different destination') header.firstChild.href = '/other';
+				header.insertAdjacentHTML('afterbegin', '<a href="/promo">Promo</a>');
+			}, mode); } });
+		const outcome = await nav({ runId: 'late', checkId: 'navigation:/', sourceUrl, section: 'header' },
+			{ page, deadline: Date.now() + 5000, signal: new AbortController().signal });
+		assert.equal(clicks, mode === 'shift' ? 1 : 0);
+		assert.equal(outcome.verdict, clicks ? 'passed' : 'inconclusive');
+		if (clicks) assert.equal(outcome.controls[0].currentIndex, 1);
+		await page.close();
+	}
+});
+
+test('a late main document after click timeout keeps its own status, heading and evidence with one press', async t => {
+	const { outcome, shots } = await fixture(t, 'late');
+	assert.equal(outcome.verdict, 'passed');
+	assert.equal(outcome.actual, '/solutions/');
+	assert.equal(outcome.status, 200);
+	assert.equal(outcome.heading, 'Solutions');
+	assert.equal(outcome.artifactId, 'shot-1');
+	assert.deepEqual(shots, [0, 1]);
+});
+
+test('a matching heading on a late 404 preserves the observed HTTP status without earning a pass', async t => {
+	const { outcome, shots } = await fixture(t, '404');
+	assert.equal(outcome.verdict, 'inconclusive');
+	assert.equal(outcome.actual, '/solutions/');
+	assert.equal(outcome.status, 404);
+	assert.deepEqual(shots, [0, 1]);
+});
+
+for (const mode of ['redirect', 'login', 'abort', 'stale', 'failed request']) {
+	test('a late document cannot earn credit after ' + mode, async t => {
+		const { outcome, shots } = await fixture(t, mode);
+		if (mode === 'abort' || mode === 'stale') assert.equal(outcome, undefined);
+		else assert.equal(outcome.verdict, 'inconclusive');
+		assert.deepEqual(shots, [0]);
+	});
+}

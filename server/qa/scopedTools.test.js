@@ -147,6 +147,25 @@ test('a summary cannot undercount unresolved checks after a partial navigation r
 	assert.equal(await review('6 navigation checks were inconclusive.'), '6 navigation checks were inconclusive.');
 });
 
+test('recorded browser outcomes need only one compact request for optional guidance', async () => {
+	let calls = 0;
+	const models = { reasonerAvailable: () => true, json: async (messages, options) => {
+		calls++;
+		assert.equal(options.singleAttempt, true);
+		assert.ok(options.maxTokens < 3000);
+		assert.doesNotMatch(messages[1].content, /unused detail/);
+		assert.match(messages[1].content, /Example issue/);
+		assert.match(messages[1].content, /verification step per index/);
+		assert.doesNotMatch(messages[1].content, /Recorded check outcomes by unit/);
+		return { fixes: [{ index: 0, fix: 'Check the destination' }] };
+	} };
+	const result = await refineWithReasoner({ models, target: url, findings: [{ title: 'Example issue', actual: 'Missing' }],
+		checks: [{ unit: 'navigation', state: 'passed', navigation: { controls: [{ actual: '/' }] } }],
+		limitations: [{ message: 'unused detail' }] });
+	assert.equal(calls, 1);
+	assert.equal(result.fixes.get(0), 'Check the destination');
+});
+
 test('the report distinguishes link clicks from distinct URL requests', async () => {
 	const coverage = { navigationClicks: 4, linksChecked: 3 };
 	const checks = [{ unit: 'navigation', state: 'inconclusive' }];

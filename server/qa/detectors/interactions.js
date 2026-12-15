@@ -17,6 +17,7 @@ import { checkStuckLoaders, findClickBlockers, clickBlockerCandidates } from './
 import { snapshotPage, diffSnapshots, openChangeCandidates, closeChangeCandidates } from './domChange.js';
 import { candidate } from '../findings.js';
 import { domHealth, DOM_FIX } from './dom.js';
+import { waitForLateDialog } from '../lateDialog.js';
 import { revealInLayout } from '../viewportAlign.js';
 
 // Sign-in-with buttons hand off to another site; QASE blocks that navigation, so
@@ -46,47 +47,73 @@ export const MOTION_FIX = {
 };
 
 /** Marks and returns toggle-like controls in priority order. */
-async function findTriggers(page, limit) {
-	return page.evaluate(({ limit, destructive, handoff }) => {
+async function findTriggers(page, limit, target, verifyOnly = false) {
+	return page.evaluate(({ limit, destructive, handoff, target, verifyOnly }) => {
 		const destructiveRe = new RegExp(destructive, 'i');
 		const handoffRe = new RegExp(handoff, 'i');
 		const visible = element => {
 			const r = element.getBoundingClientRect();
 			const s = getComputedStyle(element);
-			return r.width > 4 && r.height > 4 && s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05 && r.bottom > 0 && r.top < document.documentElement.scrollHeight;
+			return r.width > 4 && r.height > 4 && s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05 && (target || r.bottom > 0) && r.top < document.documentElement.scrollHeight;
 		};
-		const name = element => String(element.getAttribute('aria-label') || element.innerText || element.title || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+		const name = element => String(element.getAttribute('aria-label') || element.innerText || element.title || '').replace(/\s+/g, ' ').trim();
 		const pool = new Map();
 		const score = (element, value) => { if (!pool.has(element) || pool.get(element) < value) pool.set(element, value); };
 		for (const element of document.querySelectorAll('[aria-expanded],[aria-haspopup]:not([aria-haspopup=false])')) score(element, 10);
 		for (const element of document.querySelectorAll('summary,[role=tab],[data-toggle],[data-bs-toggle],[data-toggle-target],[aria-controls]')) score(element, 8);
 		for (const element of document.querySelectorAll('button,[role=button]')) {
-			const text = name(element) + ' ' + (element.className?.toString?.() ?? '') + ' ' + (element.id ?? '');
+			const text = name(element).slice(0, 60) + ' ' + (element.className?.toString?.() ?? '') + ' ' + (element.id ?? '');
 			if (/menu|nav|hamburger|burger|toggle|more|options|filter|sort|expand|collapse|show|open|close|dropdown|accordion|faq|tab|☰|⋮|…/i.test(text)) score(element, 6);
 			else if (!element.closest('form')) score(element, 3);
 		}
 		const out = [];
+		// The limit selects the original plan. A later lookup must also see
+		// duplicates and shifted matches beyond the last planned position.
+		let match;
+		if (!target) for (const marked of document.querySelectorAll('[data-qase-trigger]')) marked.removeAttribute('data-qase-trigger');
 		for (const [element, value] of [...pool].sort((a, b) => b[1] - a[1])) {
-			if (out.length >= limit) break;
+			if (!target && out.length >= limit) break;
+			const tag = element.tagName.toLowerCase();
+			const fullName = name(element);
+			if (target && (tag !== target.tag || fullName !== target.fullName)) continue;
 			if (!visible(element)) continue;
-			if (element.closest('form') && (element.type === 'submit' || element.matches('form button:not([type])'))) continue;
+			if ((element.form || element.closest('form')) && (element.type === 'submit' || element.type === 'reset' || element.matches('form button:not([type])'))) continue;
 			if (element.tagName === 'A' && element.getAttribute('href') && !element.getAttribute('href').startsWith('#') && !element.hasAttribute('aria-expanded') && !element.hasAttribute('aria-haspopup')) continue;
-			if (destructiveRe.test(name(element))) continue;
-			if (handoffRe.test(name(element)) || element.closest('a[target=_blank]')) continue;
+			if (destructiveRe.test(fullName)) continue;
+			if (handoffRe.test(fullName) || element.closest('a[target=_blank]')) continue;
 			if (element.disabled || element.getAttribute('aria-disabled') === 'true') continue;
-			const id = `t${out.length}`;
-			element.setAttribute('data-qase-trigger', id);
-			out.push({ id, label: name(element) || element.tagName.toLowerCase(), tag: element.tagName.toLowerCase(), expanded: element.getAttribute('aria-expanded'), controls: element.getAttribute('aria-controls'), priority: value,
-				selector: element.id ? `#${element.id}` : `${element.tagName.toLowerCase()}${element.className && typeof element.className === 'string' && element.className.trim() ? '.' + element.className.trim().split(/\s+/).slice(0, 2).join('.') : ''}` });
+			const id = target?.id ?? `t${out.length}`;
+			const selector = element.id ? `#${element.id}` : `${tag}${element.className && typeof element.className === 'string' && element.className.trim() ? '.' + element.className.trim().split(/\s+/).slice(0, 2).join('.') : ''}`;
+			const scope = element.parentElement?.closest('[id]')?.id ?? null;
+			const state = ['role', 'type', 'href', 'aria-selected', 'aria-pressed', 'aria-haspopup', 'popovertarget',
+				'data-toggle', 'data-bs-toggle', 'data-toggle-target', 'data-bs-target', 'form', 'formaction'].map(attr => element.getAttribute(attr));
+			const item = { id, label: fullName.slice(0, 60) || tag, fullName, tag, expanded: element.getAttribute('aria-expanded'),
+				controls: element.getAttribute('aria-controls'), priority: value, selector, scope, state };
+			if (target) {
+				if (JSON.stringify(item) !== JSON.stringify(target)) continue;
+				if (match) return [];
+				match = element;
+			} else element.setAttribute('data-qase-trigger', id);
+			out.push(item);
+		}
+		if (match) {
+			const markers = document.querySelectorAll(`[data-qase-trigger="${target.id}"]`);
+			if (verifyOnly) {
+				if (markers.length !== 1 || markers[0] !== match || window.__qaseInteraction?.trigger !== match) return [];
+			} else if (markers.length !== 1 || markers[0] !== match) {
+				for (const el of markers) el.removeAttribute('data-qase-trigger');
+				match.setAttribute('data-qase-trigger', target.id);
+			}
 		}
 		return out;
-	}, { limit, destructive: DESTRUCTIVE.source, handoff: HANDOFF.source }).catch(() => []);
+	}, { limit, target, verifyOnly, destructive: DESTRUCTIVE.source, handoff: HANDOFF.source }).catch(() => []);
 }
 
 /** Records the pre-interaction state inside the page. */
-async function arm(page, id) {
-	return page.evaluate(id => {
+async function arm(page, id, readOnlyPublic = false, following = false) {
+	return page.evaluate(({ id, readOnlyPublic, following }) => {
 		const trigger = document.querySelector(`[data-qase-trigger="${id}"]`);
+		if (!trigger) return false;
 		const visibleNow = new WeakSet();
 		const positions = [];
 		for (const element of document.body.querySelectorAll('*')) {
@@ -96,7 +123,59 @@ async function arm(page, id) {
 				if (positions.length < 250 && r.top >= 0 && r.top < innerHeight && element.children.length === 0 && !trigger?.contains(element)) positions.push({ element, top: r.top, left: r.left });
 			}
 		}
-		const record = { visibleNow, positions, mutations: 0, events: [], frames: [], url: location.href, scrollWidth: document.documentElement.clientWidth, start: performance.now() };
+		const record = { trigger, visibleNow, positions, mutations: 0, events: [], frames: [], url: location.href, scrollWidth: document.documentElement.clientWidth, start: performance.now() };
+		// Some FAQ rows have no ID or expanded attribute. Only consider a
+		// standalone question button paired with an existing, text-only answer.
+		// Keep the answer in memory for comparison, never in the report.
+		const row = trigger.parentElement;
+		const answer = trigger.nextElementSibling;
+		if (readOnlyPublic && row?.matches('.faq-item,.accordion-item,[data-faq],[data-accordion-item]')
+			&& answer?.matches('p,div,section')) {
+			const stateOf = (trigger, row, answer) => {
+				if (!trigger.isConnected || trigger.parentElement !== row || trigger.nextElementSibling !== answer
+					|| row.children.length !== 2 || !trigger.matches('button[type="button"]') || trigger.form
+					|| trigger.closest('form,a,[contenteditable]') || trigger.matches('[form],[formaction],[aria-haspopup],[popovertarget],[command],[data-action]')
+					|| !trigger.innerText.trim() || !answer.textContent.trim() || answer.childElementCount
+					|| answer.matches('[tabindex],[contenteditable],[onclick]')) return;
+				const rect = answer.getBoundingClientRect();
+				const style = getComputedStyle(answer);
+				const open = rect.width > 0 && rect.height > 0 && style.visibility === 'visible' && Number(style.opacity) > 0.05;
+				if (!open && style.display !== 'none' && !answer.hidden) return;
+				if (trigger.matches('[aria-expanded],[aria-controls]') || answer.hasAttribute('role')) {
+					if (!trigger.id || !answer.id || trigger.getAttribute('aria-controls') !== answer.id
+						|| trigger.getAttribute('aria-expanded') !== String(open) || answer.getAttribute('role') !== 'region'
+						|| answer.getAttribute('aria-labelledby') !== trigger.id
+						|| [trigger, answer].some(el => document.querySelectorAll('#' + CSS.escape(el.id)).length !== 1)) return;
+				}
+				const identity = JSON.stringify([row.id, row.getAttribute('data-faq'), trigger.innerText.trim(),
+					answer.tagName, answer.id, answer.textContent.trim()]);
+				return { identity, open };
+			};
+			record.faqState = () => stateOf(trigger, row, answer);
+			// Keep the original nodes and answer states in this document only.
+			// Later rows must still be untouched, closed siblings of this question.
+			record.siblings = following ? window.__qaseFaqSequence?.siblings : new Map();
+			if (!following && row.parentElement.childElementCount <= 100 && record.faqState()) {
+				for (const sibling of row.parentElement.children) {
+					const button = sibling.firstElementChild;
+					const panel = button?.nextElementSibling;
+					if (!sibling.matches('.faq-item,.accordion-item,[data-faq],[data-accordion-item]')
+						|| !panel?.matches('p,div,section')) continue;
+					const state = stateOf(button, sibling, panel);
+					if (state && !state.open) record.siblings.set(button, { panel, sibling, group: row.parentElement, identity: state.identity });
+				}
+			}
+			record.canFollow = button => {
+				const saved = record.siblings?.get(button);
+				const sibling = button?.parentElement;
+				if (!saved || sibling !== saved.sibling || sibling?.parentElement !== saved.group || saved.group !== row.parentElement
+					|| document.querySelector('dialog[open],[aria-modal=true],:popover-open')) return false;
+				const state = stateOf(button, sibling, saved.panel);
+				return state && !state.open && state.identity === saved.identity;
+			};
+		}
+		delete window.__qaseFaqSequence;
+		if (following && !record.canFollow?.(trigger)) return false;
 		// Time the response of the panel this control actually opens. A progress
 		// bar or a looping illustration may run for seconds after the UI is ready.
 		const panelIds = (trigger?.getAttribute('aria-controls') || trigger?.getAttribute('popovertarget') || '').split(/\s+/).filter(Boolean);
@@ -110,13 +189,125 @@ async function arm(page, id) {
 			}
 			return true;
 		};
+		// Only allow a second timing sample for an identified public disclosure.
+		// Recheck the exact panel and its purpose on both sides of the click.
+		const standalone = readOnlyPublic && trigger.matches('button[type="button"]') && !trigger.form
+			&& !trigger.closest('form,a,[contenteditable]') && !trigger.matches('[form],[formaction],[data-action],[command]');
+		const panel = standalone && panelIds.length === 1 && trigger.id && panels()[0];
+		if (panel && trigger.getAttribute('aria-controls') === panel.id && !displayed(panel)
+			&& trigger.getAttribute('aria-expanded') === 'false') {
+			const identify = open => {
+				if (panels()[0] !== panel || trigger.getAttribute('aria-expanded') !== String(open)
+					|| displayed(panel) !== open || trigger.form || trigger.closest('form,a,[contenteditable]')
+					|| trigger.matches('[form],[formaction],[data-action],[command]')
+					|| ![trigger, panel].every(el => el.isConnected && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1)) return;
+				const label = panel.getAttribute('aria-label')?.trim();
+				if (panel.matches('[role="dialog"]') && label && panel.hidden !== open)
+					return JSON.stringify(['dialog', trigger.id, panel.id, label]);
+				if (!/^(?:open )?(?:main |navigation )?menu$/i.test((trigger.getAttribute('aria-label') || trigger.innerText).trim())
+					|| panel.querySelector('form,input,textarea,select,[contenteditable]')) return;
+				const links = [...panel.querySelectorAll('a[href]')].filter(a => a.origin === location.origin);
+				const paths = [...new Set(links.map(a => a.pathname))];
+				if (paths.length >= 2 && paths.length <= 40 && (!open || links.some(displayed)))
+					return JSON.stringify(['menu', trigger.id, panel.id, paths]);
+			};
+			record.closedKey = () => identify(false);
+			record.disclosureKey = record.closedKey();
+			record.disclosureOpen = () => record.disclosureKey && identify(true) === record.disclosureKey;
+		}
+		// An already active category can re-render the list without changing
+		// aria-pressed. Require a change to the cards and verify their visibility.
+		const group = standalone && trigger.closest('[role="group"][aria-label]');
+		if (group && /filter/i.test(group.getAttribute('aria-label')) && trigger.dataset.cat) {
+			const buttons = [...group.querySelectorAll('button[data-cat][aria-pressed]')];
+			const categories = new Set(buttons.map(el => el.dataset.cat));
+			const items = [...document.querySelectorAll('a[href][data-cat]')];
+			if (buttons.includes(trigger) && buttons.length === categories.size && items.length >= 2 && items.length <= 100
+				&& items.every(el => el.parentElement === items[0].parentElement && categories.has(el.dataset.cat))) {
+				const category = trigger.dataset.cat;
+				const expected = items.filter(el => /^all$/i.test(category) || el.dataset.cat === category);
+				record.filter = () => {
+					if (trigger.dataset.cat !== category || !trigger.isConnected || !expected.length
+						|| !buttons.every(el => el.isConnected && el.getAttribute('aria-pressed') === String(el === trigger))
+						|| document.querySelectorAll('a[href][data-cat]').length !== items.length) return;
+					for (const el of items) {
+						if (!el.isConnected) return;
+						const visible = !el.hidden && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+							&& el.getClientRects().length > 0;
+						if (visible !== expected.includes(el)) return;
+					}
+					return expected.length + ' of ' + items.length;
+				};
+				record.cardSet = new Set(items);
+			}
+		}
 		record.onClick = event => {
 			if (!trigger?.contains(event.target)) return;
+			// A rotating banner elsewhere on the page is not evidence that
+			// this button responded. Read only this control and its own panel.
+			const states = ['aria-expanded', 'aria-pressed', 'aria-selected'];
+			const before = states.map(key => trigger.getAttribute(key));
+			const hiddenPanels = panels().filter(panel => !displayed(panel));
+			// Some step selectors expand their description inside the button.
+			// Tie the new text to this click, not a later rotation elsewhere.
+			if (readOnlyPublic && trigger.matches('button') && !trigger.form && !trigger.closest('form,a,[contenteditable]')
+				&& !trigger.matches('[form],[formaction],[data-action],[command]') && row?.id && displayed(trigger)) {
+				const group = [...row.children];
+				const slot = group.indexOf(trigger);
+				const text = el => el?.innerText?.trim().replace(/\s+/g, ' ') ?? '';
+				const original = text(trigger);
+				if (slot >= 0 && original.length >= 4 && group.length >= 2 && group.length <= 20
+					&& group.every(el => el.matches('button') && !el.form)
+					&& group.filter(el => text(el) === original).length === 1) {
+					const expanded = () => {
+						const node = row.children[slot];
+						if (!row.isConnected || row.children.length !== group.length || !node?.matches('button')
+							|| node.form || !displayed(node) || node.closest('form,a,[contenteditable]')) return;
+						const current = text(node);
+						if (!current.startsWith(original + ' ') || current.slice(original.length).trim().split(/\s+/).length < 3) return;
+						if ([...row.children].filter(el => text(el).startsWith(original + ' ')).length !== 1) return;
+						return current;
+					};
+					// Sample during this click's bubble phase. A timer-driven
+					// rotation, even one frame later, cannot grant credit.
+					const afterClick = dispatched => {
+						if (dispatched !== event) return;
+						const response = expanded();
+						if (response) record.inlineExpanded = () => expanded() === response;
+					};
+					window.addEventListener('click', afterClick, { once: true });
+					setTimeout(() => window.removeEventListener('click', afterClick), 0);
+				}
+			}
+			record.localResponse = () => trigger.isConnected && (
+				states.some((key, i) => /^(true|false)$/.test(before[i]) && trigger.getAttribute(key) === String(before[i] !== 'true'))
+				|| hiddenPanels.some(panel => panel.isConnected && displayed(panel)));
+			record.faqBefore = record.faqState?.();
+			record.copyButton = standalone && /^copy$/i.test(trigger.innerText.trim()) && displayed(trigger);
+			// Theme switches may leave the button unchanged. Require the theme
+			// marker and both computed colors to change on the same page.
+			if (standalone && /^(?:toggle|switch) (?:colou?r )?theme$/i.test((trigger.getAttribute('aria-label') || trigger.innerText).trim())) {
+				const root = [document.body, document.documentElement].find(node => /^(dark|light)$/.test(node.dataset.theme));
+				if (root) {
+					const from = root.dataset.theme, to = from === 'dark' ? 'light' : 'dark';
+					const { color, backgroundColor } = getComputedStyle(document.body);
+					record.theme = () => {
+						const painted = getComputedStyle(document.body);
+						if (root.isConnected && trigger.isConnected && root.dataset.theme === to
+							&& painted.color !== color && painted.backgroundColor !== backgroundColor) return from + ' to ' + to;
+					};
+				}
+			}
+			record.wasActive = trigger.getAttribute('aria-pressed') === 'true';
 			record.clickedAt = performance.now();
 			record.waitingForPanel = panelIds.length > 0 && !panels().some(displayed);
 		};
 		document.addEventListener('click', record.onClick, true);
-		record.observer = new MutationObserver(list => { record.mutations += list.length; });
+		record.observer = new MutationObserver(list => {
+			record.mutations += list.length;
+			if (record.cardSet && record.clickedAt != null && list.some(m => record.cardSet.has(m.target)
+				&& ['class', 'hidden', 'style'].includes(m.attributeName))) record.cardsUpdated = true;
+		});
 		record.observer.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
 		const describe = node => node?.nodeType === 1 ? `${node.tagName.toLowerCase()}${node.id ? '#' + node.id : ''}${node.classList?.length ? '.' + [...node.classList].slice(0, 2).join('.') : ''}` : '';
 		const active = new Set();
@@ -128,6 +319,7 @@ async function arm(page, id) {
 			const key = describe(event.target) + ':' + (event.propertyName || event.animationName);
 			if (event.type.endsWith('start') && s && (event.propertyName || s.animationIterationCount !== 'infinite')
 				&& !/spin|spinner|loader|loading|progress|skeleton|shimmer|pulse/i.test(key)) active.add(key);
+			if (document.hidden && active.size) record.interrupted = true;
 			if (event.type.endsWith('end') || event.type.endsWith('cancel')) active.delete(key);
 			record.events.push({ type: event.type, panelAnimation, property: event.propertyName, name: event.animationName, target: describe(event.target), t: Math.round(performance.now() - record.start),
 				duration: s ? (event.type.startsWith('transition') ? s.transitionDuration : s.animationDuration) : undefined, iterations: s?.animationIterationCount });
@@ -136,10 +328,20 @@ async function arm(page, id) {
 		for (const type of record.types) document.addEventListener(type, record.listener, true);
 		let last = performance.now();
 		let measuring = false;
+		// Some engines suspend frame callbacks while a tab is hidden. A
+		// before/after pair can span the pause even if both ticks were visible.
+		record.visibilityChanged = () => {
+			if (document.hidden && (measuring || active.size)) record.interrupted = true;
+			measuring = false;
+		};
+		document.addEventListener('visibilitychange', record.visibilityChanged);
 		const tick = now => {
 			if (record.stopped) return;
+			if (record.copyButton && !record.copied && !document.hidden && trigger.isConnected
+				&& /^copied[!.]?$/i.test(trigger.innerText.trim()) && displayed(trigger)) record.copied = true;
 			// Only intervals starting inside the control's own animation count.
 			// Ignore pre-click scrolling, background tabs and post-animation work.
+			if (document.hidden && active.size) record.interrupted = true;
 			if (measuring && !document.hidden && record.frames.length < 400) record.frames.push(now - last);
 			measuring = active.size > 0 && !document.hidden;
 			if (record.waitingForPanel) {
@@ -151,17 +353,18 @@ async function arm(page, id) {
 		};
 		requestAnimationFrame(tick);
 		window.__qaseInteraction = record;
-		return Boolean(trigger);
-	}, id).catch(() => false);
+		return true;
+	}, { id, readOnlyPublic, following }).catch(() => false);
 }
 
 /** Evaluates the post-interaction state. */
-async function inspect(page, id) {
-	return page.evaluate(id => {
+async function inspect(page, id, moreControls = false) {
+	return page.evaluate(({ id, moreControls }) => {
 		const record = window.__qaseInteraction;
 		if (!record) return null;
 		record.stopped = true;
 		record.observer.disconnect();
+		document.removeEventListener('visibilitychange', record.visibilityChanged);
 		document.removeEventListener('click', record.onClick, true);
 		for (const type of record.types) document.removeEventListener(type, record.listener, true);
 		const trigger = document.querySelector(`[data-qase-trigger="${id}"]`);
@@ -186,13 +389,23 @@ async function inspect(page, id) {
 		}
 		const main = regions.sort((a, b) => b.getBoundingClientRect().width * b.getBoundingClientRect().height - a.getBoundingClientRect().width * a.getBoundingClientRect().height)[0];
 		const result = {
-			url: location.href, navigated: location.href !== record.url, mutations: record.mutations,
+			url: location.href, navigated: location.href !== record.url, mutations: record.mutations, clicked: record.clickedAt != null,
+			localResponse: record.localResponse?.() === true, inlineExpanded: record.inlineExpanded?.() === true,
+			disclosureKey: record.disclosureOpen?.() ? record.disclosureKey : undefined,
+			copied: record.copied === true,
+			theme: record.theme?.(),
+			filter: record.filter ? ((!record.wasActive || record.cardsUpdated) && record.filter()) || false : undefined,
 			expandedAfter: trigger?.getAttribute('aria-expanded'), triggerPresent: Boolean(trigger),
 			region: region ? { x: Math.round(region.left + scrollX), y: Math.round(region.top + scrollY), width: Math.round(region.width), height: Math.round(region.height), left: region.left, right: region.right, top: region.top, bottom: region.bottom } : null,
 			regionSelector: describe(main), regionText: (main?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 80),
-			events: record.events, frames: record.frames, hiddenMs: record.hiddenMs ?? 0
+			events: record.events, frames: record.frames, interrupted: record.interrupted, hiddenMs: record.hiddenMs ?? 0
 		};
 		if (main) {
+			// A generic selector like "button" would exclude every other
+			// button from the after snapshot and falsely report them missing.
+			document.querySelectorAll('[data-qase-open-panel]').forEach(el => el.removeAttribute('data-qase-open-panel'));
+			main.setAttribute('data-qase-open-panel', id);
+			result.panelMatch = '[data-qase-open-panel="' + id + '"]';
 			const s = getComputedStyle(main);
 			result.position = s.position;
 			result.opacity = Number(s.opacity);
@@ -231,10 +444,17 @@ async function inspect(page, id) {
 			if (Math.abs(r.top - item.top) < 2) horizontal = Math.max(horizontal, Math.abs(r.left - item.left));
 		}
 		result.horizontalShift = Math.round(horizontal);
+		const faqAfter = record.faqState?.();
+		if (record.faqBefore && faqAfter?.identity === record.faqBefore.identity && faqAfter.open !== record.faqBefore.open) {
+			result.faqToggle = record.faqBefore;
+			if (moreControls && record.siblings?.size) {
+				window.__qaseFaqSequence = { siblings: record.siblings, canFollow: record.canFollow };
+			}
+		}
 		result.clientWidthChange = document.documentElement.clientWidth - record.scrollWidth;
 		delete window.__qaseInteraction;
 		return result;
-	}, id).catch(() => null);
+	}, { id, moreControls }).catch(() => null);
 }
 
 const seconds = value => {
@@ -249,32 +469,81 @@ export function frameTiming(frames) {
 	return { count: frames.length, slow, worst: Math.round(worst), suspect: slow >= 4 || worst > 150 };
 }
 
-// Repeat only a known disclosure, from its original closed state. Never
-// replay arbitrary buttons, links, submissions or a changed control.
-async function remeasure(page, trigger, browser, reload, url, limit, deadline) {
-	if (trigger.tag !== 'button' || trigger.expanded !== 'false' || !trigger.selector.startsWith('#')
+function animationStarts(events) {
+	return events.filter(event => (event.type === 'transitionrun' || event.type === 'animationstart')
+		&& event.iterations !== 'infinite' && !SPINNER.test(`${event.target} ${event.name ?? ''}`));
+}
+
+function animationSignature(starts) {
+	return JSON.stringify(starts.map(event => [event.target, event.type, event.property, event.name]).sort());
+}
+
+// A local state change can still be measured when only third-party
+// telemetry was refused. A single other refusal invalidates the sample.
+function canMeasureToggle(before, after, localChange) {
+	if (after.offsite_navigation !== before.offsite_navigation || after.policy !== before.policy) return false;
+	if (after.write_blocked === before.write_blocked) return true;
+	const pixels = (after.blockedPixelPosts ?? 0) - (before.blockedPixelPosts ?? 0);
+	const analytics = (after.blockedAnalyticsPosts ?? 0) - (before.blockedAnalyticsPosts ?? 0);
+	return Boolean(localChange) && pixels + analytics > 0 && after.write_blocked - before.write_blocked === pixels + analytics;
+}
+
+// Repeat only a known disclosure from its original state. A public FAQ
+// must already have demonstrated a real change in its paired answer.
+async function remeasure(page, { trigger, faqToggle, disclosureKey, signature }, browser, reload, url, limit, deadline) {
+	const closedDisclosure = trigger.expanded === 'false' && trigger.selector.startsWith('#');
+	if (trigger.tag !== 'button' || !(closedDisclosure || faqToggle)
 		|| Date.now() + 5000 >= deadline) return;
 	await reload();
 	if (page.url() !== url || Date.now() + 3000 >= deadline) return;
-	const matches = (await findTriggers(page, limit + 12)).filter(t => t.selector === trigger.selector
-		&& t.label === trigger.label && t.controls === trigger.controls && t.expanded === 'false' && t.tag === 'button');
-	if (matches.length !== 1) return;
-	const id = matches[0].id;
+	// A public widget may mount after the document becomes ready. Wait for
+	// the exact original control, never retry a click or extend the deadline.
+	const until = Math.min(deadline - 2500, Date.now() + 1500);
+	let matches = await findTriggers(page, limit, trigger);
+	while (disclosureKey && !matches.length && page.url() === url && Date.now() < until) {
+		await page.waitForTimeout(Math.max(0, Math.min(120, until - Date.now())));
+		matches = await findTriggers(page, limit, trigger);
+	}
+	if (matches.length !== 1 || page.url() !== url || Date.now() + 2000 >= deadline) return;
+	const id = trigger.id;
 	const control = page.locator('[data-qase-trigger="' + id + '"]');
-	if (!await control.evaluate(el => !el.form && !el.closest('form,a,[contenteditable=true]') && !el.hasAttribute('formaction')
+	// Recheck the original state after any scroll-driven render.
+	await control.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }), undefined, { timeout: 1500 });
+	await page.waitForTimeout(300);
+	if (page.url() !== url || Date.now() + 2000 >= deadline) return;
+	if (!(await findTriggers(page, limit, trigger)).length) return;
+	if (closedDisclosure && !await control.evaluate(el => !el.form && !el.closest('form,a,[contenteditable=true]') && !el.hasAttribute('formaction')
 		&& el.getAttribute('aria-expanded') === 'false' && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1)) return;
-	const before = browser.blocked?.() ?? {};
-	if (!await arm(page, id)) return;
-	await browser.interact(async () => {
+	const before = browser.blocked?.(page) ?? {};
+	const result = await browser.interact(async () => {
+		if (page.url() !== url || Date.now() + 1500 >= deadline || !await arm(page, id, Boolean(faqToggle || disclosureKey))) return;
+		if (!(await findTriggers(page, limit, trigger, true)).length || page.url() !== url || Date.now() + 1500 >= deadline) return inspect(page, id);
+		if (disclosureKey && !await sameClosedDisclosure(control, disclosureKey)) return inspect(page, id);
+		if (faqToggle && !await control.evaluate((el, expected) => {
+			const record = window.__qaseInteraction;
+			const current = record?.faqState?.();
+			return record?.trigger === el && current?.identity === expected.identity && current.open === expected.open;
+		}, faqToggle, { timeout: 1000 })) return inspect(page, id);
 		if (browser.activate) await browser.activate(control, { timeout: 2000 });
 		else await control.click({ timeout: 2000 });
 		await page.waitForTimeout(1500);
-	});
-	const result = await inspect(page, id);
-	const after = browser.blocked?.() ?? {};
-	if (page.url() !== url || result?.expandedAfter !== 'true' || !result.frames.length
-		|| after.write_blocked !== before.write_blocked || after.offsite_navigation !== before.offsite_navigation) return;
+		return inspect(page, id);
+	}, { measureAnimation: true });
+	const after = browser.blocked?.(page) ?? {};
+	if (page.url() !== url || !result?.clicked || result.interrupted || !result.frames.length || result.navigated
+		|| (disclosureKey && result.disclosureKey !== disclosureKey)
+		|| !canMeasureToggle(before, after, faqToggle || disclosureKey) || animationSignature(animationStarts(result.events)) !== signature) return;
+	if (faqToggle) {
+		if (result.faqToggle?.identity !== faqToggle.identity || result.faqToggle.open !== faqToggle.open) return;
+	} else if (result.expandedAfter !== 'true') return;
 	return frameTiming(result.frames);
+}
+
+function sameClosedDisclosure(control, key) {
+	return control.evaluate((el, key) => {
+		const record = window.__qaseInteraction;
+		return record?.trigger === el && record.disclosureKey === key && record.closedKey?.() === key;
+	}, key, { timeout: 1000 }).catch(() => false);
 }
 
 async function regionVisible(page, selector) {
@@ -294,65 +563,219 @@ async function regionVisible(page, selector) {
  * Tests the toggles on one page. `reload()` restores the base state.
  * Returns { candidates, tested, frames: [{label, bytes}] }.
  */
-export async function testInteractions(page, { url, viewport, browser, reload, save, limit = 8, deadline = Infinity, seen, loaders = true, touch = /mobile|tablet|phone|ipad|iphone|android/i.test(String(viewport)) }) {
+export async function testInteractions(page, options) {
+	const { url, viewport, seen, loaders = true, limit = 8, openPeer } = options;
+	const skip = new Set(seen ?? []);
+	// Preserve every slot for untested controls first. A known disclosure may
+	// fill a spare slot on another route only if the same panel is present.
+	const inventory = async tab => {
+		const all = await findTriggers(tab, limit + Math.min(skip.size, 12));
+		const fresh = all.filter(t => !skip.has(triggerKey(t)));
+		const shared = options.readOnlyPublic ? all.filter(t => skip.has(disclosureMarker(t)) && !skip.has(disclosureMarker(t, url))) : [];
+		return [...fresh, ...shared].slice(0, limit);
+	};
+	const initial = loaders ? await checkStuckLoaders(page, { url, viewport }).catch(() => []) : [];
+	const blockers = await findClickBlockers(page);
+	initial.push(...clickBlockerCandidates(blockers, { url, viewport }));
+	const originalUrl = page.url();
+	const scanStarted = Date.now();
+	let triggers = await inventory(page);
+	if (options.readOnlyPublic && triggers.length < limit && originalUrl === url) {
+		// Keep every original target. Only admit the specific disclosure that
+		// woke the scan, even if unrelated controls also appeared.
+		const late = await waitForLateDialog(page, url, options.deadline ?? Infinity, scanStarted);
+		if (late) {
+			const current = await inventory(page);
+			const extra = current.find(t => t.selector === '#' + late.id && t.controls === late.controls
+				&& t.expanded === 'false' && t.tag === 'button' && t.fullName === late.label);
+			if (extra && !triggers.some(t => t.selector === extra.selector)) {
+				triggers = [extra, ...triggers].map((t, i) => ({ ...t, id: 't' + i }));
+			}
+		}
+	}
+	const run = async (tab, reload, list, baseline, assigned) => {
+		options.browser?.setMeasuring?.(tab, true);
+		try {
+			return await exerciseControls(tab, { ...options, reload, originalUrl }, list, baseline, assigned);
+		} finally { options.browser?.setMeasuring?.(tab, false); }
+	};
+	// Only partition an identical inventory on another fresh public document.
+	// Never retry an action in the other tab if its outcome is unknown.
+	let peer;
+	try {
+		if (openPeer && triggers.length >= 6 && originalUrl === url && page.url() === url && new Set(triggers.map(triggerKey)).size === triggers.length) {
+			peer = await openPeer().catch(() => undefined);
+			if (peer && peer.page.url() === url) {
+				let other = await inventory(peer.page);
+				// Loading the second tab can give a deferred widget time to
+				// mount. Finalize the capped inventory before the first action.
+				// Never drop back to a shorter list or merge mismatched tabs.
+				if (options.readOnlyPublic && page.url() === url) {
+					const current = await inventory(page);
+					if (current.length >= triggers.length && current.some(t => t.expanded === 'false' && t.controls
+						&& !triggers.some(old => triggerKey(old) === triggerKey(t)))) {
+						triggers = current;
+						other = await inventory(peer.page);
+					}
+				}
+				if (page.url() === url && peer.page.url() === url && new Set(triggers.map(triggerKey)).size === triggers.length
+					&& JSON.stringify(other) === JSON.stringify(triggers)) {
+					const peerBlockers = await findClickBlockers(peer.page);
+					const batches = await Promise.allSettled([
+						run(page, options.reload, triggers, blockers, 0),
+						run(peer.page, peer.reload, other, peerBlockers, 1)
+					]);
+					const failed = batches.find(b => b.status === 'rejected');
+					if (failed) throw failed.reason;
+					const [a, b] = batches.map(batch => batch.value);
+					return { candidates: [...initial, ...a.candidates, ...b.candidates], tested: a.tested + b.tested,
+						filmstrips: [...a.filmstrips, ...b.filmstrips], timings: [...a.timings, ...b.timings],
+						timingGap: a.timingGap ?? b.timingGap ?? (a.tested + b.tested < triggers.length
+							? 'Some planned controls changed or could not be activated in their original state.' : undefined) };
+				}
+			}
+		}
+	} finally { if (peer) await peer.page.close().catch(() => {}); }
+	const result = await run(page, options.reload, triggers, blockers);
+	result.candidates.unshift(...initial);
+	return result;
+}
+
+const triggerKey = trigger => `${trigger.label}|${trigger.selector}`;
+const disclosureMarker = (trigger, url) => JSON.stringify(['dialog', trigger.selector, trigger.fullName, trigger.controls, url]);
+
+async function exerciseControls(page, { url, originalUrl, viewport, browser, reload, save, limit = 8, deadline = Infinity, seen, readOnlyPublic = false, touch = /mobile|tablet|phone|ipad|iphone|android/i.test(String(viewport)) }, planned, blockersAtLoad, assigned) {
 	const out = [];
 	const filmstrips = [];
 	const timings = [], suspects = [];
 	let tested = 0;
 	let leakChecks = 0;
-	// seen: controls already tested on an earlier page at this viewport (the shared header,
-	// menu, theme toggle). They are skipped, so each page spends its time on its own controls.
-	// The skip list is fixed for this page, so re-scans keep the same order and index.
-	const keyOf = trigger => `${trigger.label}|${trigger.selector}`;
-	const skip = new Set(seen ?? []);
 	const testedKeys = [];
-	const refind = async () => (await findTriggers(page, limit + Math.min(skip.size, 12))).filter(trigger => !skip.has(keyOf(trigger))).slice(0, limit);
-	// Before touching anything: loaders that never finish, and invisible layers already blocking clicks.
-	if (loaders) out.push(...await checkStuckLoaders(page, { url, viewport }).catch(() => []));
-	const blockersAtLoad = await findClickBlockers(page);
-	out.push(...clickBlockerCandidates(blockersAtLoad, { url, viewport }));
-	let triggers = await refind();
-	for (let index = 0; index < triggers.length && Date.now() < deadline; index++) {
-		const trigger = triggers[index];
+	const stride = assigned === undefined ? 1 : 2;
+	let restored = false;
+	let nextSibling = false;
+	async function restoreForNextControl() {
+		await reload();
+		restored = true;
+	}
+	const matches = async (target, verifyOnly = false) => page.url() === originalUrl
+		&& (await findTriggers(page, limit, target, verifyOnly)).length === 1 && page.url() === originalUrl;
+	let timingGap;
+	const gap = (target, reason) => {
+		const message = `${viewport} · “${target.label}” ${reason}`;
+		timings.push(message);
+		timingGap ??= message;
+	};
+	for (let index = assigned ?? 0; index < planned.length; index += stride) {
+		const trigger = planned[index];
+		if (Date.now() >= deadline) {
+			gap(trigger, 'was not clicked before the interaction budget ended.');
+			continue;
+		}
+		// Public and partitioned tabs are discarded after the last control.
+		// A suspect animation still gets its own clean load in remeasure().
+		const discardAfterControl = (readOnlyPublic || assigned !== undefined) && index + stride >= planned.length;
+		const freshLoad = restored;
+		restored = false;
+		let following = nextSibling;
+		nextSibling = false;
+		if (!await matches(trigger) || (following && !await page.evaluate(id =>
+			window.__qaseFaqSequence?.canFollow?.(document.querySelector('[data-qase-trigger="' + id + '"]')), trigger.id).catch(() => false))) {
+			// Do not restart a delayed render on a page just restored by the
+			// previous control. Wait for the original, unique match on that load.
+			if (!freshLoad) await reload();
+			following = false;
+			// A rotating or lazy-mounted widget can take a full cycle to
+			// reproduce the original state. Never widen the locator or retry a press.
+			const until = Math.min(deadline - 1600, Date.now() + (readOnlyPublic ? 5200 : 1200));
+			let found = await matches(trigger);
+			while (!found && page.url() === originalUrl && Date.now() < until) {
+				await page.waitForTimeout(Math.max(0, Math.min(150, until - Date.now())));
+				found = await matches(trigger);
+			}
+			if (!found || Date.now() >= deadline) {
+				gap(trigger, 'could not be matched in its original state before clicking.');
+				continue;
+			}
+		}
 		const healthBefore = await domHealth(page);
-		const armed = await arm(page, trigger.id);
-		if (!armed) continue;
+		const armed = await arm(page, trigger.id, readOnlyPublic, following);
+		if (!armed) {
+			gap(trigger, 'was unavailable before clicking.');
+			if (following && !discardAfterControl) await restoreForNextControl();
+			continue;
+		}
 		// DOM before the action, for comparing after it opens and after it closes.
 		const triggerSelector = `[data-qase-trigger="${trigger.id}"]`;
 		const domBefore = await snapshotPage(page, { exclude: [triggerSelector] });
 		const frames = [];
-		let clicked = true;
-		const blockedBefore = browser.blocked?.() ?? {};
-		await browser.interact(async () => {
+		let dispatched = false;
+		let clicked = false;
+		const blockedBefore = browser.blocked?.(page) ?? {};
+		const capture = async () => {
 			try {
-				await browser.pointAt?.(page, page.locator(`[data-qase-trigger="${trigger.id}"]`).first(), `Click "${String(trigger.label ?? '').slice(0, 30)}"`);
+				const control = page.locator(triggerSelector);
+				await browser.pointAt?.(page, control, `Click "${String(trigger.label ?? '').slice(0, 30)}"`);
 				await browser.hideCursor?.(page); // filmstrip frames must show the app, not the cursor
 				// The device's own press (a tap on a touch screen), aligned with the layout viewport.
-				const control = page.locator(`[data-qase-trigger="${trigger.id}"]`).first();
+				// Scrolling and hover can replace the armed node or turn it into a submit button.
+				if (!await matches(trigger, true) || Date.now() >= deadline) return;
+				if (readOnlyPublic && seen?.has(triggerKey(trigger))) {
+					const key = await control.evaluate(el => window.__qaseInteraction?.disclosureKey);
+					if (!key || !seen.has(key) || !await sameClosedDisclosure(control, key)) return;
+				}
+				if (following && !await control.evaluate(el => window.__qaseInteraction?.canFollow?.(el), undefined, { timeout: 1000 })) return;
+				dispatched = true;
 				if (browser.activate) await browser.activate(control, { timeout: 8000 });
 				else await control.click({ timeout: 8000 });
-			} catch { clicked = false; }
-			// Filmstrip at roughly 90 ms, 220 ms and 450 ms after the click.
-			for (const wait of [90, 130, 230]) {
-				await page.waitForTimeout(wait);
+				clicked = true;
+			} catch { return; }
+			// Schedule from the click, so screenshot encoding time is not
+			// added to every interval or the final 1.5 s observation.
+			const start = performance.now();
+			for (const offset of [90, 220, 450]) {
+				await page.waitForTimeout(Math.max(0, start + offset - performance.now()));
 				try { frames.push(await page.screenshot({ type: 'jpeg', quality: 50, timeout: 1500, animations: 'allow' })); } catch { /* ignore */ }
 			}
-			await page.waitForTimeout(1050);
+			return start + 1500;
+		};
+		await browser.interact(async () => {
+			// Release the capture queue after the last frame, while retaining
+			// the read-only interaction window for the full observation.
+			const until = await (browser.captureFilmstrip ? browser.captureFilmstrip(page, capture) : capture());
+			if (until) await page.waitForTimeout(Math.max(0, until - performance.now()));
 		});
-		const result = await inspect(page, trigger.id);
-		if (!clicked || !result) { await reload(); triggers = await refind(); continue; }
-		tested++;
-		testedKeys.push(keyOf(trigger));
-		// A control that tried to leave the site or submit data is a link or a submit button:
-		// what follows (spinners, "Failed to fetch") is caused by QASE's block, so it is not graded.
-		const blockedAfter = browser.blocked?.() ?? {};
-		if ((blockedAfter.offsite_navigation ?? 0) > (blockedBefore.offsite_navigation ?? 0) || (blockedAfter.write_blocked ?? 0) > (blockedBefore.write_blocked ?? 0)) {
-			await reload();
-			triggers = await refind();
+		const result = await inspect(page, trigger.id, !discardAfterControl);
+		if (!dispatched) {
+			gap(trigger, 'could not be uniquely verified before clicking.');
+			if (following && !discardAfterControl) await restoreForNextControl();
 			continue;
 		}
+		if (!clicked || !result?.clicked) {
+			gap(trigger, 'had no confirmed click outcome. The action was not repeated.');
+			await restoreForNextControl();
+			continue;
+		}
+		tested++;
+		testedKeys.push(triggerKey(trigger));
+		// A control that tried to leave the site or submit data is a link or a submit button:
+		// what follows (spinners, "Failed to fetch") is caused by QASE's block, so it is not graded.
+		const blockedAfter = browser.blocked?.(page) ?? {};
+		const blockedAction = blockedAfter.write_blocked !== blockedBefore.write_blocked;
+		const samePage = readOnlyPublic && !result.navigated && page.url() === originalUrl;
+		const localFaq = samePage && result.faqToggle;
+		const localChange = samePage && (localFaq || result.localResponse || result.inlineExpanded || result.copied || result.filter || result.theme);
+		if (!canMeasureToggle(blockedBefore, blockedAfter, samePage && (localChange || result.region))) {
+			gap(trigger, 'could not be timed safely because a request was blocked.');
+			if (discardAfterControl) break;
+			await restoreForNextControl();
+			continue;
+		}
+		const disclosureKey = samePage && result.disclosureKey;
+		if (disclosureKey) testedKeys.push(disclosureKey, disclosureMarker(trigger), disclosureMarker(trigger, url));
+		if (result.filter === false) gap(trigger, 'could not verify the selected filter and its visible results.');
 		const base = { url, viewport, selector: trigger.selector, steps: [`Open ${url} at the ${viewport} viewport`, `Click "${trigger.label}" (${trigger.selector})`] };
-		const changed = result.navigated || result.mutations > 0 || result.region;
+		const changed = result.navigated || result.mutations > 0 || result.region || result.theme;
 		const add = (kind, fields) => out.push(candidate({ detector: `motion.${kind}`, category: fields.category ?? 'animation', fix: MOTION_FIX[kind], ...base, ...fields, data: { key: `${kind}:${trigger.selector}:${trigger.label}`, ...(fields.data ?? {}) } }));
 		let artifactId;
 		const evidenceShot = async label => {
@@ -362,8 +785,36 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 		};
 
 		if (result.navigated) {
-			await reload();
-			triggers = await refind();
+			timings.push(`${viewport} · “${trigger.label}” clicked and navigated away.`);
+			if (discardAfterControl) break;
+			await restoreForNextControl();
+			continue;
+		}
+		const starts = animationStarts(result.events);
+		const followSibling = localFaq && !result.modal && result.position !== 'fixed';
+		if (starts.length && result.interrupted) {
+			gap(trigger, 'had a visibility interruption during animation. Timing could not be verified.');
+		} else if (changed && starts.length && result.frames.length) {
+			const timing = frameTiming(result.frames);
+			const name = viewport + ' · ' + trigger.label;
+			timings.push(name + ': ' + timing.count + ' animation intervals, ' + timing.slow + ' over 50 ms, worst ' + timing.worst + ' ms.');
+			if (timing.suspect && blockedAction && !localFaq && !disclosureKey && localChange) {
+				gap(trigger, 'had a delay but could not be safely repeated after a blocked request.');
+			} else if (timing.suspect && (!blockedAction || localFaq || disclosureKey)) suspects.push({ trigger, timing, name, add, disclosureKey, signature: animationSignature(starts),
+				faqToggle: localFaq || undefined });
+		} else timings.push(`${viewport} · “${trigger.label}” clicked. No animation intervals measured.`);
+		if (result.inlineExpanded) timings[timings.length - 1] += ' The selected step expanded its visible description.';
+		if (result.copied) timings[timings.length - 1] += ' Button displayed “Copied”. Clipboard contents unverified.';
+		if (result.theme) timings[timings.length - 1] += ' Theme switched from ' + result.theme + ' with new text and background colors.';
+		if (result.filter) timings[timings.length - 1] += ' Filter matched ' + result.filter + ' category-tagged links.';
+		if (blockedAction) {
+			// Only a proven FAQ or disclosure may be remeasured after telemetry.
+			if (!localChange) gap(trigger, 'showed a page change that could not be linked to this control while tracking was blocked.');
+			else timings[timings.length - 1] += ' Third-party tracking blocked. Only the local change was observed.';
+			if (frames.length) filmstrips.push({ label: `${viewport} · ${trigger.label}`, url, frames });
+			if (index + stride >= planned.length) break;
+			if (followSibling) { nextSibling = true; continue; }
+			await restoreForNextControl();
 			continue;
 		}
 		if (!changed) {
@@ -407,8 +858,25 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 					expected: 'Dropdowns and popovers are fully visible.', artifactId: await evidenceShot('clipped panel') });
 			}
 			if (result.effectiveOpacity > 0.05 && result.effectiveOpacity < 0.9) {
-				add('animation_unfinished', { severity: 'medium', confidence: 0.7, title: `"${trigger.label}" animation never finishes (panel stays semi-transparent)`,
-					actual: `1.5 s after the click the panel ${result.regionSelector} is still at ${Math.round(result.effectiveOpacity * 100)}% opacity.`,
+				// Confirm persistent opacity on the very same panel. A delayed
+				// transition that completes is still recorded in the timeline.
+				const later = await page.evaluate(async selector => {
+					const panel = document.querySelector(selector);
+					if (!panel) return;
+					await new Promise(resolve => setTimeout(resolve, 350));
+					if (!panel.isConnected || document.querySelector(selector) !== panel || !panel.getClientRects().length) return;
+					let alpha = 1;
+					for (let node = panel; node && node !== document.body; node = node.parentElement) {
+						const style = getComputedStyle(node);
+						if (style.visibility === 'hidden') return;
+						alpha *= Number(style.opacity);
+					}
+					return alpha;
+				}, result.panelMatch).catch(() => undefined);
+				if (later == null || later <= 0.05) gap(trigger, 'could not confirm the same visible panel after the opacity measurement.');
+				else if (later >= 0.9) timings.push(viewport + ' · ' + trigger.label + ': panel finished fading after the 1.5 s observation.');
+				else add('animation_unfinished', { severity: 'medium', confidence: 0.7, title: `"${trigger.label}" panel stays semi-transparent`,
+					actual: `The panel ${result.regionSelector} was at ${Math.round(result.effectiveOpacity * 100)}% opacity after 1.5 s and ${Math.round(later * 100)}% on recheck.`,
 					expected: 'Open animations end with the panel fully visible.', artifactId: await evidenceShot('unfinished animation') });
 			}
 			// Phones and tablets draw overlay scrollbars that take no width, so a removed scrollbar
@@ -426,20 +894,12 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 		}
 		// Animation quality.
 		// Loading spinners and other infinite animations are not open/close transitions.
-		const starts = result.events.filter(event => (event.type === 'transitionrun' || event.type === 'animationstart')
-			&& event.iterations !== 'infinite' && !SPINNER.test(`${event.target} ${event.name ?? ''}`));
 		if (result.hiddenMs >= 1000 && result.events.some(event => event.panelAnimation)) {
 			add('slow_animation', { severity: result.hiddenMs >= 1500 ? 'medium' : 'low', confidence: 0.75, title: `"${trigger.label}" is slow to show its panel`,
 				actual: `The controlled panel was still out of view ${result.hiddenMs} ms after the click and an animation was observed on that panel.`,
 				expected: 'Menus and panels respond within about 300 ms.' });
 		}
 		const layoutAnimated = [...new Set(starts.filter(event => event.property && LAYOUT_PROPERTIES.test(event.property) && seconds(event.duration) >= 0.15).map(event => `${event.target} (${event.property})`))];
-		if (starts.length && result.frames.length) {
-			const timing = frameTiming(result.frames);
-			const name = viewport + ' · ' + trigger.label;
-			timings.push(name + ': ' + timing.count + ' animation intervals, ' + timing.slow + ' over 50 ms, worst ' + timing.worst + ' ms.');
-			if (timing.suspect) suspects.push({ trigger, timing, name, add });
-		}
 		if (layoutAnimated.length) {
 			add('layout_animation', { category: 'performance', severity: 'low', confidence: 0.7, title: `"${trigger.label}" animates layout properties`,
 				actual: `Animated layout properties: ${layoutAnimated.slice(0, 4).join(', ')}. These force layout every frame and stutter on slower devices.`,
@@ -452,7 +912,7 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 		const overlay = ['absolute', 'fixed'].includes(result.position);
 		// Unexpected DOM changes while it is open: the page under an overlay moving, unrelated content vanishing.
 		if (result.region && domBefore) {
-			const domOpen = await snapshotPage(page, { exclude: [triggerSelector, result.regionSelector] });
+			const domOpen = await snapshotPage(page, { exclude: [triggerSelector, result.panelMatch] });
 			const opened = diffSnapshots(domBefore, domOpen);
 			// The scrollbar check above already reports a sideways jump; touch screens have no scrollbar to remove.
 			out.push(...openChangeCandidates(opened, { overlay: overlay && !touch && !scrollbarShift, modal: Boolean(result.modal), trigger: trigger.label, base }));
@@ -460,7 +920,7 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 		if (result.region && (result.modal || result.role === 'menu' || result.role === 'listbox' || overlay && trigger.expanded !== null)) {
 			await page.keyboard.press('Escape').catch(() => {});
 			await page.waitForTimeout(600);
-			const closed = !await regionVisible(page, result.regionSelector);
+			const closed = !await regionVisible(page, result.panelMatch);
 			// Closed, but did it leave an invisible layer that swallows clicks, or a changed page?
 			if (closed) {
 				out.push(...clickBlockerCandidates(await findClickBlockers(page), { url, viewport, after: trigger.label, baseline: blockersAtLoad }));
@@ -482,7 +942,7 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 				expected: 'Opened content has unique ids and its ARIA references resolve.', fix: DOM_FIX.dom_invalid_after_open });
 		}
 		// Restore the base state only when the control left something changed.
-		const stillOpen = result.region && await regionVisible(page, result.regionSelector);
+		const stillOpen = result.region && await regionVisible(page, result.panelMatch);
 		// DOM leak: open and close the same control a few more times; a correct
 		// component returns to the same element count every time it closes.
 		if (result.region && !stillOpen && leakChecks < 2 && Date.now() < deadline - 8000) {
@@ -494,7 +954,7 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 				if (!opened) break;
 				await page.keyboard.press('Escape').catch(() => {});
 				await page.waitForTimeout(450);
-				if (await regionVisible(page, result.regionSelector)) await browser.interact(() => locator.click({ timeout: 3000 })).catch(() => {});
+				if (await regionVisible(page, result.panelMatch)) await browser.interact(() => locator.click({ timeout: 3000 })).catch(() => {});
 				await page.waitForTimeout(300);
 				counts.push((await domHealth(page))?.nodes);
 			}
@@ -508,30 +968,30 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 					steps: [...base.steps, 'Close it (Escape)', 'Repeat open and close 3 times', 'Compare document.getElementsByTagName("*").length after each close'] });
 			}
 			// The repeated opening changed the page: start the next control from a clean load.
-			await reload();
-			triggers = await refind();
+			if (discardAfterControl) break;
+			await restoreForNextControl();
 			continue;
 		}
+		if (discardAfterControl) break;
+		if (followSibling) { nextSibling = true; continue; }
 		if (stillOpen || result.mutations > 20 || result.position === 'fixed') {
-			await reload();
-			triggers = await refind();
+			await restoreForNextControl();
 		} else {
 			await page.keyboard.press('Escape').catch(() => {});
-			triggers = await refind();
 		}
 	}
 	for (const key of testedKeys) seen?.add(key);
-	let timingGap;
-	for (const { trigger, timing, name, add } of suspects) {
-		const repeat = await remeasure(page, trigger, browser, reload, url, limit, deadline).catch(() => undefined);
+	for (const suspect of suspects) {
+		const { trigger, timing, name, add, faqToggle } = suspect;
+		const repeat = await remeasure(page, suspect, browser, reload, url, limit, deadline).catch(() => undefined);
 		if (!repeat) {
-			timingGap = 'An animation delay could not be safely rechecked without screenshots.';
-			timings.push(name + ': ' + timingGap);
+			gap(trigger, 'had an animation delay that could not be safely rechecked without screenshots.');
 			continue;
 		}
-		timings.push(name + ': repeat without screenshots, worst ' + repeat.worst + ' ms. ' + (repeat.suspect ? 'Delay reproduced.' : 'Delay did not reproduce.'));
+		const action = faqToggle?.open ? 'closing' : 'opening';
+		timings.push(name + ': ' + action + ' repeat without screenshots, worst ' + repeat.worst + ' ms. ' + (repeat.suspect ? 'Delay reproduced.' : 'Delay did not reproduce.'));
 		if (repeat.suspect) add('janky_animation', { severity: 'medium', confidence: 0.85, title: '“' + trigger.label + '” animation stutters',
-			actual: 'Slow animation frames reproduced on two openings. Worst interval ' + timing.worst + ' ms with captures and ' + repeat.worst + ' ms without captures.',
+			actual: 'Slow animation frames reproduced on two ' + action + 's. Worst interval ' + timing.worst + ' ms with captures and ' + repeat.worst + ' ms without captures.',
 			expected: 'The control animates smoothly without repeated frame stalls.' });
 	}
 	return { candidates: out, tested, filmstrips, timings, timingGap };

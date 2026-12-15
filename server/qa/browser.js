@@ -15,6 +15,7 @@
  * It also streams JPEG frames to the dashboard's live view.
  */
 import { chromium } from 'playwright';
+import { createAnimationTiming } from './animationTiming.js';
 import { resolveEngine, ensureXvfb } from '../browserEngines.js';
 import { revealInLayout } from './viewportAlign.js';
 import { contextOptionsFor } from '../deviceProfiles.js';
@@ -199,10 +200,10 @@ export const SCREENSHOT_MAX_DEVICE_WIDTH = 1600;
  * can use). Phones stay at device resolution so their small text stays legible.
  * An explicit scale passed by a caller wins.
  */
-export function scaleScreenshots(page, deviceScaleFactor = 1, captureViewports) {
+export function scaleScreenshots(page, deviceScaleFactor = 1, captureViewports, timing) {
 	if (!page || typeof page.screenshot !== 'function' || page.__qaseScaled) return page;
 	const raw = page.screenshot.bind(page);
-	page.screenshot = async (options = {}) => {
+	const take = async options => {
 		const viewport = page.viewportSize?.();
 		const width = viewport?.width ?? 0;
 		const scale = width * (deviceScaleFactor || 1) > SCREENSHOT_MAX_DEVICE_WIDTH ? 'css' : 'device';
@@ -210,6 +211,7 @@ export function scaleScreenshots(page, deviceScaleFactor = 1, captureViewports) 
 		if (viewport && bytes) captureViewports?.set(bytes, viewport);
 		return bytes;
 	};
+	page.screenshot = (options = {}) => timing ? timing.capture(page, () => take(options)) : take(options);
 	page.__qaseScaled = true;
 	return page;
 }
@@ -219,6 +221,22 @@ export function runtimePlan(session, dependencies) {
 	return resolveRunRuntime({ environment: session.environmentSnapshot, engine: session.engine ?? 'chromium', permissionScenario: session.permissionScenario }, dependencies);
 }
 
+// Classify only requests already refused. This cannot authorize a request
+// or subtract from the write count. Redirects and first-party writes never qualify.
+export function blockedTelemetryCounter(event, request) {
+	if (event.kind !== 'write_blocked' || event.method !== 'POST' || request.redirectedFrom()) return;
+	const target = new URL(event.url);
+	if (target.username || target.password) return;
+	const frame = request.frame(), owner = frame.page();
+	const host = new URL(owner.url()).hostname.replace(/\.$/, '');
+	const main = frame === owner.mainFrame();
+	if (event.navigation && !main && !/(^|\.)facebook\.com$/i.test(host)
+		&& target.origin === 'https://www.facebook.com' && target.pathname === '/tr/') return 'blockedPixelPosts';
+	if (!event.navigation && main && request.resourceType() === 'fetch'
+		&& !/(^|\.)(google|google-analytics)\.com$/i.test(host) && target.pathname === '/g/collect'
+		&& ['https://www.google-analytics.com', 'https://www.google.com'].includes(target.origin)) return 'blockedAnalyticsPosts';
+}
+
 // On WebKit and Firefox, emulated touch can deliver taps while maxTouchPoints
 // stays at zero. Keep the raw value and check the page's pointer signals too.
 export function emulatedTouchDetected(facts) {
@@ -226,7 +244,7 @@ export function emulatedTouchDetected(facts) {
 		|| (facts.launchedEngineId === 'chromium' && facts.maxTouchPoints > 0);
 }
 
-export async function createQaBrowser({ session, allowWrites = false, publishFrame, onBlocked, onScreenMismatch, env = process.env, headless = env.QASE_HEADLESS !== 'false' } = {}) {
+export async function createQaBrowser({ session, allowWrites = false, publishFrame, onBlocked, onScreenMismatch, limitPageLoads, env = process.env, headless = env.QASE_HEADLESS !== 'false' } = {}) {
 	// One plan for every mode: the engine follows the selected browser, an
 	// unrunnable selection is refused, a branded binary or device farm is used
 	// when available (server/runRuntime.js).
@@ -265,6 +283,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	// Evidence can be saved later, after another page or viewport is active.
 	// Associate CSS dimensions with the capture without retaining image buffers.
 	const captureViewports = new WeakMap();
+	const timing = createAnimationTiming();
 	let interacting = 0;
 	let writesAllowedUntil = 0;
 	let storageState;
@@ -272,17 +291,29 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	const contextKeys = new WeakMap();
 	const pageRequests = new WeakMap(); // page → Map(request → start time)
 	const settledUrls = new WeakMap(); // page → URL of the document last settled
-	const recentAims = new Map(); // locator → { aim, at }: pointAt and the press share one measurement
+	const recentAims = new WeakMap(); // same locator text can have different positions in parallel tabs
 	const touchContexts = new WeakSet(); // contexts emulating a touch screen
 	let activePage;
 	let frameTimer;
+	let framePending = false;
+	const measuring = new WeakSet();
 	let lastFrameKey;
 	let lastFrame;
 	// Every refusal is counted so detectors and the explorer can tell harness
 	// side-effects (a blocked write or sign-in redirect) from real site defects.
 	const blockedCounts = { write_blocked: 0, offsite_navigation: 0, policy: 0 };
+	const blockedByPage = new WeakMap();
 	const recentBlocked = [];
-	const noteBlocked = event => {
+	const noteBlocked = (event, request) => {
+		try {
+			const frame = request.frame();
+			const owner = frame.page();
+			const counts = blockedByPage.get(owner) ?? { write_blocked: 0, offsite_navigation: 0, policy: 0 };
+			counts[event.kind]++;
+			blockedByPage.set(owner, counts);
+			const counter = blockedTelemetryCounter(event, request);
+			if (counter) counts[counter] = (counts[counter] ?? 0) + 1;
+		} catch { /* a request with no observable frame counts only at run level */ }
 		blockedCounts[event.kind] = (blockedCounts[event.kind] ?? 0) + 1;
 		recentBlocked.push({ ...event, ts: Date.now() });
 		if (recentBlocked.length > 50) recentBlocked.shift();
@@ -333,15 +364,15 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 				// the current page (with its state) instead of showing a browser error page.
 				const refuse = () => topLevel ? route.fulfill({ status: 204, body: '' }) : route.abort('blockedbyclient');
 				if (topLevel && !originAllowed(request.url(), origins)) {
-					noteBlocked({ kind: 'offsite_navigation', url: request.url(), method: request.method() });
+					noteBlocked({ kind: 'offsite_navigation', url: request.url(), method: request.method() }, request);
 					return await refuse();
 				}
 				if (!await policyAllows(request.url(), false)) {
-					noteBlocked({ kind: 'policy', url: request.url(), method: request.method() });
+					noteBlocked({ kind: 'policy', url: request.url(), method: request.method() }, request);
 					return await refuse();
 				}
 				if (!allowWrites && Date.now() > writesAllowedUntil && !SAFE_METHODS.has(request.method()) && (interacting > 0 || request.isNavigationRequest()) && !isGraphQlQuery(request)) {
-					noteBlocked({ kind: 'write_blocked', url: request.url(), method: request.method(), navigation: request.isNavigationRequest() });
+					noteBlocked({ kind: 'write_blocked', url: request.url(), method: request.method(), navigation: request.isNavigationRequest() }, request);
 					return await refuse();
 				}
 				return await route.continue();
@@ -366,7 +397,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 			ctx = await context(profile, options);
 			page = await ctx.newPage();
 		}
-		scaleScreenshots(page, profile.deviceScaleFactor, captureViewports);
+		scaleScreenshots(page, profile.deviceScaleFactor, captureViewports, timing);
 		const log = { console: [], pageErrors: [], failedRequests: [], responses: [], dialogs: [], websockets: [], mainResponse: undefined };
 		// Requests in flight, for settle(): an action is done when what it started has finished.
 		const inflight = new Map();
@@ -438,6 +469,51 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		if (screen.width !== viewport.width || screen.height !== viewport.height) onScreenMismatch({ viewport, screen });
 	}
 
+	// Avoid a burst of document requests when link checks and interaction
+	// tabs start together. Release the slot at DOMContentLoaded, before the
+	// independent waits for fonts, network quiet and animation measurements.
+	let loading = 0;
+	const waiters = [];
+	let pressureUntil = 0;
+	const loadLimit = () => Date.now() < pressureUntil ? 2 : 3;
+	async function loadDocument(page, url, timeoutMs) {
+		const navigate = timeout => page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+		if (!limitPageLoads?.()) return navigate(timeoutMs);
+		const end = Date.now() + timeoutMs;
+		if (loading >= loadLimit()) {
+			await new Promise((resolve, reject) => {
+				const start = () => { clearTimeout(timer); resolve(); };
+				const timer = setTimeout(() => {
+					waiters.splice(waiters.indexOf(start), 1);
+					reject(Error('Queued page reached its navigation deadline.'));
+				}, timeoutMs);
+				waiters.push(start);
+			});
+		} else loading++;
+		try {
+			let started;
+			try {
+				const response = await timing.startLoad(() => {
+					const remaining = end - Date.now();
+					if (page.isClosed() || remaining <= 0) throw Error('Page closed or navigation deadline reached before loading.');
+					started = Date.now();
+					return navigate(remaining);
+				});
+				if (Date.now() - started > 4000) pressureUntil = Date.now() + 8000;
+				return response;
+			} catch (error) {
+				if (error.name === 'TimeoutError') pressureUntil = Date.now() + 8000;
+				throw error;
+			}
+		} finally {
+			loading--;
+			while (waiters.length && loading < loadLimit()) {
+				loading++;
+				waiters.shift()();
+			}
+		}
+	}
+
 	async function goto(page, url, log, { timeoutMs = 30000, quietMs, restoringLinks = false } = {}) {
 		let response;
 		try {
@@ -451,7 +527,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 					url = requested.href;
 				}
 			}
-			response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+			response = await loadDocument(page, url, timeoutMs);
 			if (!originAllowed(page.url(), origins) && !(await policy.evaluateNavigation(page.url())).allowed) {
 				throw new Error('Navigation ended outside the selected site at ' + new URL(page.url()).origin);
 			}
@@ -498,9 +574,10 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		// A #fragment change is the same document (an anchor jump), not a new page.
 		const url = page.url().split('#')[0];
 		if (load || settledUrls.get(page) !== url) {
+			const grace = limitPageLoads?.() ? page.waitForTimeout(300).catch(() => {}) : undefined;
 			await page.waitForLoadState('networkidle', { timeout: quietMs + 1000 }).catch(() => {});
 			await page.evaluate(() => document.fonts?.ready?.then(() => true)).catch(() => {});
-			await page.waitForTimeout(300).catch(() => {});
+			await (grace ?? page.waitForTimeout(300).catch(() => {}));
 			await scrollStill(page, 2000);
 			settledUrls.set(page, page.url().split('#')[0]);
 			return;
@@ -625,11 +702,12 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	 */
 	async function aimPoint(locator) {
 		const key = String(locator);
-		const cached = recentAims.get(key);
-		if (cached && Date.now() - cached.at < 1500) return cached.aim;
+		const owner = locator.page();
+		const cached = recentAims.get(owner);
+		if (cached?.key === key && Date.now() - cached.at < 1500) return cached.aim;
 		const aim = await measureAim(locator);
-		recentAims.clear();
-		if (aim) recentAims.set(key, { aim, at: Date.now() });
+		if (aim) recentAims.set(owner, { key, aim, at: Date.now() });
+		else recentAims.delete(owner);
 		return aim;
 	}
 
@@ -665,7 +743,8 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		} catch { return undefined; }
 	}
 
-	async function interact(work) {
+	async function interact(work, { measureAnimation = false } = {}) {
+		if (measureAnimation) return timing.measure(() => interact(work));
 		interacting++;
 		try { return await work(); }
 		finally { setTimeout(() => { interacting = Math.max(0, interacting - 1); }, 1500); }
@@ -711,7 +790,8 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		stopFrames();
 		frameTimer = setInterval(async () => {
 			const page = activePage;
-			if (!page || page.isClosed() || marking) return;
+			if (!page || page.isClosed() || marking || framePending || measuring.has(page)) return;
+			framePending = true;
 			try {
 				const bytes = await page.screenshot({ type: 'jpeg', quality: Number(env.QASE_FRAME_QUALITY) || 55, timeout: 1500, animations: 'allow' });
 				const base64 = bytes.toString('base64');
@@ -721,6 +801,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 				lastFrame = { base64, mimeType: 'image/jpeg', url: page.url(), title: await page.title().catch(() => ''), viewport: page.viewportSize(), ts: Date.now() };
 				publishFrame?.(lastFrame);
 			} catch { /* frames across navigations fail; the next tick recovers */ }
+			finally { framePending = false; }
 		}, intervalMs);
 		frameTimer.unref?.();
 	}
@@ -779,6 +860,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		hideCursor,
 		observeRuntime,
 		captureViewport: bytes => captureViewports.get(bytes),
+		captureFilmstrip: timing.filmstrip,
 		plan,
 		engine: engine.id,
 		version: browser.version(),
@@ -796,9 +878,11 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		startFrames, stopFrames,
 		getLastFrame: () => lastFrame,
 		/** Counts of refused requests by kind, and the most recent refusals. */
-		blocked: () => ({ ...blockedCounts }),
+		blocked: page => page ? { write_blocked: 0, offsite_navigation: 0, policy: 0, ...blockedByPage.get(page) } : { ...blockedCounts },
 		recentBlocked: (sinceTs = 0) => recentBlocked.filter(event => event.ts >= sinceTs),
 		setActivePage: page => { activePage = page; },
+		// Avoid adding live-preview captures to measured frame intervals.
+		setMeasuring: (page, active) => active ? measuring.add(page) : measuring.delete(page),
 		close
 	};
 }

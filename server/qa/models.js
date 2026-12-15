@@ -200,7 +200,9 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 	function recordFailure(role, error, purpose, attempt) {
 		state[role].failures++;
 		state[role].lastError = String(error?.message || error).slice(0, 300);
-		circuit[role]++;
+		// An explicit payment refusal needs no second or third failure to
+		// confirm it. Back off only this role, retaining normal recovery.
+		circuit[role] = error?.httpStatus === 402 ? 3 : circuit[role] + 1;
 		opened(role, error);
 		log(`${role === 'jev' ? 'JEV' : 'Reasoner'} ${purpose} attempt ${attempt + 1} failed: ${state[role].lastError}`);
 	}
@@ -221,7 +223,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 		visionAvailable: () => reasonerAvailable() && settings.reasoner.vision && state.reasoner.visionOk !== false,
 
 		/** One chat completion: { message, text, toolCalls } or undefined. */
-		async chat(messages, { tools, maxTokens = 4096, temperature = 0.2, signal, purpose = 'chat', singleAttempt = false } = {}) {
+		async chat(messages, { tools, maxTokens = 4096, temperature = 0.2, signal, purpose = 'chat', singleAttempt = false, requireComplete = false } = {}) {
 			messages = withToday(messages, now());
 			for (let attempt = 0; attempt < 3 && reasonerAvailable(); attempt++) {
 				signal?.throwIfAborted();
@@ -238,7 +240,13 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 					state.reasoner.outputTokens += outputTokens;
 					onUsage?.({ model: settings.reasoner.model, inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, estimated: !usage.prompt_tokens && !usage.input_tokens });
 					recovered('reasoner');
-					const message = body?.choices?.[0]?.message ?? {};
+					const choice = body?.choices?.[0];
+					// Charge even an incomplete reply, but never extract a verdict
+					// from an interrupted completion or a provider refusal.
+					if (requireComplete && (choice?.message?.refusal || (choice?.finish_reason != null && choice.finish_reason !== 'stop'))) {
+						return undefined;
+					}
+					const message = choice?.message ?? {};
 					const text = typeof message.content === 'string' ? message.content
 						: Array.isArray(message.content) ? message.content.map(part => part?.text ?? '').join('') : '';
 					return { message, text, toolCalls: Array.isArray(message.tool_calls) ? message.tool_calls : [] };
