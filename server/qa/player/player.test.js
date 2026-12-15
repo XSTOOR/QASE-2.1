@@ -170,3 +170,11 @@ test('a re-run says what is new and what was fixed since the last run of the sit
 	assert.ok(changes.newIds.has(identityOf(finding('Menu does nothing'))));
 	assert.equal(compareWithPrevious([finding('x')], undefined), undefined, 'a first run has nothing to compare with');
 });
+
+test('the visual review runs only once the model has proven it can read screenshots', () => {
+	const tool = PAGE_TOOLS.find(item => item.id === 'layout_review');
+	const withVision = visionOk => ({ ...ctx, models: { visionAvailable: () => true, state: { reasoner: { visionOk } } } });
+	assert.equal(tool.applies(obs(), withVision(undefined)), false, 'not proven yet (model down at the start)');
+	assert.equal(tool.applies(obs(), withVision(false)), false);
+	assert.equal(tool.applies(obs(), withVision(true)), true);
+});

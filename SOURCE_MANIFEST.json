@@ -2356,7 +2356,7 @@
     },
     {
       "path": "server/qa/detectors/interactions.js",
-      "sha256": "ce911f7cce608b8037d10ba9c150b3fdcc4d130cf325beebda694a4977c54332"
+      "sha256": "ce78ef60626dcb48807a9f0237217ef84261277e0e77bf0e64d7c93d26fece2c"
     },
     {
       "path": "server/qa/detectors/page.js",
@@ -2444,7 +2444,7 @@
     },
     {
       "path": "server/qa/player/engine.js",
-      "sha256": "59bd4b6f92ddd375f29b9f4bce524a69f55233049774bfe3fe19959adf680574"
+      "sha256": "bb0a32886c9ca69afc4bb50b64e8d5924377c2b991e4cd1fc42d92e962a848fd"
     },
     {
       "path": "server/qa/player/observe.js",
@@ -2456,7 +2456,7 @@
     },
     {
       "path": "server/qa/player/player.test.js",
-      "sha256": "bec77fb6435f103f7e489557c92d812a2674a1f398b89772c692194275bebafb"
+      "sha256": "d8c5158c4cf082cdad3e2c32080a38bd58a80372e4ef4aee6a4d01abd2be586a"
     },
     {
       "path": "server/qa/player/polish.js",
@@ -2472,7 +2472,7 @@
     },
     {
       "path": "server/qa/player/tools.js",
-      "sha256": "8e95d93ce3845e7af2937d1c79427632606471dd4868c73b6cb08639b40c7ccb"
+      "sha256": "87067375bbc1d1d1e27203703043e5a214d3e0567b18cea3fc51f5f828f0e252"
     },
     {
       "path": "server/qa/qa.test.js",

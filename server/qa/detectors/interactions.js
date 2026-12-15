@@ -219,7 +219,7 @@ async function regionVisible(page, selector) {
  * Tests the toggles on one page. `reload()` restores the base state.
  * Returns { candidates, tested, frames: [{label, bytes}] }.
  */
-export async function testInteractions(page, { url, viewport, browser, reload, save, limit = 8, deadline = Infinity, seen, loaders = true, touch = /mobile|tablet|phone|ipad|iphone|android/i.test(String(viewport)) }) {
+export async function testInteractions(page, { url, viewport, browser, reload, save, limit = 8, deadline = Infinity, seen, leakBudget, loaders = true, touch = /mobile|tablet|phone|ipad|iphone|android/i.test(String(viewport)) }) {
 	const out = [];
 	const filmstrips = [];
 	let tested = 0;
@@ -410,8 +410,10 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 		const stillOpen = result.region && await regionVisible(page, result.regionSelector);
 		// DOM leak: open and close the same control a few more times; a correct
 		// component returns to the same element count every time it closes.
-		if (result.region && !stillOpen && leakChecks < 2 && Date.now() < deadline - 8000) {
+		// leakBudget (shared by a whole run) replaces the per-page cap: leaks belong to components, which a site reuses.
+		if (result.region && !stillOpen && (leakBudget ? leakBudget.left > 0 : leakChecks < 2) && Date.now() < deadline - 8000) {
 			leakChecks++;
+			if (leakBudget) leakBudget.left--;
 			const locator = page.locator(`[data-qase-trigger="${trigger.id}"]`).first();
 			const counts = [(await domHealth(page))?.nodes];
 			for (let cycle = 0; cycle < 3; cycle++) {

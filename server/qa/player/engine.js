@@ -395,7 +395,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		progressActivity = randomUUID();
 		try { await runStore.addActivity(session, { id: progressActivity, type: 'tool', toolName: 'qa_player', status: 'running', label: 'Testing pages' }); } catch { /* best effort */ }
 		const replaySettings = settingsKey({ views: active, signedIn: state.signedIn });
-		const shared = { checkedNav: new Set(), checkedOnce: new Set(), checkedApi: new Set(), seenControls: {}, uiMemory: {}, filmstrips: [], enqueue: url => enqueue(url), testedTemplates: () => new Set([...queued].map(routeTemplate)) };
+		const shared = { checkedNav: new Set(), checkedOnce: new Set(), checkedApi: new Set(), seenControls: {}, uiMemory: {}, filmstrips: [], leakBudget: { left: 6 }, enqueue: url => enqueue(url), testedTemplates: () => new Set([...queued].map(routeTemplate)) };
 
 		// Lanes: each parallel page slot gets its own browser per engine. Headless Chrome draws every
 		// screenshot in one GPU process per browser; with one browser, parallel pages queued behind it
@@ -596,7 +596,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		try { await runStore.updateActivity(session, progressActivity, { status: 'done', summary: state.phases.pages.detail }); } catch { /* best effort */ }
 
 		// Animation filmstrips captured while clicking: one visual review pass (vision model).
-		if (shared.filmstrips.length && models.visionAvailable?.() && !stopped()) {
+		if (shared.filmstrips.length && models.visionAvailable?.() && models.state.reasoner.visionOk === true && !stopped()) {
 			await progress(`Reviewing ${plural(shared.filmstrips.length, 'animation filmstrip')}`);
 			const review = await reviewVisuals({ models, shots: [], filmstrips: shared.filmstrips, save, signal, deadline: Date.now() + 120_000, maxCalls: 6, known: candidates.map(item => item.title) }).catch(() => ({ candidates: [], calls: 0 }));
 			candidates.push(...review.candidates);

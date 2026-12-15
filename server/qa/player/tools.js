@@ -69,7 +69,8 @@ Answer JSON only: {"issues":[{"title":"short problem","device":"which screenshot
 const layoutReview = {
 	id: 'layout_review', label: 'Visual review of the page on every selected screen (one vision request)', scope: 'page',
 	question: 'Is a visual check of this page on the selected browsers and screens worthwhile (it has visible content, not a redirect or an empty page)?',
-	applies: (obs, ctx) => Boolean(ctx.models.visionAvailable?.()),
+	// Only once the model has read the test image correctly: an unproven model costs screenshots and a failing call per page.
+	applies: (obs, ctx) => Boolean(ctx.models.visionAvailable?.()) && ctx.models.state?.reasoner?.visionOk === true,
 	async run({ url, views, models, save, signal }) {
 		const shots = [];
 		for (const view of views) {
@@ -149,7 +150,7 @@ const interactions = {
 	id: 'interactions', label: 'Menus, toggles, tabs, dialogs and carousels', scope: 'page',
 	question: 'Does this page have interactive controls (menus, toggles, tabs, accordions, dialogs, carousels) worth clicking through?',
 	applies: obs => (obs.features.disclosures || 0) + (obs.features.dialogs || 0) + (obs.features.menus || 0) + (obs.features.carousels || 0) > 0,
-	async run({ url, views, browser, save, deadline, seenControls, filmstrips }) {
+	async run({ url, views, browser, save, deadline, seenControls, filmstrips, leakBudget }) {
 		const out = empty();
 		// The desktop view and one touch view: touch changes how menus open.
 		const chosen = [views[0], views.find(view => view.profile.hasTouch && view !== views[0])].filter(Boolean);
@@ -161,7 +162,7 @@ const interactions = {
 			await view.browser.goto(view.page, url, view.log, { quietMs: 1000 }).catch(() => {});
 			await dismissOverlays(view.page).catch(() => []);
 			view.browser.setActivePage?.(view.page);
-			const result = await testInteractions(view.page, { url, viewport: view.name, browser: view.browser ?? browser, reload, save, limit: 8, deadline, seen, touch: Boolean(view.profile.hasTouch || view.profile.isMobile) }).catch(() => undefined);
+			const result = await testInteractions(view.page, { url, viewport: view.name, browser: view.browser ?? browser, reload, save, limit: 8, deadline, seen, leakBudget, touch: Boolean(view.profile.hasTouch || view.profile.isMobile) }).catch(() => undefined);
 			if (!result) return;
 			out.candidates.push(...result.candidates);
 			out.tested += result.tested;
