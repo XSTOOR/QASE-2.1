@@ -74,6 +74,19 @@ const DEFAULT_FIX = {
 const TOOL_LABEL = Object.fromEntries([...PAGE_TOOLS, ...SITE_TOOLS].map(tool => [tool.id, tool.label]));
 const CREDENTIAL_JOURNEY = /\b(log ?in|logs ?in|sign ?in|signs ?in|password|passcode|credential|username|2fa|otp|one-time code)\b/i;
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+const JOURNEY_CHECK_PROMPT = 'You check whether an automated tester reached the goal of one test journey on a website. You get the goal and the tester\'s numbered steps, each with what the page did in response. Answer from the steps only. "reached" is true only when the steps show every part of the goal being done and its expected result being observed; false when the steps show a part was not done or the site did not respond as expected; "unknown" when they do not show it either way. If the site itself misbehaved (a correct action got a wrong result), say so in siteProblem. Answer JSON only: {"reached":true|false|"unknown","siteProblem":"one sentence or empty","evidence":"one sentence naming the steps that show it"}.';
+
+/** The reasoning model's independent check that a planned journey reached its goal, from its steps. */
+async function judgeJourney({ goal, trail, finishedBecause, models, signal }) {
+	if (!trail.length || !models.reasonerAvailable?.()) return undefined;
+	const answer = await models.json([
+		{ role: 'system', content: `${JOURNEY_CHECK_PROMPT}\n${UNTRUSTED_CONTENT_RULE}` },
+		{ role: 'user', content: `Goal: ${goal}\nSteps:\n${trail.slice(-25).join('\n')}\nThe tester stopped because: ${finishedBecause || 'its step or time limit'}` }
+	], { maxTokens: 300, signal, purpose: 'journey check' }).catch(() => undefined);
+	if (!answer || ![true, false, 'unknown'].includes(answer.reached)) return undefined;
+	return { reached: answer.reached, siteProblem: String(answer.siteProblem ?? '').trim().slice(0, 300), evidence: String(answer.evidence ?? '').trim().slice(0, 300) };
+}
 const pathOf = url => { try { const u = new URL(url); return `${u.pathname}${u.search}` || '/'; } catch { return url; } };
 const positive = (value, fallback, max) => { const n = Math.round(Number(value)); return Number.isFinite(n) && n > 0 ? Math.min(n, max) : fallback; };
 
@@ -621,7 +634,8 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		if (state.overflow) limitation('pages', `The site links to more pages than this run's limit of ${options.maxPages}; ${plural(state.overflow, 'further link')} were not queued. Raise QASE_PLAYER_MAX_PAGES to test more.`, true);
 		if (state.uiWalkStopped) limitation('pages', state.uiWalkStopped);
 		for (const [text, paths] of Object.entries(blockedBy)) limitation('pages', `A pop-up ("${text}") could not be closed on ${plural(paths.length, 'page')} (${paths.slice(0, 4).join(', ')}${paths.length > 4 ? '…' : ''}); checks under it may be incomplete, and features it covered were not reported as broken.`, paths.length > 2);
-		await stage('pages', 'done', `${plural(state.pages.length, 'page')} tested${state.replayed ? `, ${state.replayed} unchanged and replayed` : ''}; JEV chose the tools on ${state.decisions.jev}`);
+		const unopened = state.pages.filter(page => page.state === 'failed').length;
+		await stage('pages', loaded ? 'done' : 'failed', `${plural(state.pages.length - unopened, 'page')} tested${unopened ? `, ${unopened} could not be opened` : ''}${state.replayed ? `, ${state.replayed} unchanged and replayed` : ''}; JEV chose the tools on ${state.decisions.jev}`);
 		try { await runStore.updateActivity(session, progressActivity, { status: 'done', summary: state.phases.pages.detail }); } catch { /* best effort */ }
 
 		showLane(0); // journeys and suites run in the first browser
@@ -668,7 +682,16 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					Object.assign(record, { completed: verdict?.completed, persisted: verdict?.persisted, artifactId: verdict?.artifactId, evidence: [...outcome.evidence, ...record.evidence.slice(0)], outcome: outcome.candidates?.length ? 'failed' : outcome.blocked ? 'blocked' : outcome.inconclusive ? 'inconclusive' : 'passed', reason: outcome.blocked ?? outcome.inconclusive });
 					if (outcome.inconclusive || outcome.blocked) limitation('journey', `Your journey "${journey.goal}": ${outcome.blocked ?? outcome.inconclusive}`, true);
 				} else {
-					record.outcome = !record.steps ? 'inconclusive' : (result.candidates ?? []).some(item => ['critical', 'high'].includes(item.severity)) ? 'failed' : 'passed';
+					// A planned journey passes only when an independent check of its steps shows the goal reached;
+					// the clicking agent saying "done" is not enough. Not reaching it is not a bug report: the
+					// agent may have been the one that failed, so it is shown as not confirmed, with the reason.
+					const severe = (result.candidates ?? []).some(item => ['critical', 'high'].includes(item.severity));
+					const check = record.steps && !severe ? await judgeJourney({ goal: journey.goal, trail: result.summary.trail?.length ? result.summary.trail : trail, finishedBecause: result.summary.summary, models, signal }) : undefined;
+					record.outcome = !record.steps ? 'inconclusive' : severe ? 'failed' : check?.reached === true ? 'passed' : 'inconclusive';
+					if (check) {
+						record.evidence.push(check.reached === true ? `Goal reached: ${check.evidence}` : `Goal not confirmed: ${check.evidence}`);
+						if (check.reached !== true) record.reason = check.siteProblem ? `The site may not have responded as expected: ${check.siteProblem}` : `The steps taken do not show the goal reached${check.reached === false ? '' : ' or missed'}; the agent may not have managed it. ${check.evidence}`.trim();
+					} else if (record.steps && !severe) record.reason = 'QASE could not confirm that the goal was reached (no reasoning model answered the check).';
 					if (!record.steps) record.reason = result.summary.error ? `It could not start: ${result.summary.error.slice(0, 160)}`
 						: result.summary.skipped ? 'No AI model was available to click through it.'
 							: `No step could be taken on this site${result.summary.summary ? `: ${String(result.summary.summary).slice(0, 200)}` : ' (the controls for it lead to another site, or did nothing)'}.`;
@@ -784,6 +807,11 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		result = { findings: candidates.filter(item => item.source === 'detector' && item.confidence >= 0.7), dismissed: [], stats: { candidates: candidates.length, verifiedBy: [] } };
 		limitation('triage', 'Verification failed; findings were selected by detector confidence only.');
 		await stage('triage', 'failed', 'Detector confidence used');
+	}
+	// A journey marked failed because of a problem it found stays failed only if verification kept that problem.
+	for (const record of state.journeys ?? []) {
+		if (record.owner || record.outcome !== 'failed') continue;
+		if (!result.findings.some(item => item.journey === record.id)) { record.outcome = 'inconclusive'; record.reason = 'The problem this journey ran into was not confirmed by verification, so it is not reported.'; }
 	}
 	// One issue in several places becomes one finding; third-party failures say whose they are.
 	result.findings = polishFindings(result.findings, { origin });

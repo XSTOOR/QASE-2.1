@@ -56,6 +56,7 @@ function simulatedModels({ toolProbability = 0.9, journeys = [] } = {}) {
 		}
 		const system = String(typeof first === 'string' ? first : '');
 		if (system.includes('planning an automated test run')) { seen.plan++; return json({ choices: [{ message: { content: JSON.stringify({ focus: ['Search and contact form'], priorityPaths: ['/search', '/contact'], journeys, summary: 'A demo site with seeded defects.' }) } }], usage }); }
+		if (system.includes('reached the goal of one test journey')) { seen.journeyChecks = (seen.journeyChecks ?? 0) + 1; const steps = JSON.stringify(body.messages[1]?.content ?? ''); return json({ choices: [{ message: { content: JSON.stringify(/\d\. /.test(steps) || steps.includes('Click') || steps.includes('Open') ? { reached: true, siteProblem: '', evidence: 'The steps show the search and the result page.' } : { reached: 'unknown', evidence: 'No steps.' }) } }], usage }); }
 		if (system.includes('comparing screenshots')) { seen.layout++; return json({ choices: [{ message: { content: '{"issues":[]}' } }], usage }); }
 		if (system.includes('conclusion of a website QA report')) { seen.report++; return json({ choices: [{ message: { content: JSON.stringify({ summary: 'Simulated executive summary.', recommendations: [], fixes: [] }) } }], usage }); }
 		return json({ choices: [{ message: { content: '{}' } }], usage });
@@ -167,6 +168,9 @@ test('player: the journey the owner described is followed by JEV and checked', {
 		assert.deepEqual(steps.map(item => [item.id, item.workflow, item.origin]), [['journey-0', true, 'owner'], ['journey-1', false, 'plan']], 'your journey first, then the planned one');
 		assert.match(steps[1].title, /Search for widgets/);
 		assert.ok(session.hybrid.journeys[1].steps >= 1, 'JEV clicked through the planned journey too');
+		assert.ok(models.seen.journeyChecks >= 1, 'the planned journey was checked independently');
+		assert.equal(session.hybrid.journeys[1].outcome, 'passed', JSON.stringify(session.hybrid.journeys[1]));
+		assert.ok(session.hybrid.journeys[1].evidence.some(line => /^Goal reached:/.test(line)), 'the check is in the evidence');
 	} finally { await lab.close(); }
 });
 
