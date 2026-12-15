@@ -75,6 +75,18 @@ export async function clearBlockers(page) {
 		filled.push(`${target.label.slice(0, 60) || 'pop-up field'} → "${value}"`);
 		dismissed.push(...await dismissOverlays(page, { rounds: 1 }).catch(() => []));
 	}
+	// Blocking means covering the page: a dialog or a large layer on top at the centre of the screen.
+	// An in-page notice ("Warning! This is a demo website") is content, not a pop-up.
 	const still = (await openOverlays(page)).filter(item => item.modal);
-	return { dismissed, filled, blocked: still.length ? (still[0].text || 'a pop-up').slice(0, 80) : undefined };
+	const covering = still.length ? await page.evaluate(() => {
+		const hit = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+		for (let node = hit; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+			const style = getComputedStyle(node);
+			const box = node.getBoundingClientRect();
+			const layer = ['fixed', 'absolute'].includes(style.position) && box.width * box.height > innerWidth * innerHeight * 0.25;
+			if (node.matches('[role=dialog], [role=alertdialog], [aria-modal=true], dialog[open]') || layer) return (node.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 80) || 'a pop-up';
+		}
+		return '';
+	}).catch(() => '') : '';
+	return { dismissed, filled, blocked: covering || undefined };
 }

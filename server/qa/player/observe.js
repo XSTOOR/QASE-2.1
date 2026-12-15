@@ -180,7 +180,9 @@ export function describeFeatures(features) {
 export function templateGroup(url) {
 	try {
 		const parsed = new URL(url);
+		// /catalogue/some-book/index.html is the page "some-book": the index file is not a level of its own.
 		const segments = parsed.pathname.split('/').filter(Boolean);
+		if (segments.length && /^(index|default)\.(html?|php|aspx?)$/i.test(segments.at(-1))) segments.pop();
 		if (segments.length < 2) return undefined;
 		return `${parsed.origin}/${segments.slice(0, -1).join('/')}/*`;
 	} catch { return undefined; }

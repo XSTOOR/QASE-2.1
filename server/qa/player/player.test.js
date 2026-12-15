@@ -198,3 +198,60 @@ test('the AI describing one problem three ways becomes one finding; two differen
 	assert.equal(out.filter(item => item.detector?.startsWith('security.')).length, 2, 'CSP and HSTS stay separate');
 	assert.equal(out.length, 4);
 });
+
+test('template groups see /section/item/index.html as the page "item" under /section', async () => {
+	const { templateGroup } = await import('./observe.js');
+	assert.equal(templateGroup('https://books.toscrape.com/catalogue/a-light-in-the-attic_1000/index.html'), 'https://books.toscrape.com/catalogue/*');
+	assert.equal(templateGroup('https://books.toscrape.com/catalogue/sharp-objects_997/index.html'), 'https://books.toscrape.com/catalogue/*');
+	assert.equal(templateGroup('https://drytis.com/blog/post-one/'), 'https://drytis.com/blog/*');
+	assert.equal(templateGroup('https://drytis.com/pricing/'), undefined, 'a top-level page has no siblings to share a template with');
+	assert.equal(templateGroup('https://books.toscrape.com/index.html'), undefined);
+});
+
+test('a pop-up closed by plain text ("<p>Close</p>") is closed', { timeout: 60_000 }, async () => {
+	const browser = await chromium.launch();
+	try {
+		const page = await browser.newPage();
+		await page.setContent(`<main><button id="go">Go</button></main>
+			<div id="ad" class="modal" style="position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.4);display:grid;place-items:center">
+				<div class="modal-body" style="background:#fff;padding:20px"><h3>THIS IS A MODAL WINDOW</h3><p>Promo text.</p>
+				<div class="modal-footer"><p onclick="document.getElementById('ad').remove()" style="cursor:pointer">Close</p></div></div></div>`);
+		const result = await clearBlockers(page);
+		assert.equal(result.blocked, undefined, JSON.stringify(result));
+		assert.equal(await page.locator('#ad').count(), 0);
+	} finally { await browser.close(); }
+});
+
+test('the same problem worded with different pages, URLs or counts is one finding', async () => {
+	const { polishFindings } = await import('./polish.js');
+	const consoleError = page => ({ detector: 'page.console_error', category: 'console', severity: 'medium', url: `https://books.toscrape.com${page}`, actual: 'x',
+		title: `Console error: Mixed Content: The page at 'https://books.toscrape.com${page}' was loaded over HTTPS, but requested an insecure script 'http://x/jq.js'` });
+	const noAlt = (count, page) => ({ detector: 'page.image_alt_missing', category: 'accessibility', severity: count > 1 ? 'low' : 'medium', url: `https://x.test${page}`, actual: 'Images without alt.', title: `${count} image${count > 1 ? 's have' : ' has'} no alt text` });
+	const out = polishFindings([consoleError('/a'), consoleError('/b'), consoleError('/c'), noAlt(1, '/'), noAlt(3, '/gallery'), { detector: 'page.console_error', category: 'console', severity: 'medium', url: 'https://x.test/', actual: 'x', title: 'Console error: TypeError: undefined is not a function' }], { origin: 'https://books.toscrape.com' });
+	const consoleGroup = out.find(item => /Console error/.test(item.title) && item.grouped);
+	assert.equal(consoleGroup.grouped, 3);
+	assert.match(consoleGroup.title, /\(3 pages\)$/);
+	const alt = out.filter(item => item.detector === 'page.image_alt_missing');
+	assert.equal(alt.length, 1, alt.map(item => item.title).join(' | '));
+	assert.equal(alt[0].title, 'Image has no alt text (2 pages)');
+	assert.equal(alt[0].severity, 'medium');
+	assert.ok(out.some(item => item.title === 'Console error: TypeError: undefined is not a function'), 'a different console error stays separate');
+});
+
+test('mixed-content console lines are dropped when the security check already reports mixed content', async () => {
+	const { polishFindings } = await import('./polish.js');
+	const out = polishFindings([
+		{ detector: 'security.mixed_content', category: 'security', severity: 'medium', url: 'https://b.test/', title: 'HTTPS page loads insecure HTTP resources', actual: 'x' },
+		{ detector: 'page.console_error', category: 'console', severity: 'medium', url: 'https://b.test/', title: "Console error: Mixed Content: The page at 'https://b.test/' was loaded over HTTPS", actual: 'x' }
+	], { origin: 'https://b.test' });
+	assert.deepEqual(out.map(item => item.detector), ['security.mixed_content']);
+});
+
+test('an in-page notice is not a blocking pop-up; a dialog over the page is', { timeout: 60_000 }, async () => {
+	const browser = await chromium.launch();
+	try {
+		const page = await browser.newPage();
+		await page.setContent('<div class="alert alert-warning" role="alert" style="width:100%;height:120px"><strong>Warning!</strong> This is a demo website for web scraping purposes.</div><main><h1>Books</h1></main>');
+		assert.equal((await clearBlockers(page)).blocked, undefined, 'an in-flow alert banner is content');
+	} finally { await browser.close(); }
+});

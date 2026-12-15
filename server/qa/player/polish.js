@@ -11,9 +11,16 @@
 const RANK = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
 const quoted = /"[^"]{1,120}"/g;
 
-/** The finding's shape with its examples taken out: findings with the same shape are the same issue. */
+/** The finding's wording with its specifics taken out: addresses, quoted examples, counts and plurals. */
+export function wordingShape(title) {
+	return String(title ?? '').toLowerCase()
+		.replace(/https?:\/\/\S+/g, 'url').replace(/"[^"]{0,200}"|'[^']{0,200}'/g, 'q')
+		.replace(/\d+(\.\d+)?/g, '#').replace(/\b(has|have|is|are|was|were|does|do)\b/g, '').replace(/\b([a-z]{3,})s\b/g, '$1').replace(/\s+/g, ' ').trim();
+}
+
+/** The finding's shape: findings with the same shape are the same issue seen in different places. */
 export function shapeOf(finding) {
-	return `${finding.detector ?? ''}|${finding.category ?? ''}|${String(finding.title ?? '').replace(quoted, '"…"').replace(/\d+(\.\d+)?/g, '#')}`;
+	return `${finding.detector ?? ''}|${finding.category ?? ''}|${wordingShape(finding.title)}`;
 }
 
 const examplesOf = finding => [...String(finding.title ?? '').matchAll(quoted)].map(match => match[0]);
@@ -28,18 +35,22 @@ export function groupSimilar(findings, { min = 3 } = {}) {
 	}
 	const out = [];
 	for (const list of groups.values()) {
-		// Only findings whose titles name an example ("…: "engineer"") are grouped; distinct issues stay apart.
-		if (list.length < min || !examplesOf(list[0]).length) { out.push(...list); continue; }
+		// Grouped: findings that name an example ("…: "engineer"", a URL) or a count ("1 image", "3 images").
+		const specific = examplesOf(list[0]).length || /https?:\/\/|'[^']+'|^\d+ /.test(String(list[0].title));
+		const needed = /^\d+ /.test(String(list[0].title)) ? 2 : min;
+		if (list.length < needed || !specific) { out.push(...list); continue; }
 		const sorted = [...list].sort((a, b) => (RANK[a.severity] ?? 5) - (RANK[b.severity] ?? 5));
 		const first = sorted[0];
 		const examples = [...new Set(list.flatMap(examplesOf))];
 		const urls = [...new Set(list.flatMap(item => [item.url, ...(item.urls ?? [])]).filter(Boolean))];
 		const viewports = [...new Set(list.flatMap(item => item.viewports ?? []))];
-		const base = String(first.title).split(':')[0].replace(quoted, '').trim() || first.title;
+		const counted = /^\d+ /.test(String(first.title));
+		const base = (counted ? String(first.title).replace(/^\d+ /, '').replace(/^(\w+?)s\b/, '$1') : String(first.title).split(':')[0].replace(quoted, '')).replace(/\s+/g, ' ').trim() || first.title;
+		const where = examples.length ? `Seen at ${examples.slice(0, 8).join(', ')}${examples.length > 8 ? ` and ${examples.length - 8} more` : ''}${urls.length > 1 ? ` on ${urls.length} pages` : ''}.` : `Seen on ${urls.length} pages: ${urls.slice(0, 6).map(url => { try { return new URL(url).pathname; } catch { return url; } }).join(', ')}${urls.length > 6 ? '…' : ''}.`;
 		out.push({
 			...first,
-			title: `${base} (${list.length} places)`,
-			actual: `${String(first.actual ?? '').replace(quoted, '').trim()} Seen at ${examples.slice(0, 8).join(', ')}${examples.length > 8 ? ` and ${examples.length - 8} more` : ''}${urls.length > 1 ? ` on ${urls.length} pages` : ''}.`,
+			title: counted ? `${base.charAt(0).toUpperCase()}${base.slice(1)} (${urls.length > 1 ? `${urls.length} pages` : `${list.length} places`})` : `${base} (${urls.length > 1 ? `${urls.length} pages` : `${list.length} places`})`,
+			actual: `${String(first.actual ?? '').replace(quoted, '').replace(/\s+/g, ' ').trim()} ${where}`,
 			urls, viewports, grouped: list.length,
 			steps: [...(first.steps ?? []), urls.length > 1 ? `Also on: ${urls.slice(1, 6).join(', ')}` : ''].filter(Boolean)
 		});
@@ -65,8 +76,14 @@ export function labelThirdParty(findings, origin) {
 	});
 }
 
+/** A browser console line about mixed content repeats what the mixed-content security check reports. */
+export function dropEchoes(findings) {
+	const mixed = findings.some(item => item.detector === 'security.mixed_content');
+	return mixed ? findings.filter(item => !(item.detector === 'page.console_error' && /mixed content/i.test(item.title))) : findings;
+}
+
 export function polishFindings(findings, { origin } = {}) {
-	return groupSimilar(mergeAiDuplicates(labelThirdParty(findings, origin)));
+	return groupSimilar(mergeAiDuplicates(labelThirdParty(dropEchoes(findings), origin)));
 }
 
 /** A finding's identity across runs: the same issue on the same page, whatever its wording or examples. */

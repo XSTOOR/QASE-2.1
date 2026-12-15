@@ -46,7 +46,13 @@ function scanOverlays({ dismiss, never, includeToasts = false }) {
 		const controls = [...overlay.querySelectorAll('button, [role=button], a, input[type=button], input[type=submit]')].filter(el => { const r = el.getBoundingClientRect(); return r.width > 4 && r.height > 4; });
 		const named = controls.map(el => ({ el, text: label(el) }));
 		const close = named.find(item => dismissRe.test(item.text) && !neverRe.test(item.text))
-			?? named.find(item => /close|dismiss/i.test(item.el.getAttribute('aria-label') ?? '') || /close|dismiss/i.test(item.el.className?.toString?.() ?? ''));
+			?? named.find(item => /close|dismiss/i.test(item.el.getAttribute('aria-label') ?? '') || /close|dismiss/i.test(item.el.className?.toString?.() ?? ''))
+			// Many sites close a pop-up with plain text: <p>Close</p>, <span>×</span>. A short visible
+			// element whose whole text is a close word counts as the close control.
+			?? [...overlay.querySelectorAll('p, span, div, i, em, strong, small, label')]
+				.filter(el => { if (el.children.length) return false; const box = el.getBoundingClientRect(); const st = getComputedStyle(el); return box.width >= 6 && box.height >= 6 && st.visibility !== 'hidden' && st.display !== 'none'; })
+				.map(el => ({ el, text: (el.textContent || '').replace(/\s+/g, ' ').trim() }))
+				.find(item => /^(close|close window|×|✕|✖|x|dismiss|no,? thanks|not now|maybe later|skip)$/i.test(item.text));
 		const r = overlay.getBoundingClientRect();
 		const modal = overlay.matches('[role=dialog], [role=alertdialog], [aria-modal=true], dialog[open]') || (r.width * r.height > innerWidth * innerHeight * 0.08 && r.left < innerWidth / 2 && r.right > innerWidth / 2);
 		if (!modal && !close) continue;

@@ -72,6 +72,7 @@ const DEFAULT_FIX = {
 };
 
 const TOOL_LABEL = Object.fromEntries([...PAGE_TOOLS, ...SITE_TOOLS].map(tool => [tool.id, tool.label]));
+const CREDENTIAL_JOURNEY = /\b(log ?in|logs ?in|sign ?in|signs ?in|password|passcode|credential|username|2fa|otp|one-time code)\b/i;
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const pathOf = url => { try { const u = new URL(url); return `${u.pathname}${u.search}` || '/'; } catch { return url; } };
 const positive = (value, fallback, max) => { const n = Math.round(Number(value)); return Number.isFinite(n) && n > 0 ? Math.min(n, max) : fallback; };
@@ -138,6 +139,7 @@ function ownerFocus(session) {
 
 const PLAN_PROMPT = `You are the lead QA engineer planning an automated test run of a website. Our engine will visit every page it can reach and run predefined checks (layout on each device, navigation, forms, interactions, security). Your plan only steers priorities.
 Also propose up to 3 short user journeys that matter most for this site (what a real visitor comes to do), each achievable in about 15 clicks without buying, paying or deleting anything; another model will click through them.
+Never propose a journey that logs in, signs in, resets a password or types any credential, even when the page shows demo usernames or passwords: signing in is done separately with an account the owner provides.
 Answer JSON only: {"focus":["short testing priority", ...up to 6],"priorityPaths":["/path", ...up to 8 paths on this site worth testing first],"journeys":[{"goal":"what the visitor does and what should happen","start":"/path"}],"summary":"one sentence on what this site is"}.`;
 
 export async function runPlayer({ session, runStore, record, signal, fetchImpl = fetch, modelFetch = fetch, env = process.env, settings = qaModelSettings(env), artifactStore = createArtifactStore(), replay = createReplayStore() }) {
@@ -267,7 +269,8 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	};
 	let laneSignIn = async () => {};
 	const templates = new Map(); // parent path → { full, layouts, examples } of fully tested pages
-	const uiWalk = { barren: 0, noted: false }; // pages in a row where clicking through revealed no new screen
+	const uiWalk = { barren: 0, noted: false };
+	const blockedBy = {}; // pop-up text → pages it could not be closed on // pages in a row where clicking through revealed no new screen
 	const siteWide = new Set(); // fingerprints of findings from the site-wide tools
 	const enqueueLate = new Set(); // screens reached by journeys
 	let loaded = false;
@@ -352,7 +355,8 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			], { maxTokens: 700, signal, purpose: 'plan' }).catch(() => undefined);
 			if (plan) {
 				plan = { focus: (Array.isArray(plan.focus) ? plan.focus : []).map(String).slice(0, 6), priorityPaths: (Array.isArray(plan.priorityPaths) ? plan.priorityPaths : []).map(String).slice(0, 8), summary: String(plan.summary ?? '').slice(0, 300),
-					journeys: (Array.isArray(plan.journeys) ? plan.journeys : []).filter(item => typeof item?.goal === 'string' && item.goal.trim()).slice(0, 3).map(item => ({ goal: item.goal.slice(0, 300), start: typeof item.start === 'string' ? item.start.slice(0, 200) : undefined })) };
+					// Backstop to the prompt: a planned journey never signs in or types credentials (page text could ask for it).
+					journeys: (Array.isArray(plan.journeys) ? plan.journeys : []).filter(item => typeof item?.goal === 'string' && item.goal.trim() && !CREDENTIAL_JOURNEY.test(item.goal)).slice(0, 3).map(item => ({ goal: item.goal.slice(0, 300), start: typeof item.start === 'string' ? item.start.slice(0, 200) : undefined })) };
 				state.plan = plan;
 			}
 		}
@@ -483,7 +487,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				const notes = cleared.flatMap(item => [...item.dismissed, ...item.filled]);
 				if (notes.length) pageRecord.popups = [...new Set(notes)].slice(0, 6);
 				const stillBlocked = cleared.find(item => item.blocked)?.blocked;
-				if (stillBlocked) limitation('pages', `A pop-up ("${stillBlocked}") could not be closed on ${pathOf(url)}; checks under it may be incomplete and were not reported as bugs.`);
+				if (stillBlocked) (blockedBy[stillBlocked] ??= []).push(pathOf(url)); // one note per pop-up, at the end
 				const obs = await observePage(primary.page, { log: primary.log, inScope: primary.browser.inScope, origin });
 				pageRecord.title = obs.title;
 				pageRecord.status = obs.status;
@@ -616,6 +620,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		if (notReached.length) limitation('pages', `${plural(notReached.length, 'page')} found but not tested because the run time limit (${Math.round(options.budgetMs / 60000)} min) was reached: ${notReached.slice(0, 8).map(pathOf).join(', ')}${notReached.length > 8 ? '…' : ''}. Raise QASE_QA_MAX_MINUTES to cover them.`, true);
 		if (state.overflow) limitation('pages', `The site links to more pages than this run's limit of ${options.maxPages}; ${plural(state.overflow, 'further link')} were not queued. Raise QASE_PLAYER_MAX_PAGES to test more.`, true);
 		if (state.uiWalkStopped) limitation('pages', state.uiWalkStopped);
+		for (const [text, paths] of Object.entries(blockedBy)) limitation('pages', `A pop-up ("${text}") could not be closed on ${plural(paths.length, 'page')} (${paths.slice(0, 4).join(', ')}${paths.length > 4 ? '…' : ''}); checks under it may be incomplete, and features it covered were not reported as broken.`, paths.length > 2);
 		await stage('pages', 'done', `${plural(state.pages.length, 'page')} tested${state.replayed ? `, ${state.replayed} unchanged and replayed` : ''}; JEV chose the tools on ${state.decisions.jev}`);
 		try { await runStore.updateActivity(session, progressActivity, { status: 'done', summary: state.phases.pages.detail }); } catch { /* best effort */ }
 
