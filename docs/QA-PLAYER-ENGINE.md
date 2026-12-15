@@ -185,6 +185,7 @@ Each fix below came from reading a real report, not from a test written in advan
 | the-internet.herokuapp.com (30 pages) | 4.8 → 6.8 min* | 31 → 28 | a planned journey signed in with the demo credentials (credential journeys banned); a text-only "Close" not clicked (found); broken images reported three ways (one finding) |
 | demo.playwright.dev/todomvc | 2.8 → 2.0 min | 12 → 11 | a journey "passed" after one step (independent goal check); the agent could not add a to-do (type + Enter offered) |
 | demoqa.com (30 pages) | 11.3 min | 36 (before fixes) | **critical false alarm "/phpinfo.php is open"** on a single-page app (fallback probe + signatures); the agent closed the "Add" dialog its own click opened (kept); 6 ungrouped CLS findings and 5 AI wordings of "ads cover content" (grouped) |
+| drytis.com (30 pages, after all fixes) | 6.8 min | 20 | no regressions; journeys that did not reach their goal are now "not confirmed" instead of a false pass; a page-level finding ("3 pages share the title") was being re-grouped into broken English (kept as worded) |
 | testphp.vulnweb.com | — | — | refused connections from this network; reported as blocked, and pages that could not be opened are no longer counted as tested |
 
 \* run alongside another site, with replay of 26 unchanged pages.

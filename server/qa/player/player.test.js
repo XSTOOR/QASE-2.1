@@ -333,3 +333,11 @@ test('a heading check and an AI note about the same missing heading are one find
 	], { origin: 'https://d.test' });
 	assert.deepEqual(out.map(item => item.title).sort(), ['Heading levels are skipped', 'Page has no main heading (h1)']);
 });
+
+test('a finding already about several pages is kept as worded, once', async () => {
+	const { polishFindings } = await import('./polish.js');
+	const same = path => ({ detector: 'site.duplicate_titles', category: 'seo', severity: 'low', url: `https://d.test${path}`, title: '3 pages share the title "Drytis"', actual: 'x' });
+	const out = polishFindings([same('/a'), same('/b'), same('/c')], { origin: 'https://d.test' });
+	assert.deepEqual(out.map(item => item.title), ['3 pages share the title "Drytis"']);
+	assert.equal(out[0].urls.length, 3);
+});
