@@ -2444,7 +2444,7 @@
     },
     {
       "path": "server/qa/player/engine.js",
-      "sha256": "bb0a32886c9ca69afc4bb50b64e8d5924377c2b991e4cd1fc42d92e962a848fd"
+      "sha256": "46f850232bfc2589f3e74c0b6e2876a40682a1805f6d0bf0cf11ae89c343c896"
     },
     {
       "path": "server/qa/player/observe.js",
@@ -2452,7 +2452,7 @@
     },
     {
       "path": "server/qa/player/player.integration.test.js",
-      "sha256": "1b506f6958a584680471a150360cf1c849b73f41144356a812c19dbfa1360bce"
+      "sha256": "0eac850faf0c5e40561e97131b39f7ecc29c34c29b4d66bee2962117e819b081"
     },
     {
       "path": "server/qa/player/player.test.js",

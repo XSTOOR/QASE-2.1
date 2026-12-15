@@ -23,9 +23,10 @@ function harness(targetUrl, extra = {}) {
 		async addActivity(s, activity) { s.activities.push(activity); return activity; },
 		async updateActivity(s, id, patch) { Object.assign(s.activities.find(item => item.id === id) ?? {}, patch); },
 		async setStatus(s, status, detail) { s.status = status; s.statusDetail = detail; },
-		publish() {}
+		publish(s, type, payload) { if (type === 'frame') frames.push(payload.frame); }
 	};
-	return { session, runStore, commits, artifactStore: { save: () => ({ artifactId: `ART-${Math.random().toString(16).slice(2, 8)}` }) } };
+	const frames = [];
+	return { session, runStore, commits, frames, artifactStore: { save: () => ({ artifactId: `ART-${Math.random().toString(16).slice(2, 8)}` }) } };
 }
 
 const json = body => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -67,13 +68,20 @@ const tempReplay = async () => createReplayStore({ dir: await fs.mkdtemp(path.jo
 test('player: one session tests every page in three views, JEV picks the tools, findings are published', { timeout: 420_000 }, async () => {
 	const lab = await startQaLab();
 	try {
-		const { session, runStore, commits, artifactStore } = harness(lab.url);
+		const { session, runStore, commits, frames, artifactStore } = harness(lab.url);
 		const models = simulatedModels();
+		const record = {};
 		const started = Date.now();
 		// Two lanes: parallel pages in separate browsers.
-		await runPlayer({ session, runStore, record: {}, env: { ...ENV, QASE_PLAYER_PARALLEL: '2' }, settings: qaModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'jev-key' }, {}), modelFetch: models.fetchImpl, artifactStore, replay: await tempReplay() });
+		await runPlayer({ session, runStore, record, env: { ...ENV, QASE_PLAYER_PARALLEL: '2' }, settings: qaModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'jev-key' }, {}), modelFetch: models.fetchImpl, artifactStore, replay: await tempReplay() });
 		const seconds = Math.round((Date.now() - started) / 1000);
 		assert.equal(session.status, 'done', session.statusDetail);
+		// The live preview reaches the app: frames of the pages being tested, from both lanes' pages.
+		assert.ok(frames.length >= 5, `preview frames published: ${frames.length}`);
+		assert.ok(frames.every(frame => frame.base64 && frame.mimeType === 'image/jpeg'));
+		const framed = new Set(frames.map(frame => new URL(frame.url).pathname));
+		assert.ok(framed.size >= 3, `the preview followed the pages being tested: ${[...framed].join(', ')}`);
+		assert.equal(typeof record.bridge.getLastFrame, 'function');
 		assert.equal(session.report.summary, 'Simulated executive summary.');
 		assert.equal(session.hybrid.architecture, 'player');
 		assert.equal(session.hybrid.views.length, 3, 'desktop, tablet and mobile in one run');

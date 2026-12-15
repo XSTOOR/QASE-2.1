@@ -252,6 +252,19 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	};
 	const browsers = new Map(); // engine id → QaBrowser
 	const laneBrowsers = []; // the extra browsers of the parallel lanes
+	// Live preview: one lane streams at a time (the page that started last); its frames go to the app.
+	const preview = { lane: 0, running: new Map() };
+	const previewFrames = laneIndex => frame => {
+		if (laneIndex !== preview.lane) return;
+		try { runStore.publish?.(session, 'frame', { frame }); } catch { /* the live view is best effort */ }
+	};
+	let laneOf = () => undefined;
+	const showLane = laneIndex => {
+		if (preview.lane === laneIndex) return;
+		laneOf(preview.lane)?.stopFrames?.();
+		preview.lane = laneIndex;
+		laneOf(laneIndex)?.startFrames?.();
+	};
 	let laneSignIn = async () => {};
 	const templates = new Map(); // parent path → { full, layouts, examples } of fully tested pages
 	const uiWalk = { barren: 0, noted: false }; // pages in a row where clicking through revealed no new screen
@@ -280,7 +293,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				const instance = await createQaBrowser({
 					session: engineId === (session.engine ?? 'chromium') ? session : { ...session, engine: engineId, environmentSnapshot: undefined },
 					allowWrites: state.allowWrites,
-					publishFrame: engineId === views[0].engine ? record?.bridge?.publishFrame : undefined,
+					publishFrame: engineId === views[0].engine ? previewFrames(0) : undefined,
 					onBlocked: noteBlocked,
 					env
 				});
@@ -294,7 +307,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		const activeViews = active;
 		for (const view of active) view.browser = browsers.get(view.engine);
 		const primaryBrowser = browsers.get(views[0].engine);
-		if (record) record.bridge = { getLastFrame: () => primaryBrowser.getLastFrame(), stopFrames: () => primaryBrowser.stopFrames?.() };
+		if (record) record.bridge = { getLastFrame: () => laneOf(preview.lane)?.getLastFrame?.() ?? primaryBrowser.getLastFrame(), stopFrames: () => { for (const instance of [primaryBrowser, ...laneBrowsers]) instance.stopFrames?.(); } };
 		// The live preview: frames from whichever page the engine is working on in the first view.
 		primaryBrowser.startFrames?.();
 		session.runtimeFacts = await primaryBrowser.observeRuntime?.().catch(() => undefined) ?? session.runtimeFacts;
@@ -406,12 +419,13 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			const lane = new Map();
 			for (const engineId of browsers.keys()) {
 				const instance = await createQaBrowser({ session: engineId === (session.engine ?? 'chromium') ? session : { ...session, engine: engineId, environmentSnapshot: undefined },
-					allowWrites: state.allowWrites, onBlocked: noteBlocked, env }).catch(() => undefined);
+					allowWrites: state.allowWrites, onBlocked: noteBlocked, publishFrame: engineId === views[0].engine ? previewFrames(index) : undefined, env }).catch(() => undefined);
 				if (instance) lane.set(engineId, instance);
 			}
 			if (lane.size === browsers.size) { lanes.push(lane); freeLanes.push(lanes.length - 1); laneBrowsers.push(...lane.values()); }
 			else for (const instance of lane.values()) await instance.close?.().catch(() => {});
 		}
+		laneOf = laneIndex => lanes[laneIndex]?.get(views[0].engine);
 		const syncLaneSignIn = async () => {
 			const signedInState = primaryBrowser.signedInState?.();
 			for (const lane of lanes.slice(1)) {
@@ -449,7 +463,12 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			const closeAll = () => Promise.all(opened.map(view => view.page?.close().catch(() => {})));
 			try {
 				const primary = ready.find(view => view.key === active[0].key) ?? ready[0];
-				if (primary?.browser === primaryBrowser) primaryBrowser.setActivePage?.(primary.page);
+				// The preview follows the page that started last, in whichever lane it runs.
+				if (primary?.page) {
+					primary.browser.setActivePage?.(primary.page);
+					preview.running.set(laneIndex, Date.now());
+					showLane(laneIndex);
+				}
 				if (!primary) {
 					pageRecord.state = 'failed';
 					pageRecord.note = opened[0]?.error ?? 'The page could not be opened.';
@@ -578,7 +597,12 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					const url = queue.shift();
 					const lane = freeLanes.shift() ?? 0;
 					const task = testPage(url, lane).catch(error => { limitation('pages', `${pathOf(url)} failed: ${String(error?.message ?? error).slice(0, 160)}`); })
-						.finally(async () => { freeLanes.push(lane); running.delete(task); await sayOutages(); await syncTodos(); await persist(); });
+						.finally(async () => {
+							preview.running.delete(lane);
+							// This page closed: show the most recently started page still running.
+							if (preview.lane === lane && preview.running.size) showLane([...preview.running.entries()].sort((a, b) => b[1] - a[1])[0][0]);
+							freeLanes.push(lane); running.delete(task); await sayOutages(); await syncTodos(); await persist();
+						});
 					running.add(task);
 				}
 				if (!running.size) break;
@@ -595,6 +619,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		await stage('pages', 'done', `${plural(state.pages.length, 'page')} tested${state.replayed ? `, ${state.replayed} unchanged and replayed` : ''}; JEV chose the tools on ${state.decisions.jev}`);
 		try { await runStore.updateActivity(session, progressActivity, { status: 'done', summary: state.phases.pages.detail }); } catch { /* best effort */ }
 
+		showLane(0); // journeys and suites run in the first browser
 		// Animation filmstrips captured while clicking: one visual review pass (vision model).
 		if (shared.filmstrips.length && models.visionAvailable?.() && models.state.reasoner.visionOk === true && !stopped()) {
 			await progress(`Reviewing ${plural(shared.filmstrips.length, 'animation filmstrip')}`);
