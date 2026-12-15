@@ -243,7 +243,16 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	const blocked = { writes: 0, offsite: 0, samples: [] };
 	// Blocked writes per browser context: a tool in its own context counts only its own.
 	const blockedByContext = new WeakMap();
+	const noteBlocked = event => {
+		if (event.kind === 'write_blocked') {
+			blocked.writes++;
+			if (event.context) blockedByContext.set(event.context, (blockedByContext.get(event.context) ?? 0) + 1);
+		} else blocked.offsite++;
+		if (blocked.samples.length < 5) blocked.samples.push({ kind: event.kind, url: event.url, method: event.method });
+	};
 	const browsers = new Map(); // engine id → QaBrowser
+	const laneBrowsers = []; // the extra browsers of the parallel lanes
+	let laneSignIn = async () => {};
 	const templates = new Map(); // parent path → { full, layouts, examples } of fully tested pages
 	const uiWalk = { barren: 0, noted: false }; // pages in a row where clicking through revealed no new screen
 	const siteWide = new Set(); // fingerprints of findings from the site-wide tools
@@ -272,7 +281,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					session: engineId === (session.engine ?? 'chromium') ? session : { ...session, engine: engineId, environmentSnapshot: undefined },
 					allowWrites: state.allowWrites,
 					publishFrame: engineId === views[0].engine ? record?.bridge?.publishFrame : undefined,
-					onBlocked: event => { if (event.kind === 'write_blocked') { blocked.writes++; if (event.context) blockedByContext.set(event.context, (blockedByContext.get(event.context) ?? 0) + 1); } else blocked.offsite++; if (blocked.samples.length < 5) blocked.samples.push(event); },
+					onBlocked: noteBlocked,
 					env
 				});
 				browsers.set(engineId, instance);
@@ -282,6 +291,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			}
 		}
 		const active = views.filter(view => browsers.has(view.engine));
+		const activeViews = active;
 		for (const view of active) view.browser = browsers.get(view.engine);
 		const primaryBrowser = browsers.get(views[0].engine);
 		if (record) record.bridge = { getLastFrame: () => primaryBrowser.getLastFrame(), stopFrames: () => primaryBrowser.stopFrames?.() };
@@ -357,7 +367,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				}
 			}
 			state.signedIn = Boolean(outcome.ok);
-			if (outcome.ok) state.signedInUrl = outcome.url;
+			if (outcome.ok) { state.signedInUrl = outcome.url; await laneSignIn(); }
 			if (outcome.ok) {
 				enqueue(outcome.url, { front: true });
 				if (browsers.size > 1) limitation('signin', 'The signed-in area was tested in the primary browser only; the other browsers tested the public pages.');
@@ -387,7 +397,33 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		const replaySettings = settingsKey({ views: active, signedIn: state.signedIn });
 		const shared = { checkedNav: new Set(), checkedOnce: new Set(), checkedApi: new Set(), seenControls: {}, uiMemory: {}, filmstrips: [], enqueue: url => enqueue(url), testedTemplates: () => new Set([...queued].map(routeTemplate)) };
 
-		const testPage = async url => {
+		// Lanes: each parallel page slot gets its own browser per engine. Headless Chrome draws every
+		// screenshot in one GPU process per browser; with one browser, parallel pages queued behind it
+		// (measured: that process at 100% of one core while the Mac sat 74% idle).
+		const lanes = [new Map(browsers)];
+		const freeLanes = [0];
+		for (let index = 1; index < options.parallel; index++) {
+			const lane = new Map();
+			for (const engineId of browsers.keys()) {
+				const instance = await createQaBrowser({ session: engineId === (session.engine ?? 'chromium') ? session : { ...session, engine: engineId, environmentSnapshot: undefined },
+					allowWrites: state.allowWrites, onBlocked: noteBlocked, env }).catch(() => undefined);
+				if (instance) lane.set(engineId, instance);
+			}
+			if (lane.size === browsers.size) { lanes.push(lane); freeLanes.push(lanes.length - 1); laneBrowsers.push(...lane.values()); }
+			else for (const instance of lane.values()) await instance.close?.().catch(() => {});
+		}
+		const syncLaneSignIn = async () => {
+			const signedInState = primaryBrowser.signedInState?.();
+			for (const lane of lanes.slice(1)) {
+				const instance = lane.get(views[0].engine);
+				if (instance && signedInState?.state) await instance.useSignedInState(signedInState.state, { sessionStorage: signedInState.sessionStorage });
+			}
+		};
+		await syncLaneSignIn();
+		laneSignIn = syncLaneSignIn;
+
+		const testPage = async (url, laneIndex = 0) => {
+			const active = activeViews.map(view => ({ ...view, browser: lanes[laneIndex].get(view.engine) ?? view.browser }));
 			const pageRecord = { url, state: 'running', tools: [], findings: 0, startedAt: Date.now() };
 			state.pages.push(pageRecord);
 			void syncTodos().then(() => persist()); // the page shows as running right away
@@ -540,8 +576,9 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			while ((queue.length || running.size) && !stopped()) {
 				while (queue.length && running.size < options.parallel && Date.now() < deadline() && !stopped()) {
 					const url = queue.shift();
-					const task = testPage(url).catch(error => { limitation('pages', `${pathOf(url)} failed: ${String(error?.message ?? error).slice(0, 160)}`); })
-						.finally(async () => { running.delete(task); await sayOutages(); await syncTodos(); await persist(); });
+					const lane = freeLanes.shift() ?? 0;
+					const task = testPage(url, lane).catch(error => { limitation('pages', `${pathOf(url)} failed: ${String(error?.message ?? error).slice(0, 160)}`); })
+						.finally(async () => { freeLanes.push(lane); running.delete(task); await sayOutages(); await syncTodos(); await persist(); });
 					running.add(task);
 				}
 				if (!running.size) break;
@@ -690,7 +727,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		limitation(state.phase, `The run stopped early: ${String(error?.message ?? error).split('\n')[0].slice(0, 200)}`, true);
 	} finally {
 		await replay.save(host).catch(error => console.warn('[qa-player] replay save failed:', error?.message));
-		for (const instance of browsers.values()) await instance.close?.().catch(() => {});
+		for (const instance of [...browsers.values(), ...laneBrowsers]) await instance.close?.().catch(() => {});
 	}
 
 	// The report says plainly when the AI models could not be used: the run is then rules-only.

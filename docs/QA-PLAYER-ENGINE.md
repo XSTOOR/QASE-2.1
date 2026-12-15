@@ -48,6 +48,32 @@ Then the run continues in this order:
 4. **Site-wide tools**, once. every finding goes through the usual verification
 (`triage.js`), and the usual report is written. Findings, the PDF, Full review and the UI work as before.
 
+## Speed rules (from real drytis.com runs)
+
+- **Scheduler:** new links wake the scheduler at once, so the second page starts while the first is
+  still being tested. `QASE_PLAYER_PARALLEL` pages run together (default by CPU count).
+- **Same layout, light pass:** pages under one parent path (`/blog/*`, `/legal/*`) whose layout
+  signature (element types and classes, not text) matches two fully tested siblings get the page
+  audit and security checks in the first view only. The report names them and the pages they match.
+- **Click-through stops when barren:** discovery by clicking stops after 3 pages in a row reveal no
+  screen without a link. It produces no findings itself; single-page apps keep it running.
+- **Own tabs run alongside:** click-through, menu-link check, reduced motion and injection probes run
+  beside the tools that share the page. Forms run in a private context (so only their own blocked
+  submissions count) but in sequence: typing beside the interactions check made its opens-behind
+  measurement miss a seeded defect.
+- **Replay:** unchanged pages and, for an unchanged site, the suites reuse the last result.
+
+## Report quality
+
+- **One issue, one finding:** the same check with the same wording except the example, seen in 3+
+  places, is published once with every place listed.
+- **Third parties named:** a failing request to another company's service says whose it is and ranks low.
+- **Since the last run:** every report states new, fixed and still-open issues compared with the last
+  completed run of the same site; new findings carry a "New" tag in the Findings list.
+- **AI outages stated:** if the reasoning model or JEV cannot be used (for example HTTP 402 from the
+  model gateway), the chat says so at once and the report lists what was missing as a result.
+- **Live preview:** the preview shows the page being tested in the first view.
+
 ## Tools
 
 Page tools: `page_audit` (layout, accessibility, console, performance; every view),
@@ -103,6 +129,15 @@ browser only.
 | `QASE_REPLAY_MAX_DAYS` | 14 | Stored results older than this are not reused |
 
 There is no per-page time limit: a page is tested completely or the run says it was not reached.
+
+## Measured on drytis.com (MacBook, Chrome desktop + mobile, AI models refused with HTTP 402)
+
+| Run | Pages | Time | Notes |
+|---|---|---|---|
+| First player run (6 views) | 26 | 10.3 min | before the fixes below |
+| Same, 2 views | 26 | 12.2 min | first page ran alone for 3.5 min |
+| After scheduler, light pass, lighter reloads | 26 | 8.7 min | replay off |
+| Re-run, replay on | 26 | 5.8 min | 18 pages unchanged |
 
 ## Measured (QASE's seeded-defect test site, sandbox, simulated models)
 

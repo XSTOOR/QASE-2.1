@@ -70,7 +70,8 @@ test('player: one session tests every page in three views, JEV picks the tools, 
 		const { session, runStore, commits, artifactStore } = harness(lab.url);
 		const models = simulatedModels();
 		const started = Date.now();
-		await runPlayer({ session, runStore, record: {}, env: ENV, settings: qaModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'jev-key' }, {}), modelFetch: models.fetchImpl, artifactStore, replay: await tempReplay() });
+		// Two lanes: parallel pages in separate browsers.
+		await runPlayer({ session, runStore, record: {}, env: { ...ENV, QASE_PLAYER_PARALLEL: '2' }, settings: qaModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'jev-key' }, {}), modelFetch: models.fetchImpl, artifactStore, replay: await tempReplay() });
 		const seconds = Math.round((Date.now() - started) / 1000);
 		assert.equal(session.status, 'done', session.statusDetail);
 		assert.equal(session.report.summary, 'Simulated executive summary.');

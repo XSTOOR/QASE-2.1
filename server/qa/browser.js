@@ -710,6 +710,8 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		},
 		context, openPage, goto, settle, interact, activate, aimPoint, markedScreenshot, permitWritesFor, useSignedInState,
 		signedIn: () => Boolean(storageState),
+		// The signed-in state, to copy into another browser (the player's parallel lanes).
+		signedInState: () => ({ state: storageState, sessionStorage: sessionSnapshot }),
 		startFrames, stopFrames,
 		getLastFrame: () => lastFrame,
 		/** Counts of refused requests by kind, and the most recent refusals. */
