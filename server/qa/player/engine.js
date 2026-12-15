@@ -18,6 +18,7 @@
  * QASE QA run, so findings, the PDF, the Full review and the UI all work as before.
  */
 import { randomUUID } from 'node:crypto';
+import os from 'node:os';
 import { redact } from '../../secrets.js';
 import { createArtifactStore } from '../../artifactStore.js';
 import { checkRuntimeIdentity } from '../../runRuntime.js';
@@ -79,7 +80,8 @@ export function playerOptions(env = process.env) {
 		budgetMs: positive(env.QASE_QA_MAX_MINUTES, 15, 120) * 60_000,
 		maxPages: positive(env.QASE_PLAYER_MAX_PAGES, 30, 300),
 		// Pages tested at the same time; each opens one tab per selected view.
-		parallel: positive(env.QASE_PLAYER_PARALLEL, 2, 6),
+		// Each page opens one tab per view: 3 at a time on a machine with 8+ cores, 1 on a small server.
+		parallel: positive(env.QASE_PLAYER_PARALLEL, (() => { const cores = os.availableParallelism?.() ?? os.cpus().length; return cores >= 8 ? 3 : cores >= 4 ? 2 : 1; })(), 6),
 		// Journeys the reasoning model plans and JEV drives, after the owner's own journey.
 		journeys: Math.min(5, Math.max(0, Number.isFinite(Number(env.QASE_PLAYER_JOURNEYS)) && env.QASE_PLAYER_JOURNEYS !== '' && env.QASE_PLAYER_JOURNEYS !== undefined ? Math.round(Number(env.QASE_PLAYER_JOURNEYS)) : 2)),
 		suites: env.QASE_PLAYER_SUITES !== 'false',
@@ -219,6 +221,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				: /\b40[13]\b/.test(String(error)) ? `its API key was refused (${error}). Check the key in Settings`
 					: `it is not responding (${error ?? 'no answer'})`;
 			outageNotes.push(down ? `${name} can't be used: ${why}. Testing continues with the engine's own rules, without ${role === 'jev' ? 'JEV choosing the checks' : 'the plan, planned journeys and visual review'}.` : `${name} is back.`);
+			void sayOutages(); // tell the owner now, not when the current page finishes
 		} });
 	const sayOutages = async () => { while (outageNotes.length) await say(outageNotes.shift()); };
 	const flushUsage = async () => {
@@ -230,10 +233,15 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 
 	const views = resolveViews(session);
 	const queue = [];
+	// New links wake the page scheduler at once: the second page starts while the first is still being tested.
+	let wake = () => {};
+	const wakeScheduler = () => wake();
 	const queued = new Set();
 	const allLinks = new Map();
 	const candidates = state.candidates;
 	const blocked = { writes: 0, offsite: 0, samples: [] };
+	// Blocked writes per browser context: a tool in its own context counts only its own.
+	const blockedByContext = new WeakMap();
 	const browsers = new Map(); // engine id → QaBrowser
 	const templates = new Map(); // parent path → { full, layouts, examples } of fully tested pages
 	const siteWide = new Set(); // fingerprints of findings from the site-wide tools
@@ -248,6 +256,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		if (queued.size >= options.maxPages) { state.overflow = (state.overflow ?? 0) + 1; return false; }
 		queued.add(url);
 		if (front) queue.unshift(url); else queue.push(url);
+		wakeScheduler();
 		return true;
 	};
 
@@ -261,7 +270,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					session: engineId === (session.engine ?? 'chromium') ? session : { ...session, engine: engineId, environmentSnapshot: undefined },
 					allowWrites: state.allowWrites,
 					publishFrame: engineId === views[0].engine ? record?.bridge?.publishFrame : undefined,
-					onBlocked: event => { if (event.kind === 'write_blocked') blocked.writes++; else blocked.offsite++; if (blocked.samples.length < 5) blocked.samples.push(event); },
+					onBlocked: event => { if (event.kind === 'write_blocked') { blocked.writes++; if (event.context) blockedByContext.set(event.context, (blockedByContext.get(event.context) ?? 0) + 1); } else blocked.offsite++; if (blocked.samples.length < 5) blocked.samples.push(event); },
 					env
 				});
 				browsers.set(engineId, instance);
@@ -479,7 +488,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					await progress(`${pathOf(url)}: ${tool.label}`);
 					const toolStarted = Date.now();
 					try {
-						const result = await tool.run({ url, obs, views: ready, primary, browser: primaryBrowser, models, save, signal, fetchImpl: fetchGuarded, deadline: deadline(), blockedWrites: () => blocked.writes, signedIn: state.signedIn, ...shared });
+						const result = await tool.run({ url, obs, views: ready, primary, browser: primaryBrowser, models, save, signal, fetchImpl: fetchGuarded, deadline: deadline(), blockedWrites: () => blocked.writes, blockedWritesIn: context => blockedByContext.get(context) ?? 0, signedIn: state.signedIn, ...shared });
 						for (const item of result.candidates ?? []) found.push(item);
 						pageRecord.tools.push(tool.id);
 						(pageRecord.toolMs ??= {})[tool.id] = Date.now() - toolStarted;
@@ -530,7 +539,8 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					running.add(task);
 				}
 				if (!running.size) break;
-				await Promise.race(running);
+				await Promise.race([...running, new Promise(resolve => { wake = resolve; })]);
+				wake = () => {};
 			}
 			await Promise.allSettled(running);
 		};

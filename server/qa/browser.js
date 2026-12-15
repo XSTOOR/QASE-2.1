@@ -308,7 +308,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 					return await refuse();
 				}
 				if (!allowWrites && Date.now() > writesAllowedUntil && !SAFE_METHODS.has(request.method()) && (interacting > 0 || request.isNavigationRequest()) && !isGraphQlQuery(request)) {
-					noteBlocked({ kind: 'write_blocked', url: request.url(), method: request.method(), navigation: request.isNavigationRequest() });
+					noteBlocked({ kind: 'write_blocked', url: request.url(), method: request.method(), navigation: request.isNavigationRequest(), context: created });
 					return await refuse();
 				}
 				return await route.continue();

@@ -95,7 +95,7 @@ browser only.
 | `QASE_QA_ENGINE` | `player` | `adaptive` = earlier engine for new runs |
 | `QASE_QA_MAX_MINUTES` | 15 | Run time limit; pages not reached are listed in the report |
 | `QASE_PLAYER_MAX_PAGES` | 30 | Pages queued per run; more are reported, not tested |
-| `QASE_PLAYER_PARALLEL` | 2 | Pages tested at the same time (each opens one tab per view) |
+| `QASE_PLAYER_PARALLEL` | 3 on 8+ cores, 2 on 4–7, 1 below | Pages tested at the same time (each opens one tab per view) |
 | `QASE_PLAYER_JOURNEYS` | 2 | Journeys planned by the reasoning model (0–5), after the owner's |
 | `QASE_PLAYER_SUITES` | on | `false` = skip the specialised suites |
 | `QASE_REPLAY` | on | `false` = always test every page |

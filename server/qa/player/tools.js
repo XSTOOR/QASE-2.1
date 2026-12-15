@@ -155,7 +155,8 @@ const interactions = {
 		const chosen = [views[0], views.find(view => view.profile.hasTouch && view !== views[0])].filter(Boolean);
 		await Promise.all(chosen.map(async view => {
 			const seen = (seenControls[view.name] ??= new Set());
-			const reload = async () => { await view.browser.goto(view.page, url, view.log, { quietMs: 800 }).catch(() => {}); };
+			// Restoring the base state between controls: a fresh load, but without waiting out analytics traffic.
+			const reload = async () => { await view.browser.goto(view.page, url, view.log, { quietMs: 300 }).catch(() => {}); await dismissOverlays(view.page).catch(() => []); };
 			// Earlier tools scrolled the page and opened menus: start from a fresh load, as a visitor would.
 			await view.browser.goto(view.page, url, view.log, { quietMs: 1000 }).catch(() => {});
 			await dismissOverlays(view.page).catch(() => []);
@@ -188,11 +189,19 @@ const forms = {
 	id: 'forms', label: 'Form validation (empty and malformed input, never submitted)', scope: 'page',
 	question: 'Does this page have a form or input fields whose validation should be tested?',
 	applies: obs => obs.features.forms > 0,
-	async run({ url, primary, save, blockedWrites }) {
-		const reload = () => primary.browser.goto(primary.page, url, primary.log, { quietMs: 800 }).catch(() => {});
-		const result = await testForms(primary.page, { url, viewport: primary.name, browser: primary.browser, blocked: blockedWrites, reload, save }).catch(() => undefined);
-		if (!result) return empty();
-		return { candidates: result.candidates, tested: result.tested, evidence: [`${result.tested} form(s) on ${pathOf(url)} tested with empty and malformed input.`] };
+	async run({ url, primary, save, blockedWritesIn }) {
+		// Its own private context, so typing into forms runs alongside the clicking on the shared
+		// page, and a blocked submission is counted for this form only, never for another tool's click.
+		const { page, log } = await primary.browser.openPage(primary.profile, { isolated: true });
+		const blockedWrites = () => blockedWritesIn(page.context());
+		try {
+			await primary.browser.goto(page, url, log, { quietMs: 1000 }).catch(() => {});
+			await dismissOverlays(page).catch(() => []);
+			const reload = () => primary.browser.goto(page, url, log, { quietMs: 800 }).catch(() => {});
+			const result = await testForms(page, { url, viewport: primary.name, browser: primary.browser, blocked: blockedWrites, reload, save }).catch(() => undefined);
+			if (!result) return empty();
+			return { candidates: result.candidates, tested: result.tested, evidence: [`${result.tested} form(s) on ${pathOf(url)} tested with empty and malformed input.`] };
+		} finally { await page.close().catch(() => {}); }
 	}
 };
 
@@ -226,7 +235,7 @@ const reducedMotion = {
 };
 
 const injection = {
-	id: 'injection', label: 'Injection probes on URL parameters and search (harmless payloads)', scope: 'page',
+	id: 'injection', label: 'Injection probes on URL parameters and search (harmless payloads)', scope: 'page', independent: true,
 	question: 'Does this page take input through URL parameters or a search/GET form that should be probed for injection (XSS, SQL errors)?',
 	applies: obs => obs.features.queryParams > 0 || obs.forms.some(form => form.method === 'get' && form.fields.length),
 	async run({ url, obs, primary, fetchImpl, deadline }) {
