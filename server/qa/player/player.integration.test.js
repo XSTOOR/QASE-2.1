@@ -205,3 +205,28 @@ test('player: blog posts that share a layout are fully tested twice, then given 
 		assert.match(session.report.summary, /2 sharing the layout of pages fully tested/);
 	} finally { server.close(); }
 });
+
+test('player: pages past the page limit are a note about scope, not a coverage gap; sitemap.xml is not a page', { timeout: 300_000 }, async () => {
+	const http = await import('node:http');
+	const page = (title, links = '') => `<!doctype html><html lang="en"><head><title>${title}</title><meta name="viewport" content="width=device-width"></head><body><main><h1>${title}</h1>${links}</main></body></html>`;
+	const sections = ['about', 'pricing', 'careers', 'impact', 'platforms', 'news', 'partners', 'security', 'store', 'contact', 'docs'];
+	const pages = Object.fromEntries([['/', page('Home', `${sections.map(slug => `<a href="/${slug}/">${slug}</a>`).join(' ')} <a href="/sitemap.xml">Sitemap</a>`)], ...sections.map(slug => [`/${slug}/`, page(slug)])]);
+	const server = http.createServer((request, response) => {
+		const path = new URL(request.url, 'http://x').pathname;
+		if (path === '/sitemap.xml') { response.writeHead(200, { 'content-type': 'application/xml' }); return response.end('<urlset></urlset>'); }
+		const body = pages[path];
+		response.writeHead(body ? 200 : 404, { 'content-type': 'text/html' });
+		response.end(body ?? 'Not found');
+	});
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	const url = `http://127.0.0.1:${server.address().port}/`;
+	try {
+		const { session, runStore, artifactStore } = harness(url, { qaViews: [{ engine: 'chromium', size: 'desktop' }] });
+		await runPlayer({ session, runStore, record: {}, env: { ...ENV, QASE_PLAYER_MAX_PAGES: '4', QASE_PLAYER_SUITES: 'false' }, settings: qaModelSettings({}, {}), artifactStore, replay: await tempReplay() });
+		assert.equal(session.status, 'done');
+		assert.ok(!session.hybrid.pages.some(item => /sitemap\.xml/.test(item.url)), 'an XML file is not tested as a page');
+		assert.equal(session.report.coverageGaps, false, JSON.stringify(session.report.notCovered));
+		assert.ok((session.report.notes ?? []).some(line => /more pages than this run tests \(up to 4\)/.test(line)), JSON.stringify(session.report.notes));
+		assert.ok(!(session.report.notCovered ?? []).some(line => /up to 4/.test(line)), 'the page limit is not listed as "not covered"');
+	} finally { server.close(); }
+});

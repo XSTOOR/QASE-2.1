@@ -63,7 +63,7 @@ const STAGES = [
 const LIGHT_TOOLS = ['page_audit', 'page_security'];
 const TOOL_ORDER = ['page_audit', 'page_security', 'layout_review', 'ui_walk', 'navigation', 'api_authz', 'injection', 'idle_dom', 'reduced_motion', 'forms', 'hover_menus', 'interactions'];
 const SKIP_LINK = /\/(log-?out|sign-?out|logoff|delete|remove|unsubscribe|cancel)(\/|$|\?)|[?&](logout|delete|action=delete)/i;
-const ASSET = /\.(pdf|zip|png|jpe?g|gif|svg|webp|mp4|mp3|webm|docx?|xlsx?|pptx?|csv|dmg|exe|apk)(\?|$)/i;
+const ASSET = /\.(pdf|zip|png|jpe?g|gif|svg|webp|avif|ico|mp4|mp3|webm|docx?|xlsx?|pptx?|csv|dmg|exe|apk|xml|json|txt|rss|atom|ics|gz|css|js|map|woff2?)(\?|$)/i;
 const DEFAULT_FIX = {
 	security: 'Fix on the server and verify with a request from a signed-out browser.',
 	navigation: 'Point the link at the correct route and add a test for it.',
@@ -97,6 +97,7 @@ const positive = (value, fallback, max) => { const n = Math.round(Number(value))
 export function playerOptions(env = process.env) {
 	return {
 		budgetMs: positive(env.QASE_QA_MAX_MINUTES, 15, 120) * 60_000,
+		budgetSet: Number(env.QASE_QA_MAX_MINUTES) > 0,
 		maxPages: positive(env.QASE_PLAYER_MAX_PAGES, 30, 300),
 		// Pages tested at the same time; each opens one tab per selected view.
 		// Each page opens one tab per view: 3 at a time on a machine with 8+ cores, 1 on a small server.
@@ -187,7 +188,11 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	session.qaAuth ??= state.auth;
 	const started = Date.now();
 	let pausedMs = 0;
-	const deadline = () => started + options.budgetMs + pausedMs;
+	let budgetMs = options.budgetMs; // grows with the number of views once they are known (below)
+	const deadline = () => started + budgetMs + pausedMs;
+	// Pages share the run with journeys, suites, site checks and verification: they get at most 60% of
+	// it, so every kind of test runs on every site, large or small.
+	const pagesDeadline = () => started + Math.round(budgetMs * 0.6) + pausedMs;
 	const stopped = () => Boolean(signal?.aborted || record?.userStopRequested);
 	const host = (() => { try { return new URL(session.targetUrl).host; } catch { return 'site'; } })();
 	const origin = (() => { try { return new URL(session.targetUrl).origin; } catch { return ''; } })();
@@ -260,6 +265,9 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	};
 
 	const views = resolveViews(session);
+	// More screens make every page slower: without an explicit setting the run gets 2 more minutes for
+	// each view beyond two (3 views: 17 min, 6 views: 23 min).
+	if (!options.budgetSet) budgetMs = options.budgetMs + Math.max(0, views.length - 2) * 2 * 60_000;
 	const queue = [];
 	// New links wake the page scheduler at once: the second page starts while the first is still being tested.
 	let wake = () => {};
@@ -651,7 +659,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		const drain = async () => {
 			const running = new Set();
 			while ((queue.length || running.size) && !stopped()) {
-				while (queue.length && running.size < options.parallel && Date.now() < deadline() && !stopped()) {
+				while (queue.length && running.size < options.parallel && Date.now() < pagesDeadline() && !stopped()) {
 					const url = queue.shift();
 					const lane = freeLanes.shift() ?? 0;
 					const task = testPage(url, lane).catch(error => { limitation('pages', `${pathOf(url)} failed: ${String(error?.message ?? error).slice(0, 160)}`); })
@@ -671,13 +679,21 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		};
 		await drain();
 		const notReached = queue.splice(0);
-		if (notReached.length) limitation('pages', `${plural(notReached.length, 'page')} found but not tested because the run time limit (${Math.round(options.budgetMs / 60000)} min) was reached: ${notReached.slice(0, 8).map(pathOf).join(', ')}${notReached.length > 8 ? '…' : ''}. Raise QASE_QA_MAX_MINUTES to cover them.`, true);
+		if (notReached.length) {
+			// A sample of the site's pages is the run's scope once enough of it, the start page included,
+			// was tested: the rest is a note. A run that could not test even that has a real gap.
+			const tested = state.pages.filter(page => !page.unopened).length;
+			const sampled = tested >= 8 && state.pages.some(page => page.url === session.targetUrl && !page.unopened);
+			const text = `${plural(tested, 'page')} tested; ${plural(notReached.length, 'more page')} found ${notReached.length === 1 ? 'was' : 'were'} left for another run so the journeys and suites had time (${notReached.slice(0, 6).map(pathOf).join(', ')}${notReached.length > 6 ? '…' : ''}). Raise QASE_QA_MAX_MINUTES to test more pages per run.`;
+			if (sampled) note(text); else limitation('pages', text, true);
+		}
 		if (overflow.size) {
 			// Links past the page limit whose layout was already tested in full (more blog posts, more
 			// products) are not missing coverage; links to a kind of page never tested are.
 			const covered = [...overflow].filter(url => (templates.get(templateGroup(url))?.full ?? 0) >= 2);
 			const missing = [...overflow].filter(url => !covered.includes(url));
-			if (missing.length) limitation('pages', `The site links to more pages than this run's limit of ${options.maxPages}; ${plural(missing.length, 'page')} of a kind not tested yet ${missing.length === 1 ? 'was' : 'were'} left out (${missing.slice(0, 4).map(pathOf).join(', ')}${missing.length > 4 ? '…' : ''}). Raise QASE_PLAYER_MAX_PAGES to test more.`, true);
+			// The page limit is the run's chosen scope, not a failure: what it left out is a note.
+			if (missing.length) note(`The site links to more pages than this run tests (up to ${options.maxPages}); ${plural(missing.length, 'page')} of kinds not tested yet ${missing.length === 1 ? 'was' : 'were'} left for another run (${missing.slice(0, 4).map(pathOf).join(', ')}${missing.length > 4 ? '…' : ''}). Raise QASE_PLAYER_MAX_PAGES to test more.`);
 			if (covered.length) note(`${plural(covered.length, 'more page')} past the limit of ${options.maxPages} share the layout of pages tested in full (${[...new Set(covered.map(url => templateGroup(url)))].slice(0, 3).join(', ')}), so they were not opened.`);
 		}
 		if (state.uiWalkStopped) note(state.uiWalkStopped);
@@ -839,7 +855,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		if (!model?.failures) continue;
 		const billing = /\b402\b/.test(String(model.lastError)) ? ' The model account was refused for billing (HTTP 402).' : '';
 		if (model.failures >= model.calls) limitation('open', `${name} (${model.model}) could not be used in this run (${model.lastError}).${billing} Missing: ${lost}. Findings were kept only where the detector itself was confident.`, true);
-		else limitation('open', `${name} failed ${model.failures} of ${model.calls} times (${model.lastError}); those steps used the engine's own rules.`);
+		else note(`${name} failed ${model.failures} of ${model.calls} times (${model.lastError}); those steps used the engine's own rules.`);
 	}
 
 	// ── Verify and publish (same path as every QA run) ──────────────────────
