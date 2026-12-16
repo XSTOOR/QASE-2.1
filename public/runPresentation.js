@@ -17,7 +17,11 @@ export function runPresentationStatus(session) {
 }
 
 function hasCoverageGaps(session) {
-	return session?.coverageIncomplete || (session?.qaExecutionMode === 'hybrid' && session.report?.notCovered?.length > 0);
+	if (session?.coverageIncomplete) return true;
+	// The report says whether anything that should have been tested was not; a list of notes about
+	// how the run went is not a coverage gap. Older reports without the flag keep the old rule.
+	if (typeof session?.report?.coverageGaps === 'boolean') return session.report.coverageGaps;
+	return session?.qaExecutionMode === 'hybrid' && session.report?.notCovered?.length > 0;
 }
 
 export function runPresentationLabel(session) {

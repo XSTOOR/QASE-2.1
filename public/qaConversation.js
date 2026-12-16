@@ -98,6 +98,15 @@ export function renderReportCard(session, message, { onOpenReport, onDownloadPdf
 		list.append(items);
 		card.append(list);
 	}
+	const notes = report.notes ?? [];
+	if (notes.length) {
+		const list = el(doc, 'details', 'qa-gaps qa-notes');
+		list.append(el(doc, 'summary', '', `Notes (${notes.length})`));
+		const items = el(doc, 'ul');
+		for (const line of notes.slice(0, 6)) items.append(el(doc, 'li', '', line));
+		list.append(items);
+		card.append(list);
+	}
 	const actions = el(doc, 'div', 'qa-card-actions');
 	if (onOpenReport) actions.append(button(doc, 'Open full report', onOpenReport, 'btn btn-primary btn-sm'));
 	if (onDownloadPdf) actions.append(button(doc, 'Download PDF', onDownloadPdf));

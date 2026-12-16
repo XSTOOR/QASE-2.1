@@ -44,10 +44,10 @@ export async function refineWithReasoner({ models, target, findings, coverage, l
 	};
 }
 
-export function buildReport({ session, findings, dismissed, coverage, limitations, models, triageStats, loaded, refined = {}, runtime, adaptive }) {
+export function buildReport({ session, findings, dismissed, coverage, limitations, models, triageStats, loaded, refined = {}, runtime, adaptive, notes }) {
 	const sorted = [...findings].sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
 	// The completion gate overrides a clean verdict: an incomplete run is never a "pass".
-	const coverageGaps = limitations.some(item => item.affectsCoverage) || (adaptive && adaptive.gate.status !== 'complete');
+	const coverageGaps = Boolean(limitations.some(item => item.affectsCoverage) || (adaptive && adaptive.gate.status !== "complete"));
 	const verdict = adaptive?.gate.status === 'blocked' ? 'blocked' : verdictFor({ findings: sorted, loaded, coverageGaps });
 	const covered = [
 		`${coverage.pages} page${coverage.pages === 1 ? '' : 's'} crawled and audited (${coverage.viewports.join(', ')})`,
@@ -66,6 +66,10 @@ export function buildReport({ session, findings, dismissed, coverage, limitation
 		summary: refined.summary || deterministicSummary({ target: session.targetUrl, findings: sorted, coverage, verdict }),
 		covered,
 		notCovered: limitations.map(item => item.message),
+		// Whether something that should have been tested was not: the UI says "with coverage gaps" from
+		// this, never from the length of the list above (a skipped extra is listed but is not a gap).
+		coverageGaps,
+		...(notes?.length ? { notes: notes.map(String) } : {}),
 		recommendations: refined.recommendations?.length ? refined.recommendations : sorted.slice(0, 6).map(item => `[${item.severity}] ${item.title}`),
 		targetUrl: session.targetUrl,
 		findings: sorted.length,

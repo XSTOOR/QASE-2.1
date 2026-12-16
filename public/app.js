@@ -4318,6 +4318,7 @@ function renderReport() {
 	reportContent.append(stats, renderCoverageSelection(state.session));
 	if (report.covered?.length) reportContent.append(section('Covered', list(report.covered)));
 	if (report.notCovered?.length) reportContent.append(section('Not covered', list(report.notCovered)));
+	if (report.notes?.length) reportContent.append(section('Notes', list(report.notes)));
 	el.reportView.append(exportBar);
 	void renderEvidenceSection(state.sessionId);
 

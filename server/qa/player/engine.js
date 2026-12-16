@@ -197,6 +197,9 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			return artifactId;
 		} catch { return undefined; }
 	};
+	// A note says how the run went without anything being left untested ("the click-through stopped
+	// because links already reach every page"); it is shown under Notes, not under Not tested.
+	const note = message => { state.notes ??= []; if (!state.notes.includes(message)) state.notes.push(String(message).slice(0, 500)); };
 	const limitation = (stage, message, affectsCoverage = false) => {
 		if (!state.limitations.some(item => item.message === message)) state.limitations.push({ phase: stage, message: String(message).slice(0, 500), affectsCoverage });
 	};
@@ -290,6 +293,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	const blockedBy = {}; // pop-up text → pages it could not be closed on // pages in a row where clicking through revealed no new screen
 	const siteWide = new Set(); // fingerprints of findings from the site-wide tools
 	const enqueueLate = new Set(); // screens reached by journeys
+	const overflow = new Set(); // distinct links past the page limit
 	let loaded = false;
 	let mainResponse;
 	let cookies = [];
@@ -297,7 +301,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 
 	const enqueue = (url, { front = false } = {}) => {
 		if (!url || queued.has(url) || SKIP_LINK.test(url) || ASSET.test(url)) return false;
-		if (queued.size >= options.maxPages) { state.overflow = (state.overflow ?? 0) + 1; return false; }
+		if (queued.size >= options.maxPages) { if (overflow.size < 5000) overflow.add(url); state.overflow = overflow.size; return false; }
 		queued.add(url);
 		if (front) queue.unshift(url); else queue.push(url);
 		wakeScheduler();
@@ -663,8 +667,15 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		await drain();
 		const notReached = queue.splice(0);
 		if (notReached.length) limitation('pages', `${plural(notReached.length, 'page')} found but not tested because the run time limit (${Math.round(options.budgetMs / 60000)} min) was reached: ${notReached.slice(0, 8).map(pathOf).join(', ')}${notReached.length > 8 ? '…' : ''}. Raise QASE_QA_MAX_MINUTES to cover them.`, true);
-		if (state.overflow) limitation('pages', `The site links to more pages than this run's limit of ${options.maxPages}; ${plural(state.overflow, 'further link')} were not queued. Raise QASE_PLAYER_MAX_PAGES to test more.`, true);
-		if (state.uiWalkStopped) limitation('pages', state.uiWalkStopped);
+		if (overflow.size) {
+			// Links past the page limit whose layout was already tested in full (more blog posts, more
+			// products) are not missing coverage; links to a kind of page never tested are.
+			const covered = [...overflow].filter(url => (templates.get(templateGroup(url))?.full ?? 0) >= 2);
+			const missing = [...overflow].filter(url => !covered.includes(url));
+			if (missing.length) limitation('pages', `The site links to more pages than this run's limit of ${options.maxPages}; ${plural(missing.length, 'page')} of a kind not tested yet ${missing.length === 1 ? 'was' : 'were'} left out (${missing.slice(0, 4).map(pathOf).join(', ')}${missing.length > 4 ? '…' : ''}). Raise QASE_PLAYER_MAX_PAGES to test more.`, true);
+			if (covered.length) note(`${plural(covered.length, 'more page')} past the limit of ${options.maxPages} share the layout of pages tested in full (${[...new Set(covered.map(url => templateGroup(url)))].slice(0, 3).join(', ')}), so they were not opened.`);
+		}
+		if (state.uiWalkStopped) note(state.uiWalkStopped);
 		for (const [text, paths] of Object.entries(blockedBy)) limitation('pages', `A pop-up ("${text}") could not be closed on ${plural(paths.length, 'page')} (${paths.slice(0, 4).join(', ')}${paths.length > 4 ? '…' : ''}); checks under it may be incomplete, and features it covered were not reported as broken.`, paths.length > 2);
 		const unopened = state.pages.filter(page => page.unopened).length;
 		await stage('pages', loaded ? 'done' : 'failed', `${plural(state.pages.length - unopened, 'page')} tested${unopened ? `, ${unopened} could not be opened` : ''}${state.replayed ? `, ${state.replayed} unchanged and replayed` : ''}; JEV chose the tools on ${state.decisions.jev}`);
@@ -882,7 +893,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	const verifiedByAi = Boolean(models.state.jev?.calls > (models.state.jev?.failures ?? 0));
 	const previousRun = previousStored && Boolean(previousStored.ai) === verifiedByAi ? previousStored : undefined;
 	const changes = compareWithPrevious(result.findings, previousRun);
-	if (previousStored && !previousRun) limitation('publish', `Not compared with the last run of ${host}: that run was ${previousStored.ai ? 'verified by AI' : 'not verified by AI'} and this one ${verifiedByAi ? 'was' : 'was not'}, so their findings are not comparable.`);
+	if (previousStored && !previousRun) note(`Not compared with the last run of ${host}: that run was ${previousStored.ai ? 'verified by AI' : 'not verified by AI'} and this one ${verifiedByAi ? 'was' : 'was not'}, so their findings are not comparable.`);
 	await stage('publish', 'running');
 	try {
 		const refined = await refineWithReasoner({ models, target: session.targetUrl, findings: result.findings, coverage: state.coverage, limitations: state.limitations, signal: AbortSignal.timeout(150_000) }).catch(() => ({}));
@@ -912,7 +923,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			published.push(finding);
 			try { await runStore.commit(session, 'finding', { finding }); } catch (error) { console.warn('[qa-player] finding commit failed:', error?.message); }
 		}
-		const report = redact(session.id, buildReport({ session, findings: published, dismissed: result.dismissed, coverage: state.coverage, limitations: state.limitations, models, triageStats: result.stats, loaded, refined,
+		const report = redact(session.id, buildReport({ session, findings: published, dismissed: result.dismissed, coverage: state.coverage, limitations: state.limitations, notes: state.notes, models, triageStats: result.stats, loaded, refined,
 			runtime: { engine: session.runtimeFacts?.launchedEngineId, version: session.runtimeFacts?.browserVersion } }));
 		if (changes) {
 			report.changes = { since: changes.since, new: changes.newCount, fixed: changes.fixed, stillOpen: changes.stillOpen };

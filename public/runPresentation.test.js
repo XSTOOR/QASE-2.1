@@ -109,3 +109,13 @@ test('compliance verdicts map to the customer-facing run outcome', () => {
 	}
 	assert.equal(runPresentationStatus({ mode: 'sqa', status: 'running', report: { verdict: 'non_compliant' } }), 'running');
 });
+
+test('a failed run is "with coverage gaps" only when the report says something went untested', () => {
+	const base = { status: 'done', qaExecutionMode: 'hybrid', findings: [{ severity: 'high' }] };
+	const noted = { ...base, report: { verdict: 'fail', coverageGaps: false, notCovered: ['Clicking through buttons found no screen without a link on 3 pages in a row, so it stopped.'] } };
+	assert.equal(runPresentationLabel(noted), 'Failed');
+	const gap = { ...base, report: { verdict: 'fail', coverageGaps: true, notCovered: ['Sign-in failed: pages behind sign-in were not tested.'] } };
+	assert.equal(runPresentationLabel(gap), 'Failed with coverage gaps');
+	const legacy = { ...base, report: { verdict: 'fail', notCovered: ['something'] } };
+	assert.equal(runPresentationLabel(legacy), 'Failed with coverage gaps', 'older reports without the flag keep the old rule');
+});

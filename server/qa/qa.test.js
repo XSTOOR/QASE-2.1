@@ -171,3 +171,15 @@ test('narration summarises candidates by category', () => {
 	const list = ['layout', 'accessibility', 'accessibility'].map(category => ({ category }));
 	assert.equal(describeCandidates(list), '3 possible issues (2 accessibility, 1 layout)');
 });
+
+test('report: coverageGaps is set only by limitations that leave something untested; notes are separate', () => {
+	const models = createQaModels({ settings: qaModelSettings({}, {}), state: {} });
+	const args = { session: { targetUrl: 'https://x.test/' }, findings: [{ title: 'A', severity: 'high' }], dismissed: [], loaded: true, models, triageStats: {},
+		coverage: { pages: 3, viewports: ['desktop'], interactions: 0, forms: 0, securityChecks: 1, injectionUrls: 0 } };
+	const clean = buildReport({ ...args, limitations: [{ message: 'Exploration skipped', affectsCoverage: false }], notes: ['Links already reach every page.'] });
+	assert.equal(clean.coverageGaps, false);
+	assert.equal(clean.verdict, 'fail');
+	assert.deepEqual(clean.notes, ['Links already reach every page.']);
+	const gap = buildReport({ ...args, limitations: [{ message: 'Sign-in failed', affectsCoverage: true }] });
+	assert.equal(gap.coverageGaps, true);
+});
