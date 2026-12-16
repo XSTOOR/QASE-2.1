@@ -208,7 +208,9 @@ export async function auditPageSecurity(page, { url, viewport, fetchImpl = fetch
 				hasPassword: Boolean(form.querySelector('input[type=password]')),
 				hasToken: [...form.querySelectorAll('input[type=hidden]')].some(input => /csrf|xsrf|token|authenticity|nonce|_wpnonce|__RequestVerificationToken/i.test(input.name)) })),
 			https: location.protocol === 'https:',
-			tabnabbing: [...document.querySelectorAll('a[target=_blank]')].filter(anchor => anchor.href.startsWith('http') && new URL(anchor.href).origin !== location.origin && !/noopener|noreferrer/i.test(anchor.rel)).map(anchor => anchor.href).slice(0, 5),
+			// Every current browser treats target=_blank as noopener; only rel="opener" gives the opened
+			// page control of this tab again.
+			tabnabbing: [...document.querySelectorAll('a[target=_blank]')].filter(anchor => anchor.href.startsWith('http') && new URL(anchor.href).origin !== location.origin && /(^|\s)opener(\s|$)/i.test(anchor.rel)).map(anchor => anchor.href).slice(0, 5),
 			html: document.documentElement.outerHTML.slice(0, 300000)
 		};
 	}, LIBRARIES.map(({ name, read }) => ({ name, read }))).catch(() => null);
@@ -255,8 +257,8 @@ export async function auditPageSecurity(page, { url, viewport, fetchImpl = fetch
 		else if (facts.https && form.action.startsWith('http:')) add('insecure_form_action', { severity: 'medium', confidence: 0.85, title: 'Form posts to an HTTP address',
 			actual: `The form on this HTTPS page submits to ${form.action}.`, expected: 'Forms submit over HTTPS.', data: { key: `form_http:${form.action}` } });
 	}
-	if (facts.tabnabbing.length) add('reverse_tabnabbing', { severity: 'info', confidence: 0.6, title: 'External links open in a new tab without rel="noopener"',
-		actual: `Examples: ${facts.tabnabbing.join(', ')}. Older browsers let the opened page redirect this tab.`, expected: 'External target=_blank links use rel="noopener noreferrer".', data: { key: 'tabnabbing', siteWide: true } });
+	if (facts.tabnabbing.length) add('reverse_tabnabbing', { severity: 'low', confidence: 0.8, title: 'External links give the opened site control of this tab (rel="opener")',
+		actual: `Examples: ${facts.tabnabbing.join(', ')}. rel="opener" lets the opened page redirect this tab to a look-alike page.`, expected: 'External target=_blank links do not use rel="opener".', data: { key: 'tabnabbing', siteWide: true } });
 	if (STACK_TRACES.test(facts.html)) add('stack_trace', { severity: 'medium', confidence: 0.75, title: 'Page shows a server stack trace or debug output',
 		actual: `The page contains debug output: "${facts.html.match(STACK_TRACES)[0].slice(0, 120)}".`, expected: 'Errors are shown as generic pages; details stay in server logs.', data: { key: 'stack_trace' } });
 	return out;

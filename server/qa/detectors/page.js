@@ -149,10 +149,14 @@ async function verifyContrast(issue, page) {
 		confirmed.push({ ...item, rendered });
 	}
 	if (!confirmed.length) return undefined;
-	const describe = item => `"${item.label}" ${(item.rendered ?? item.ratio).toFixed(2)}:1 (needs ${item.required}:1${item.rendered !== undefined ? ', measured on screen' : ''})`;
+	// WCAG defines contrast on the colours; pixels only confirm it (anti-aliased edges make text look
+	// lighter, so screen samples under-state). The colour ratio is reported unless the screen shows
+	// the text is really darker than its CSS says (text over an image or gradient).
+	const ratioOf = item => (item.rendered !== undefined && item.rendered > item.ratio ? item.rendered : item.ratio);
+	const describe = item => `"${item.label}" ${ratioOf(item).toFixed(2)}:1 (needs ${item.required}:1${item.rendered !== undefined ? ', confirmed on screen' : ''})`;
 	return { ...issue, title: `${confirmed.length} text element${confirmed.length === 1 ? ' has' : 's have'} insufficient colour contrast`,
 		actual: `Examples: ${confirmed.slice(0, 4).map(describe).join('; ')}.`, examples: confirmed.map(item => item.selector), selector: confirmed[0].selector,
-		severity: confirmed.some(item => (item.rendered ?? item.ratio) < 3) ? 'medium' : 'low', confidence: confirmed.every(item => item.rendered !== undefined) ? 0.9 : 0.7 };
+		severity: confirmed.some(item => ratioOf(item) < 3) ? 'medium' : 'low', confidence: confirmed.every(item => item.rendered !== undefined) ? 0.9 : 0.7 };
 }
 
 /**
@@ -182,6 +186,25 @@ export async function auditPage(page, { url, viewport, touch = false, log, save,
 			candidates.push({ issue, screen });
 		}
 		if (screen > 0) for (const item of await hiddenAfterScroll(page)) if (!hidden.some(existing => existing.selector === item.selector)) hidden.push(item);
+	}
+	// Overlaps must be stable: one snapshot can catch an accordion opening, an ad loading or a font
+	// swapping, so each screen with an overlap is measured again after the page settles, and only
+	// overlaps seen both times are reported.
+	const UNSTABLE = new Set(['text_overlap', 'text_obscured', 'control_obscured', 'text_clipped', 'low_contrast', 'horizontal_overflow']);
+	const toConfirm = [...new Set(candidates.filter(item => UNSTABLE.has(item.issue.kind)).map(item => item.screen))];
+	if (toConfirm.length) {
+		const confirmed = new Set();
+		for (const screen of toConfirm) {
+			await page.evaluate(top => window.scrollTo(0, top), screen * step).catch(() => {});
+			await page.waitForTimeout(1200);
+			const size = page.viewportSize();
+			const again = await page.evaluate(pageAudit, { touch, mobileCheck: touch, viewportWidth: size?.width, viewportHeight: size?.height }).catch(() => undefined);
+			for (const issue of again?.issues ?? []) confirmed.add(`${screen}|${issue.kind}|${issue.key ?? issue.selector}`);
+		}
+		for (let index = candidates.length - 1; index >= 0; index--) {
+			const { issue, screen } = candidates[index];
+			if (UNSTABLE.has(issue.kind) && !confirmed.has(`${screen}|${issue.kind}|${issue.key ?? issue.selector}`)) candidates.splice(index, 1);
+		}
 	}
 	// Re-check hidden content after a longer wait: slow reveal animations are fine.
 	if (hidden.length) {

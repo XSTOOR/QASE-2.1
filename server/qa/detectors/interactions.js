@@ -308,7 +308,9 @@ export async function testInteractions(page, { url, viewport, browser, reload, s
 				actual: 'aria-expanded changed to "true", but no new content became visible.', expected: 'The menu or panel controlled by the toggle becomes visible.', artifactId: await evidenceShot('nothing shown') });
 		}
 		if (result.region) {
-			const vw = page.viewportSize().width;
+			// The width the page is laid out in: on a phone a page wider than the screen widens the layout
+			// viewport, and a panel that fits that width is not cut off (the wide page is its own finding).
+			const vw = Math.max(page.viewportSize().width, await page.evaluate(() => document.documentElement.clientWidth).catch(() => 0));
 			const vh = page.viewportSize().height;
 			if (result.region.right > vw + 2 || result.region.left < -2) {
 				add('opens_offscreen', { category: 'layout', severity: 'medium', confidence: 0.85, title: `"${trigger.label}" opens a panel that is cut off by the screen edge`,

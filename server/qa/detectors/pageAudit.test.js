@@ -32,3 +32,45 @@ test('page audit: content hidden under a fixed header at the top is reported; sc
 		assert.equal(underHeader((await tab.evaluate(pageAudit, {})).issues ?? []).length, 0, 'a see-through bar whose text does not land on the text below is design');
 	} finally { await browser.close(); }
 });
+
+test('page audit: an overlap seen only while the page is still moving is not reported; one that stays is', { timeout: 90_000 }, async () => {
+	const { auditPage } = await import('./page.js');
+	const browser = await chromium.launch();
+	const fixture = settles => `<!doctype html><html lang="en"><head><title>T</title><meta name="viewport" content="width=device-width"><style>body{margin:0;font:16px sans-serif}main{padding:20px}#ad{position:absolute;top:60px;left:20px;width:300px;height:40px;background:#fff;color:#000}</style></head>
+		<body><main><h1>Menu</h1><p id="target" style="margin-top:20px">Alerts, Frame and Windows</p></main><div id="ad">Browser Windows</div>
+		<script>${settles ? "setTimeout(() => { document.getElementById('ad').style.top = '400px'; }, 500)" : ''}</script></body></html>`;
+	try {
+		for (const [settles, expected] of [[true, 0], [false, 1]]) {
+			const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+			await tab.setContent(fixture(settles));
+			const found = await auditPage(tab, { url: 'http://t.test/', viewport: 'desktop', maxScreens: 1, save: async () => undefined, log: () => {} });
+			const list = found.candidates ?? found;
+			const overlaps = list.filter(item => /text_obscured|text_overlap/.test(item.detector));
+			assert.equal(overlaps.length, expected, `${settles ? 'moving' : 'stable'}: ${list.map(item => item.title).join(' | ')}`);
+			await tab.close();
+		}
+	} finally { await browser.close(); }
+});
+
+test('layout shift counts only while the page loads, not shifts caused later by the tester', { timeout: 60_000 }, async () => {
+	const { OBSERVER_SCRIPT } = await import('./pageAudit.js');
+	const http = await import('node:http');
+	const html = `<!doctype html><html lang="en"><head><title>T</title></head><body><div id="slot"></div><p style="font-size:40px">Content that moves</p>${'<p>text</p>'.repeat(30)}
+		<script>setTimeout(() => { document.getElementById('slot').style.height = '300px'; }, 200);</script></body></html>`;
+	const server = http.createServer((request, response) => { response.writeHead(200, { 'content-type': 'text/html' }); response.end(html); });
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	const browser = await chromium.launch();
+	try {
+		const tab = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+		await tab.addInitScript(OBSERVER_SCRIPT);
+		await tab.goto(`http://127.0.0.1:${server.address().port}/`);
+		await tab.waitForTimeout(800);
+		const early = (await tab.evaluate(pageAudit, {})).metrics.cls;
+		assert.ok(early > 0.1, `the load-time shift is counted (${early})`);
+		await tab.waitForTimeout(3200);
+		await tab.evaluate(() => { document.getElementById('slot').style.height = '0px'; }); // the tester's own action, long after load
+		await tab.waitForTimeout(300);
+		const late = (await tab.evaluate(pageAudit, {})).metrics.cls;
+		assert.equal(late, early, 'a shift long after load is not added to the loading score');
+	} finally { await browser.close(); server.close(); }
+});

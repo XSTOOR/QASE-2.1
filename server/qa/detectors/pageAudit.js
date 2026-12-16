@@ -588,8 +588,15 @@ export function pageAudit(options = {}) {
 		transferBytes: resources.reduce((sum, item) => sum + (item.transferSize || 0), navigation?.transferSize || 0),
 		largeResources: resources.filter(item => (item.transferSize || item.encodedBodySize || 0) > 1_000_000).slice(0, 5).map(item => ({ url: item.name, bytes: item.transferSize || item.encodedBodySize })),
 		lcpMs: observed.lcp ? Math.round(observed.lcp) : undefined,
-		cls: observed.cls !== undefined ? Math.round(observed.cls * 1000) / 1000 : undefined,
-		shiftSources: (observed.shiftSources ?? []).slice(0, 5),
+		// Layout shift while the page LOADS: up to 3 s after the load event (at most 10 s). Later shifts
+		// follow the tester's own scripted scrolling and clicking, which the browser does not count as
+		// user input, so they are not the page's loading behaviour.
+		...(() => {
+			const cutoff = Math.min(10_000, (navigation ? navigation.loadEventEnd || navigation.domContentLoadedEventEnd || 0 : 0) + 3000);
+			const shifts = (observed.shifts ?? []).filter(item => item.at <= cutoff);
+			const cls = observed.shifts ? shifts.reduce((sum, item) => sum + item.value, 0) : observed.cls;
+			return { cls: cls !== undefined ? Math.round(cls * 1000) / 1000 : undefined, shiftSources: (observed.shiftSources ?? []).filter(item => item.at <= cutoff).slice(0, 5) };
+		})(),
 		longTasks: (observed.longTasks ?? []).length,
 		longestTaskMs: Math.round(Math.max(0, ...(observed.longTasks ?? []))),
 		// Timing APIs this engine lacks (Safari: layout shift, LCP, long tasks; Firefox: layout shift, long tasks).
@@ -609,7 +616,7 @@ export function pageAudit(options = {}) {
  */
 export const OBSERVER_SCRIPT = `(() => {
   if (window.__qase) return;
-  const state = window.__qase = { cls: 0, lcp: 0, longTasks: [], shiftSources: [], frames: [], animations: [], raf: 0 };
+  const state = window.__qase = { cls: 0, lcp: 0, longTasks: [], shiftSources: [], shifts: [], frames: [], animations: [], raf: 0 };
   // Counts animation-frame requests so an idle page that keeps a JS animation loop running is visible.
   try { const raf = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = callback => { state.raf++; return raf(callback); }; } catch {}
   const describe = node => {
@@ -624,6 +631,7 @@ export const OBSERVER_SCRIPT = `(() => {
       for (const entry of list.getEntries()) {
         if (entry.hadRecentInput) continue;
         state.cls += entry.value;
+        if (state.shifts.length < 500) state.shifts.push({ value: entry.value, at: Math.round(entry.startTime) });
         if (entry.value > 0.02 && state.shiftSources.length < 20) {
           state.shiftSources.push({ value: Math.round(entry.value * 1000) / 1000, at: Math.round(entry.startTime), nodes: (entry.sources || []).slice(0, 3).map(source => describe(source.node)).filter(Boolean) });
         }

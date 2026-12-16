@@ -17,7 +17,7 @@
  * The results go through the same verification (triage) and report as every
  * QASE QA run, so findings, the PDF, the Full review and the UI all work as before.
  */
-import { OVERLAP_CLAIM } from '../visualRules.js';
+import { CLIP_CLAIM, OVERLAP_CLAIM } from '../visualRules.js';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import { redact } from '../../secrets.js';
@@ -26,7 +26,7 @@ import { checkRuntimeIdentity } from '../../runRuntime.js';
 import { createQaBrowser, primaryProfile, VIEWPORTS } from '../browser.js';
 import { contextOptionsFor } from '../../deviceProfiles.js';
 import { createQaModels, qaModelSettings } from '../models.js';
-import { severityRank } from '../findings.js';
+import { candidate, severityRank } from '../findings.js';
 import { triage } from '../triage.js';
 import { buildReport, refineWithReasoner } from '../report.js';
 import { signIn, hasLoginForm, detectAuth, isSignInPage } from '../signin.js';
@@ -76,6 +76,7 @@ const TOOL_LABEL = Object.fromEntries([...PAGE_TOOLS, ...SITE_TOOLS].map(tool =>
 const CREDENTIAL_JOURNEY = /\b(log ?in|logs ?in|sign ?in|signs ?in|password|passcode|credential|username|2fa|otp|one-time code)\b/i;
 /** Checks that measure overlap from the page's boxes, not from a picture. */
 const MEASURED_OVERLAP = /^page\.(text_overlap|text_obscured|control_obscured|text_clipped|text_overflow_box|horizontal_overflow)$/;
+const MEASURED_CLIP = /^(page\.(text_clipped|text_overflow_box|horizontal_overflow)|motion\.opens_offscreen)$/;
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 const JOURNEY_CHECK_PROMPT = 'You check whether an automated tester reached the goal of one test journey on a website. You get the goal and the tester\'s numbered steps, each with what the page did in response. Answer from the steps only. "reached" is true only when the steps show every part of the goal being done and its expected result being observed; false when the steps show a part was not done or the site did not respond as expected; "unknown" when they do not show it either way. If the site itself misbehaved (a correct action got a wrong result), say so in siteProblem. Answer JSON only: {"reached":true|false|"unknown","siteProblem":"one sentence or empty","evidence":"one sentence naming the steps that show it"}.';
@@ -550,12 +551,32 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					return;
 				}
 				for (const link of obs.internal) enqueue(link.url);
+				// An error response is not a page to audit: the browser's "401 Not authorized" or a server's
+				// 404 page has no title, language or viewport tag, and reporting those would be noise.
+				// A page behind HTTP sign-in is protected, not broken; a broken link is reported by the link
+				// check with the pages that link to it; a server error is reported here.
 				if (obs.status >= 400) {
-					pageRecord.state = 'failed';
 					pageRecord.note = `HTTP ${obs.status}`;
+					if (obs.status === 401 || obs.status === 403) {
+						pageRecord.state = 'passed';
+						pageRecord.auth = 'protected';
+						pageRecord.note = `HTTP ${obs.status}: needs signing in; not tested without an account`;
+						state.coverage.protected = (state.coverage.protected ?? 0) + 1;
+						state.coverage.pages++;
+						return;
+					}
+					pageRecord.state = 'failed';
+					if (obs.status < 500) { state.coverage.pages++; return; }
+					// A server error page is still read for what it leaks (stack traces, SQL errors).
+					candidates.push(candidate({ detector: 'page.http_error_page', category: 'functional', severity: 'critical', confidence: 0.95, source: 'detector',
+						title: `Page returns HTTP ${obs.status}`, url, viewport: primary.label, actual: `${url} responded with HTTP ${obs.status} (server error).`, expected: 'The page loads successfully.',
+						steps: [`Open ${url}`], data: { key: String(obs.status) } }));
 				}
+				const errorPage = obs.status >= 500;
 				const context = { views: ready, primary, models, signedIn: state.signedIn, uiWalkDone: uiWalk.barren >= 3 };
-				const choice = lightOf
+				const choice = errorPage
+					? { run: PAGE_TOOLS.filter(tool => tool.id === 'page_security'), skipped: [], by: 'error page' }
+					: lightOf
 					? { run: PAGE_TOOLS.filter(tool => LIGHT_TOOLS.includes(tool.id)), skipped: [], by: 'template' }
 					: await chooseTools(PAGE_TOOLS, obs, context, { models, site: session.targetUrl, goal: focus, plan, signal,
 						onDecision: entry => { state.decisions.jev++; state.decisions.msTotal += entry.ms; state.decisions.skipped += entry.skipped.length; } });
@@ -814,11 +835,18 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	// from a broken layout; the measurement can.
 	{
 		const measured = new Set(candidates.filter(item => MEASURED_OVERLAP.test(String(item.detector))).map(item => pathOf(item.url)));
-		const unconfirmed = candidates.filter(item => item.source === 'visual' && OVERLAP_CLAIM.test(`${item.title} ${item.actual ?? ''}`) && !measured.has(pathOf(item.url)));
+		const measuredClip = new Set(candidates.filter(item => MEASURED_CLIP.test(String(item.detector))).map(item => pathOf(item.url)));
+		const unconfirmed = candidates.filter(item => {
+			if (item.source !== 'visual') return false;
+			const claim = `${item.title} ${item.actual ?? ''}`;
+			// The same rule for "cut off" claims: a table that scrolls sideways or an image cropped on
+			// purpose looks clipped in a picture; measured text and box overflow tells them apart.
+			return (OVERLAP_CLAIM.test(claim) && !measured.has(pathOf(item.url))) || (CLIP_CLAIM.test(claim) && !OVERLAP_CLAIM.test(claim) && !measuredClip.has(pathOf(item.url)));
+		});
 		if (unconfirmed.length) {
 			for (const item of unconfirmed) candidates.splice(candidates.indexOf(item), 1);
 			state.coverage.visualUnconfirmed = unconfirmed.length;
-			state.dismissedVisual = unconfirmed.map(item => ({ title: item.title, url: item.url, reason: 'No measured overlap on this page' }));
+			state.dismissedVisual = unconfirmed.map(item => ({ title: item.title, url: item.url, reason: 'No measured overlap or overflow on this page' }));
 		}
 	}
 	await stage('triage', 'running');

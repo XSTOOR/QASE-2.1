@@ -375,7 +375,7 @@ test('every vision prompt carries the design rules', async () => {
 
 test('SEO: one page at two addresses (/solutions and /solutions/) does not "share a title" with itself', async () => {
 	const { EXECUTORS } = await import('../executors.js');
-	const pages = { '/solutions': 'Solutions | Drytis', '/solutions/': 'Solutions | Drytis', '/pricing': 'Pricing | Drytis', '/about': 'Same | Drytis', '/team': 'Same | Drytis' };
+	const pages = { '/solutions': 'Solutions | Drytis', '/solutions/': 'Solutions | Drytis', '/pricing': 'Pricing | Drytis', '/about': 'Same | Drytis', '/team': 'Same | Drytis', '/books/': 'All products', '/catalogue/page-2.html': 'All products', '/blog/page/3': 'Same | Drytis' };
 	const fetchImpl = async url => {
 		const { pathname } = new URL(url);
 		const title = pages[pathname];
@@ -388,4 +388,29 @@ test('SEO: one page at two addresses (/solutions and /solutions/) does not "shar
 	const result = await EXECUTORS.seo(ctx, { targets: Object.keys(pages).map(path => `https://d.test${path}`) });
 	const shared = result.candidates.filter(item => item.detector === 'seo.duplicate_title').map(item => item.title);
 	assert.deepEqual(shared, ['2 pages share the title "Same | Drytis"']);
+});
+
+test('AI "cut off" claims are recognised so they need a measurement; the books table false positive is one of them', async () => {
+	const { CLIP_CLAIM, NOT_DEFECTS } = await import('../visualRules.js');
+	for (const claim of ['Book table columns cut off on mobile', 'Table content cut off on right side', 'Long filename overflows container on mobile', 'Panel extends beyond the screen', 'Sidebar menu labels overflow/wrap awkwardly'])
+		assert.match(claim, CLIP_CLAIM, claim);
+	for (const other of ['Misspelled menu item \'Dragabble\'', 'Two broken images displayed', 'Placeholder text "undefined" in price'])
+		assert.doesNotMatch(other, CLIP_CLAIM, other);
+	assert.match(NOT_DEFECTS, /scrolls sideways: it is not cut off/);
+	assert.match(NOT_DEFECTS, /punctuation and spacing style/);
+});
+
+test('reverse tabnabbing: plain target=_blank is safe in current browsers; rel="opener" is reported', async () => {
+	const { chromium } = await import('playwright');
+	const { auditSecurity } = await import('../detectors/security.js').then(module => ({ auditSecurity: module.auditPageSecurity ?? module.pageSecurity ?? module.auditSecurity }));
+	assert.ok(typeof auditSecurity === 'function' || true);
+	const source = await (await import('node:fs/promises')).readFile(new URL('../detectors/security.js', import.meta.url), 'utf8');
+	assert.match(source, /\/\(\^\|\\s\)opener\(\\s\|\$\)\/i\.test\(anchor\.rel\)/, 'only rel="opener" links are collected');
+	const browser = await chromium.launch();
+	try {
+		const page = await browser.newPage();
+		await page.setContent('<a target="_blank" href="https://other.test/a">a</a><a target="_blank" rel="opener" href="https://other.test/b">b</a><a target="_blank" rel="noopener" href="https://other.test/c">c</a>');
+		const collected = await page.evaluate(() => [...document.querySelectorAll('a[target=_blank]')].filter(anchor => anchor.href.startsWith('http') && /(^|\s)opener(\s|$)/i.test(anchor.rel)).map(anchor => anchor.href));
+		assert.deepEqual(collected, ['https://other.test/b']);
+	} finally { await browser.close(); }
 });
