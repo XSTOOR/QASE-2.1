@@ -5,6 +5,7 @@
  */
 import { candidate } from '../findings.js';
 import { pageAudit } from './pageAudit.js';
+import { measureRenderedContrast } from './contrast.js';
 
 const CATEGORY = {
 	text_overlap: 'layout', control_obscured: 'layout', text_obscured: 'layout', text_clipped: 'layout', text_overflow_box: 'layout',
@@ -110,33 +111,13 @@ async function hiddenAfterScroll(page) {
 }
 
 /**
- * Computed-style contrast cannot see pseudo-element backgrounds, gradients or
- * images, so every low-contrast claim is re-measured on real pixels: the
- * element is screenshotted and the darkest and lightest pixel bands give the
- * rendered contrast. Claims the pixels disprove are dropped.
+ * Rendered contrast measurement lives in ./contrast.js. The screenshot is
+ * analysed with the cluster-mean statistic: the mean luminance of the dark
+ * (text) and light (background) pixel clusters, which is invariant to the
+ * platform's font rasterization and antialiasing. The 3%/97% percentiles it
+ * replaces drifted by ~0.1 between local and CI (4.38:1 vs 4.27:1) purely
+ * from glyph-edge pixels.
  */
-async function measureRenderedContrast(page, target) {
-	try {
-		const bytes = await target.screenshot({ type: 'png', timeout: 2000 });
-		return await page.evaluate(async base64 => {
-			const image = new Image();
-			image.src = `data:image/png;base64,${base64}`;
-			await image.decode();
-			const canvas = document.createElement('canvas');
-			canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
-			const context = canvas.getContext('2d', { willReadFrequently: true });
-			context.drawImage(image, 0, 0);
-			const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
-			const channel = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
-			const values = [];
-			for (let i = 0; i < data.length; i += 4) values.push(0.2126 * channel(data[i]) + 0.7152 * channel(data[i + 1]) + 0.0722 * channel(data[i + 2]));
-			if (values.length < 16) return undefined;
-			values.sort((a, b) => a - b);
-			const low = values[Math.floor(values.length * 0.03)], high = values[Math.floor(values.length * 0.97)];
-			return (high + 0.05) / (low + 0.05);
-		}, bytes.toString('base64'));
-	} catch { return undefined; }
-}
 
 // Position the same node where a reader would see it. Scroll-driven reveals
 // can leave dim text at the lower edge even after the page stops moving.
