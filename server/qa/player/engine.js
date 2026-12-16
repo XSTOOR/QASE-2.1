@@ -77,6 +77,12 @@ const CREDENTIAL_JOURNEY = /\b(log ?in|logs ?in|sign ?in|signs ?in|password|pass
 /** Checks that measure overlap from the page's boxes, not from a picture. */
 const MEASURED_OVERLAP = /^page\.(text_overlap|text_obscured|control_obscured|text_clipped|text_overflow_box|horizontal_overflow)$/;
 const MEASURED_CLIP = /^(page\.(text_clipped|text_overflow_box|horizontal_overflow)|motion\.opens_offscreen)$/;
+/** Resolves like `promise`, or rejects with { timedOut } after `ms`: nothing the browser does may stall the run. */
+function withinLimit(promise, ms) {
+	let timer;
+	return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('timed out'), { timedOut: true })), ms); })]).finally(() => clearTimeout(timer));
+}
+
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 const JOURNEY_CHECK_PROMPT = 'You check whether an automated tester reached the goal of one test journey on a website. You get the goal and the tester\'s numbered steps, each with what the page did in response. Answer from the steps only. Judge the visitor\'s outcome, not wording: a control whose label differs from the goal\'s ("Get Studio" for "Get started") but does the same job counts. "reached" is true only when the steps show every part of the goal being done and its expected result being observed; false when the steps show a part was not done or the site did not respond as expected; "unknown" when they do not show it either way. If the site itself misbehaved (a correct action got a wrong result), say so in siteProblem. Answer JSON only: {"reached":true|false|"unknown","siteProblem":"one sentence or empty","evidence":"one sentence naming the steps that show it"}.';
@@ -98,6 +104,9 @@ export function playerOptions(env = process.env) {
 	return {
 		budgetMs: positive(env.QASE_QA_MAX_MINUTES, 15, 120) * 60_000,
 		budgetSet: Number(env.QASE_QA_MAX_MINUTES) > 0,
+		// Longest one check, and all of one page's checks, may take before they are stopped.
+		toolLimitMs: positive(env.QASE_PLAYER_TOOL_SECONDS, 150, 900) * 1000,
+		pageLimitMs: positive(env.QASE_PLAYER_PAGE_SECONDS, 300, 1800) * 1000,
 		maxPages: positive(env.QASE_PLAYER_MAX_PAGES, 30, 300),
 		// Pages tested at the same time; each opens one tab per selected view.
 		// Each page opens one tab per view: 3 at a time on a machine with 8+ cores, 1 on a small server.
@@ -606,12 +615,21 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				pageRecord.skipped = choice.skipped.map(item => item.tool.id);
 				const found = [];
 				const pageCoverage = { forms: 0, interactions: 0, hoverMenus: 0, injectionUrls: 0, visualReviews: 0, securityChecks: 0 };
+				// No check may hold up the run: each gets at most toolLimitMs (150 s), and all of a page's checks
+				// together at most pageLimitMs (300 s) (never under 20 s). A check that runs over is stopped and
+				// noted; the page's other checks and the rest of the run go on.
+				const pageEnds = Date.now() + options.pageLimitMs;
 				const runTool = async tool => {
 					if (stopped()) return;
 					await progress(`${pathOf(url)}: ${tool.label}`);
 					const toolStarted = Date.now();
+					const limitMs = Math.max(20_000, Math.min(options.toolLimitMs, pageEnds - Date.now()));
+					let timer;
 					try {
-						const result = await tool.run({ url, obs, views: ready, primary, browser: primaryBrowser, models, save, signal, fetchImpl: fetchGuarded, deadline: deadline(), blockedWrites: () => blocked.writes, blockedWritesIn: context => blockedByContext.get(context) ?? 0, signedIn: state.signedIn, ...shared });
+						const result = await Promise.race([
+							tool.run({ url, obs, views: ready, primary, browser: primaryBrowser, models, save, signal, fetchImpl: fetchGuarded, deadline: Math.min(deadline(), toolStarted + limitMs), blockedWrites: () => blocked.writes, blockedWritesIn: context => blockedByContext.get(context) ?? 0, signedIn: state.signedIn, ...shared }),
+							new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('timed out'), { timedOut: true })), limitMs); })
+						]);
 						for (const item of result.candidates ?? []) found.push(item);
 						pageRecord.tools.push(tool.id);
 						(pageRecord.toolMs ??= {})[tool.id] = Date.now() - toolStarted;
@@ -627,8 +645,12 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 						if (tool.id === 'ui_walk') { pageCoverage.uiViews = (pageCoverage.uiViews ?? 0) + (result.panels?.length ?? 0); pageCoverage.interactions += result.tested ?? 0; if (result.panels?.length) pageRecord.panels = result.panels.slice(0, 12); }
 						if (['page_security', 'injection', 'api_authz'].includes(tool.id)) pageCoverage.securityChecks += result.tested ?? 0;
 					} catch (error) {
-						limitation('pages', `${tool.label} failed on ${pathOf(url)}: ${String(error?.message ?? error).split('\n')[0].slice(0, 160)}`);
-					}
+						if (error?.timedOut) {
+							(pageRecord.timedOut ??= []).push(tool.id);
+							state.coverage.toolTimeouts = (state.coverage.toolTimeouts ?? 0) + 1;
+							note(`${tool.label} did not finish on ${pathOf(url)} within ${Math.round(limitMs / 1000)} s and was stopped; the page's other checks ran.`);
+						} else limitation('pages', `${tool.label} failed on ${pathOf(url)}: ${String(error?.message ?? error).split('\n')[0].slice(0, 160)}`);
+					} finally { clearTimeout(timer); }
 				};
 				// Tools with their own tabs run alongside; the rest share the page, one after another.
 				const alongside = Promise.all(tools.filter(tool => tool.independent).map(runTool));
@@ -651,7 +673,8 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				await replay.remember(host, obs.url, { fingerprint: obs.fingerprint, settings: replaySettings, candidates: kept, tools: pageRecord.tools, links: obs.internal.map(link => link.url), coverage: pageCoverage });
 			} finally {
 				pageRecord.endedAt = Date.now();
-				await closeAll();
+				// Closing the page's tabs also ends any check still waiting on them.
+				await Promise.race([closeAll(), new Promise(resolve => setTimeout(resolve, 15_000))]);
 			}
 		};
 
@@ -662,7 +685,11 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				while (queue.length && running.size < options.parallel && Date.now() < pagesDeadline() && !stopped()) {
 					const url = queue.shift();
 					const lane = freeLanes.shift() ?? 0;
-					const task = testPage(url, lane).catch(error => { limitation('pages', `${pathOf(url)} failed: ${String(error?.message ?? error).slice(0, 160)}`); })
+					// Backstop for a page that hangs outside its checks (opening it, closing it): its lane is
+					// freed after the page limit plus a margin, and the page is noted.
+					let pageTimer;
+					const guarded = Promise.race([testPage(url, lane), new Promise((_, reject) => { pageTimer = setTimeout(() => reject(Object.assign(new Error('page timed out'), { timedOut: true })), options.pageLimitMs + 90_000); })]).finally(() => clearTimeout(pageTimer));
+					const task = guarded.catch(error => { if (error?.timedOut) note(`${pathOf(url)} did not finish within ${Math.round((options.pageLimitMs + 90_000) / 60_000)} min and was left; the other pages were tested.`); else limitation('pages', `${pathOf(url)} failed: ${String(error?.message ?? error).slice(0, 160)}`); })
 						.finally(async () => {
 							preview.running.delete(lane);
 							// This page closed: show the most recently started page still running.
@@ -731,9 +758,11 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				let startUrl = state.signedInUrl ?? session.targetUrl;
 				if (journey.start) { try { const url = new URL(journey.start, session.targetUrl).toString(); if (primaryBrowser.inScope(url)) startUrl = url; } catch { /* keep the default start */ } }
 				const trail = [];
-				const result = await explore({ browser: primaryBrowser, profile: views[0].profile, startUrl, models, knownIssues: candidates.map(item => item.title).slice(0, 40), maxSteps: journey.owner ? 30 : 10, deadline: Math.min(deadline(), Date.now() + (journey.owner ? 6 : 2) * 60_000), signal,
+				const journeyMs = (journey.owner ? 6 : 2) * 60_000;
+				const result = await withinLimit(explore({ browser: primaryBrowser, profile: views[0].profile, startUrl, models, knownIssues: candidates.map(item => item.title).slice(0, 40), maxSteps: journey.owner ? 30 : 10, deadline: Math.min(deadline(), Date.now() + (journey.owner ? 6 : 2) * 60_000), signal,
 					blockedWrites: () => blocked.writes, save, signedIn: Boolean(state.signedIn), pages: state.pages.map(page => pathOf(page.url)), goal: journey.owner ? workflowInstructions(journey.goal, { allowWrites: state.allowWrites === true }) : journey.goal, focus: journey.goal,
-					onStep: step => { trail.push(String(step.line ?? step.name)); void progress(`Journey ${index + 1}: ${String(step.line ?? step.name).slice(0, 120)}`); } }).catch(error => ({ candidates: [], summary: { steps: 0, error: String(error?.message ?? error) } }));
+					onStep: step => { trail.push(String(step.line ?? step.name)); void progress(`Journey ${index + 1}: ${String(step.line ?? step.name).slice(0, 120)}`); } }), journeyMs + 60_000)
+					.catch(error => ({ candidates: [], summary: { steps: trail.length, trail: [...trail], error: error?.timedOut ? 'the journey did not finish in time and was stopped' : String(error?.message ?? error) } }));
 				for (const item of result.candidates ?? []) candidates.push({ ...item, journey: record.id });
 				for (const url of result.summary.visited ?? []) enqueueLate.add(url);
 				record.steps = result.summary.steps ?? 0;
@@ -777,6 +806,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		if (!options.suites) state.phases.suites = { status: 'skipped', detail: 'Turned off (QASE_PLAYER_SUITES=false)' };
 		else if (loaded && !stopped()) {
 			await stage('suites', 'running');
+			let suitesStopped = false;
 			const suitePlan = planSuites({ pages: state.pages, signedIn: Boolean(state.signedIn), signedInUrl: state.signedInUrl, start: session.targetUrl, manifest: Boolean(state.manifest) });
 			// An unchanged site (every page replayed) reuses the stored suite results too.
 			const siteFingerprint = settingsKey({ views: state.pages.map(page => ({ key: `${page.url}#${page.fingerprint}` })), signedIn: state.signedIn }) + suitePlan.map(suite => suite.id).join(',');
@@ -801,7 +831,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			};
 			state.suites = suitePlan.map(suite => ({ id: suite.id, label: suite.label, targets: suite.targets, state: 'pending' }));
 			await persist();
-			const results = storedSuites ? storedSuites.suites.map(item => ({ ...item, candidates: (item.candidates ?? []).map(candidate => ({ ...candidate, id: randomUUID() })), replayed: true })) : await runSuites(suitePlan, suiteContext, {
+			const results = storedSuites ? storedSuites.suites.map(item => ({ ...item, candidates: (item.candidates ?? []).map(candidate => ({ ...candidate, id: randomUUID() })), replayed: true })) : await withinLimit(runSuites(suitePlan, suiteContext, {
 				parallel: Math.min(3, options.parallel + 1),
 				onStart: suite => { const entry = state.suites.find(item => item.id === suite.id); if (entry) entry.state = 'running'; void progress(`Suite: ${suite.label}`); },
 				onDone: result => {
@@ -810,6 +840,14 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					for (const item of result.candidates) candidates.push({ ...item, suite: result.id });
 					void persist();
 				}
+			}), 8 * 60_000).catch(error => {
+				// Suites that hang are stopped; the ones that finished already handed in their findings.
+				if (!error?.timedOut) throw error;
+				suitesStopped = true;
+				const unfinished = state.suites.filter(item => ['running', 'pending', undefined].includes(item.state));
+				for (const item of unfinished) Object.assign(item, { state: 'inconclusive', reason: 'did not finish within 8 min and was stopped' });
+				if (unfinished.length) limitation('suites', `${plural(unfinished.length, 'suite')} did not finish within 8 min and ${unfinished.length === 1 ? 'was' : 'were'} stopped: ${unfinished.map(item => item.label).join(', ')}.`, true);
+				return [];
 			});
 			if (storedSuites) {
 				for (const result of results) {
@@ -817,7 +855,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					if (entry) Object.assign(entry, { state: result.state ?? 'passed', tested: result.tested, evidence: ['Site unchanged since the last run: result reused.', ...(result.evidence ?? []).slice(0, 5)], findings: result.candidates.length });
 					for (const item of result.candidates) candidates.push({ ...item, suite: result.id });
 				}
-			} else {
+			} else if (!suitesStopped) {
 				await replay.remember(host, '__suites__', { fingerprint: siteFingerprint, settings: replaySettings, tools: [], links: [], candidates: [], suites: results.map(result => ({ id: result.id, label: result.label, targets: result.targets, tested: result.tested, evidence: result.evidence.slice(0, 6), state: state.suites.find(item => item.id === result.id)?.state, candidates: result.candidates.slice(0, 40).map(item => ({ ...item, artifactId: undefined })) })) });
 			}
 			for (const result of results.filter(item => item.error)) limitation('suites', `${result.label}: the suite failed (${result.error}).`);
@@ -832,7 +870,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			const pages = state.pages.map(page => page.url);
 			await Promise.all(SITE_TOOLS.map(async tool => {
 				try {
-					const result = await tool.run({ targetUrl: session.targetUrl, origin, mainResponse, cookies, pages, allLinks, fetchImpl: fetchGuarded, deadline: Date.now() + 120_000 });
+					const result = await withinLimit(tool.run({ targetUrl: session.targetUrl, origin, mainResponse, cookies, pages, allLinks, fetchImpl: fetchGuarded, deadline: Date.now() + 120_000 }), 180_000);
 					for (const item of result.candidates) siteWide.add(item.fingerprint);
 					candidates.push(...result.candidates);
 					if (tool.id === 'links') state.coverage.linksChecked = result.tested;

@@ -230,3 +230,33 @@ test('player: pages past the page limit are a note about scope, not a coverage g
 		assert.ok(!(session.report.notCovered ?? []).some(line => /up to 4/.test(line)), 'the page limit is not listed as "not covered"');
 	} finally { server.close(); }
 });
+
+test('player: a check that hangs (a page that freezes when clicked) is stopped and noted; the run finishes', { timeout: 300_000 }, async () => {
+	const http = await import('node:http');
+	const page = (title, body) => `<!doctype html><html lang="en"><head><title>${title}</title><meta name="viewport" content="width=device-width"></head><body><main><h1>${title}</h1>${body}</main></body></html>`;
+	const pages = {
+		'/': page('Home', '<a href="/frozen">Frozen</a> <a href="/fine">Fine</a>'),
+		// Clicking the toggle blocks the page's main thread for good: every check waiting on this tab hangs.
+		'/frozen': page('Frozen', '<button aria-expanded="false" onclick="for(;;){}">Open menu</button><nav hidden><a href="/fine">Fine</a></nav>'),
+		'/fine': page('Fine', '<p>Nothing to see.</p>')
+	};
+	const server = http.createServer((request, response) => {
+		const body = pages[new URL(request.url, 'http://x').pathname];
+		response.writeHead(body ? 200 : 404, { 'content-type': 'text/html' });
+		response.end(body ?? 'Not found');
+	});
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	const url = `http://127.0.0.1:${server.address().port}/`;
+	try {
+		const { session, runStore, artifactStore } = harness(url, { qaViews: [{ engine: 'chromium', size: 'desktop' }] });
+		const started = Date.now();
+		await runPlayer({ session, runStore, record: {}, env: { ...ENV, QASE_PLAYER_SUITES: 'false', QASE_PLAYER_TOOL_SECONDS: '20', QASE_PLAYER_PAGE_SECONDS: '45' }, settings: qaModelSettings({}, {}), artifactStore, replay: await tempReplay() });
+		assert.equal(session.status, 'done');
+		assert.ok(Date.now() - started < 240_000, `the run did not wait on the frozen page (${Math.round((Date.now() - started) / 1000)} s)`);
+		const tested = session.hybrid.pages.map(item => new URL(item.url).pathname);
+		assert.ok(tested.includes('/fine'), JSON.stringify(tested));
+		const phases = Array.isArray(session.hybrid.phases) ? session.hybrid.phases : Object.entries(session.hybrid.phases ?? {}).map(([id, phase]) => ({ id, ...phase }));
+		assert.ok(['journey', 'publish'].every(id => phases.find(phase => phase.id === id)?.status !== 'pending'), JSON.stringify(phases.map(phase => [phase.id, phase.status])));
+		console.log(`[player] frozen page: ${Math.round((Date.now() - started) / 1000)} s; notes: ${JSON.stringify(session.report.notes ?? [])}`);
+	} finally { server.close(); }
+});

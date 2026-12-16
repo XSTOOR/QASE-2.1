@@ -56,6 +56,21 @@ export function pageAudit(options = {}) {
 		const right = Math.min(a.right, b.right), bottom = Math.min(a.bottom, b.bottom);
 		return right > x && bottom > y ? { left: x, top: y, right, bottom, width: right - x, height: bottom - y } : null;
 	};
+	// The part of an element its scrolling or clipping ancestors actually show. Something scrolled out
+	// of a sideways-scrolling breadcrumb or tab bar is not "covered" by whatever sits beyond the bar.
+	const visibleRect = element => {
+		let rect = element.getBoundingClientRect();
+		for (let node = element.parentElement; node && node !== document.documentElement && rect; node = node.parentElement) {
+			const s = style(node);
+			if (s.overflowX === 'visible' && s.overflowY === 'visible') continue;
+			const box = node.getBoundingClientRect();
+			rect = intersect(rect, {
+				left: s.overflowX === 'visible' ? -Infinity : box.left, right: s.overflowX === 'visible' ? Infinity : box.right,
+				top: s.overflowY === 'visible' ? -Infinity : box.top, bottom: s.overflowY === 'visible' ? Infinity : box.bottom
+			});
+		}
+		return rect;
+	};
 	const fixedAncestor = element => {
 		for (let node = element; node && node !== document.body; node = node.parentElement) {
 			const position = style(node).position;
@@ -155,6 +170,8 @@ export function pageAudit(options = {}) {
 				}
 				const upperFixed = fixedAncestor(upper.element);
 				if (upperFixed && upperFixed !== fixedAncestor(lower.element)) continue; // banners/headers over scrolling content
+				const shown = visibleRect(lower.element);
+				if (!shown || !intersect(shown, overlap)) continue; // scrolled or clipped out of its own container, not covered
 				let opaque = false;
 				for (let node = upper.element; node && node !== document.body && !node.contains(lower.element); node = node.parentElement) {
 					const s = style(node);
@@ -195,7 +212,9 @@ export function pageAudit(options = {}) {
 	for (const element of controls.slice(0, 250)) {
 		const r = element.getBoundingClientRect();
 		if (r.width < 8 || r.height < 8 || r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) continue;
-		const cx = Math.min(vw - 1, Math.max(0, r.left + r.width / 2)), cy = Math.min(vh - 1, Math.max(0, r.top + r.height / 2));
+		const shown = visibleRect(element);
+		if (!shown || shown.width < 8 || shown.height < 8) continue; // scrolled out of its container: reachable by scrolling it
+		const cx = Math.min(vw - 1, Math.max(0, shown.left + shown.width / 2)), cy = Math.min(vh - 1, Math.max(0, shown.top + shown.height / 2));
 		const top = document.elementFromPoint(cx, cy);
 		if (!top || element.contains(top) || top.contains(element) || element.closest('label')?.contains(top) || isAdornment(element, top.closest('button, a, [role=button], svg') ?? top)) continue;
 		const topFixed = fixedAncestor(top);
@@ -218,7 +237,12 @@ export function pageAudit(options = {}) {
 		const s = style(element);
 		const box = element.getBoundingClientRect();
 		const clipsX = ['hidden', 'clip'].includes(s.overflowX), clipsY = ['hidden', 'clip'].includes(s.overflowY);
-		if (clipsX && element.scrollWidth > element.clientWidth + 2 && s.textOverflow !== 'ellipsis' && s.whiteSpace !== 'normal' || clipsY && element.scrollHeight > element.clientHeight + 3 && s.webkitLineClamp === 'none' && !s.getPropertyValue('-webkit-line-clamp').match(/\d/)) {
+		// A box cut at a whole number of lines (a teaser shown to two lines) is deliberate truncation;
+		// text sliced through a line, or a box too short for its label, is the defect.
+		const lineHeight = parseFloat(s.lineHeight) || parseFloat(s.fontSize) * 1.2;
+		const shownLines = (element.clientHeight - parseFloat(s.paddingTop || 0) - parseFloat(s.paddingBottom || 0)) / lineHeight;
+		const wholeLines = shownLines >= 1.9 && Math.abs(shownLines - Math.round(shownLines)) < 0.12 && !element.matches('button, a, label, [role=button], th, h1, h2, h3, h4');
+		if (clipsX && element.scrollWidth > element.clientWidth + 2 && s.textOverflow !== 'ellipsis' && s.whiteSpace !== 'normal' || clipsY && !wholeLines && element.scrollHeight > element.clientHeight + 3 && s.webkitLineClamp === 'none' && !s.getPropertyValue('-webkit-line-clamp').match(/\d/)) {
 			if (element.clientWidth < 10 || element.clientHeight < 6) continue;
 			clipped++;
 			add({ kind: 'text_clipped', severity: element.matches('button,a,label,[role=button],h1,h2,h3,th') ? 'medium' : 'low', confidence: 0.75,

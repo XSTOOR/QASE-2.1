@@ -162,7 +162,20 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 	 * discards valid answers: usage is recorded when present and each answer is
 	 * validated individually, so one malformed answer drops only itself.
 	 */
-	async function jevRequest(context, questions, signal) {
+	async function jevRequest(context, allQuestions, signal) {
+		// JEV accepts choices between 2 and 30 candidates, and one invalid question fails the whole request:
+		// a choice with one candidate is answered here (there is nothing to choose), an empty one is dropped,
+		// and a longer list keeps its first 30 (callers list the most likely first).
+		const local = {};
+		const questions = {};
+		for (const [id, question] of Object.entries(allQuestions ?? {})) {
+			if (question?.type !== 'choice') { questions[id] = question; continue; }
+			const keys = Object.keys(question.criteria ?? {});
+			if (keys.length === 1) local[id] = { choice: keys[0], local: true };
+			else if (keys.length > 30) questions[id] = { ...question, criteria: Object.fromEntries(keys.slice(0, 30).map(key => [key, question.criteria[key]])) };
+			else if (keys.length >= 2) questions[id] = question;
+		}
+		if (!Object.keys(questions).length) return local;
 		// The models' knowledge ends before today: without the date they call current dates "in the future".
 		const body = prepareJevRequest(context && typeof context === 'object' && !Array.isArray(context) ? { today: todayIso(now()), ...context } : context, questions, { model: settings.jev.model });
 		const response = await fetchImpl(settings.jev.baseUrl, {
@@ -189,7 +202,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 			else if (question.type === 'score' && Number.isFinite(answer.score)) answers[id] = answer;
 			else if (question.type === 'choice' && Object.hasOwn(question.criteria, answer.choice)) answers[id] = answer;
 		}
-		return answers;
+		return { ...local, ...answers };
 	}
 
 	function recordFailure(role, error, purpose, attempt) {

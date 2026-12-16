@@ -88,3 +88,21 @@ test('sideways scroll on a phone is measured only on pages that declare a respon
 		assert.ok((await kinds()).includes('horizontal_overflow'), 'a responsive page wider than the phone does scroll sideways');
 	} finally { await browser.close(); }
 });
+
+test('page audit: a link scrolled out of a sideways-scrolling breadcrumb is not "covered"; a teaser cut at whole lines is not "cut off"', { timeout: 60_000 }, async () => {
+	const browser = await chromium.launch();
+	try {
+		const tab = await browser.newPage({ viewport: { width: 390, height: 844 } });
+		// MDN's case: the last crumb is beyond the scrolling list's edge, where the theme button sits.
+		await tab.setContent(`<!doctype html><html lang="en"><head><title>T</title><style>body{margin:0;font:16px/24px sans-serif}
+			.bar{display:flex;align-items:center;padding:8px;gap:8px}.crumbs{display:flex;gap:16px;overflow-x:auto;white-space:nowrap;margin:0;padding:0;list-style:none;width:268px}
+			.theme{width:36px;height:30px}.teaser{max-height:48px;overflow:hidden;width:300px}.button{display:inline-block;height:24px;overflow:hidden;width:90px;border:1px solid #000}</style></head>
+			<body><header class="bar"><ol class="crumbs"><li><a href="/a">References</a></li><li><a href="/b">HTML</a></li><li><a href="/c">Reference</a></li><li><a href="/d">Attributes</a></li></ol><button class="theme">Theme</button></header>
+			<main><h1>Page</h1><p class="teaser">MDN turns 20! Let's look at how we started, how MDN has changed over the years and where we are heading next with the docs.</p>
+			<a class="button" href="/x">Download the full report now</a></main></body></html>`);
+		const issues = (await tab.evaluate(pageAudit, {})).issues ?? [];
+		assert.ok(!issues.some(issue => /Attributes/.test(issue.title) && /control_obscured|text_obscured/.test(issue.kind)), JSON.stringify(issues.map(issue => issue.title)));
+		assert.ok(!issues.some(issue => issue.kind === 'text_clipped' && /MDN turns 20/.test(issue.title)), 'a teaser shown to exactly two lines is deliberate');
+		assert.ok(issues.some(issue => issue.kind === 'text_clipped' && /Download the full report/.test(issue.title)), 'a button too small for its label is still reported');
+	} finally { await browser.close(); }
+});
