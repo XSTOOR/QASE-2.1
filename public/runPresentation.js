@@ -31,7 +31,7 @@ export function runPresentationLabel(session) {
 	if (status === 'partial') return 'Completed with gaps';
 	if (status === 'done') {
 		// A finished QA run says its verdict everywhere (header, run list, results), not just "Complete".
-		const verdict = session?.report?.verdict;
+		const verdict = session?.report?.verdict ?? session?.reportVerdict;
 		if (session?.mode === 'qa' && session?.qaExecutionMode === 'hybrid' && verdict === 'pass_with_issues') return 'Passed with issues';
 		if (session?.mode === 'qa' && session?.qaExecutionMode === 'hybrid' && verdict === 'pass') return 'Passed';
 		return 'Complete';

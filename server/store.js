@@ -432,7 +432,8 @@ export function listSessions({ limit = 100, ownerUserId, unbounded = false } = {
 			...(session.mode === 'sqa' && session.sqa?.assessment?.verdict ? { sqaVerdict: session.sqa.assessment.verdict } : {}),
 			...(session.mode === 'full' && session.fullReview ? { fullReview: { overall: session.fullReview.report?.overall, children: (session.fullReview.children ?? []).map(({ mode, sessionId, status, phase }) => ({ mode, sessionId, status, phase })) } } : {}),
 			...(typeof session.parentRunId === 'string' ? { parentRunId: session.parentRunId } : {}),
-			...(session.qaExecutionMode === 'hybrid' && session.report?.notCovered?.length ? { coverageIncomplete: true } : {}),
+			// The report says whether anything went untested; older reports fall back to the length of the list.
+			...(session.qaExecutionMode === 'hybrid' && (session.report?.coverageGaps ?? session.report?.notCovered?.length > 0) ? { coverageIncomplete: true } : {}),
 			// Plan progress for the sidebar card — derived, never stored.
 			todoTotal: Array.isArray(session.todos) ? session.todos.length : 0,
 			todoCompleted: Array.isArray(session.todos)

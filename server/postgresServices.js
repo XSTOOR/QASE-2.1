@@ -86,7 +86,7 @@ function summary(session) {
 		...(session.report?.verdict ? { reportVerdict: session.report.verdict } : {}),
 		...(session.qaExecutionMode === 'hybrid' ? {
 			qaExecutionMode: 'hybrid',
-			...(session.report?.notCovered?.length ? { coverageIncomplete: true } : {})
+			...((session.report?.coverageGaps ?? session.report?.notCovered?.length > 0) ? { coverageIncomplete: true } : {})
 		} : {}),
 		...(session.mode === 'sqa' && session.sqa?.assessment?.verdict ? { sqaVerdict: session.sqa.assessment.verdict } : {}),
 		tokenUsage: session.tokenUsage

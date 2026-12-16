@@ -28,10 +28,10 @@ html[data-theme="dark"] .brief {
 .brief[data-tone="ok"], .brief[data-tone="pass"] { --b-tone: var(--b-info); }
 
 /* Verdict and the sentence that explains it. */
-.brief-verdict { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--b-tone); font-size: 13px; font-weight: 600; letter-spacing: .01em; }
+.brief .brief-verdict { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--b-tone); font-size: 13px; font-weight: 600; letter-spacing: .01em; }
 .brief-dot { width: 9px; height: 9px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 18%, transparent); }
-.brief-headline { margin: -6px 0 0; font-size: 19px; line-height: 1.35; font-weight: 600; letter-spacing: -.012em; text-wrap: pretty; }
-.brief-compact .brief-headline { font-size: 16px; }
+.brief .brief-headline { margin: -6px 0 0; color: var(--text); font-size: 19px; line-height: 1.35; font-weight: 600; letter-spacing: -.012em; text-wrap: pretty; }
+.brief.brief-compact .brief-headline { font-size: 16px; }
 
 /* One bar for every finding, sized by count. */
 .brief-bar { display: flex; gap: 2px; height: 8px; border-radius: 999px; overflow: hidden; background: var(--surface-2, transparent); }
@@ -109,7 +109,7 @@ button.brief-top-row:focus-visible, .brief-all:focus-visible, .brief-more > summ
 .brief-more > summary::-webkit-details-marker { display: none; }
 .brief-more > summary::before { content: "›"; display: inline-block; width: 14px; transition: transform .15s; }
 .brief-more[open] > summary::before { transform: rotate(90deg); }
-.brief-more > p, .brief-more > ul { margin: 8px 0 0; color: var(--text-secondary, var(--text)); max-width: 72ch; }
+.brief .brief-more > p, .brief .brief-more > ul { margin: 8px 0 0; color: var(--text-secondary, var(--text)); max-width: 72ch; }
 .brief-more + .brief-more { border-top: 0; padding-top: 0; margin-top: -6px; }
 
 /* Placement in the Results panel and the chat card. */

@@ -18,6 +18,12 @@ function pathOf(url) {
 	try { const parsed = new URL(url); return `${parsed.pathname}${parsed.search}` || '/'; } catch { return String(url ?? ''); }
 }
 
+/** Where a finding is: site-wide checks (server headers, site files) are about the whole site, not "/". */
+export function whereOf(finding) {
+	const path = pathOf(finding?.url);
+	return path === '/' && /^(security|site|seo)\./.test(String(finding?.detector ?? '')) ? 'Whole site' : path;
+}
+
 function durationLabel(session) {
 	const seconds = Number.isFinite(session?.durationSeconds) ? session.durationSeconds
 		: Number.isFinite(session?.runCompletedAt) && Number.isFinite(session?.runStartedAt) ? Math.round((session.runCompletedAt - session.runStartedAt) / 1000) : undefined;
@@ -147,7 +153,7 @@ export function renderReportBrief(session, { document: doc = globalThis.document
 			const text = create('span', 'brief-top-text');
 			text.append(create('span', 'brief-top-title', finding.title));
 			const pages = (finding.urls?.length ?? 0) > 1 ? ` and ${plural(finding.urls.length - 1, 'other page')}` : '';
-			text.append(create('span', 'brief-top-where', `${pathOf(finding.url)}${pages}`));
+			text.append(create('span', 'brief-top-where', `${whereOf(finding)}${pages}`));
 			row.append(chip, text);
 			item.append(row);
 			list.append(item);

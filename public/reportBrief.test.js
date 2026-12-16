@@ -47,3 +47,10 @@ test('no brief while the run is still going', () => {
 	assert.equal(reportBriefModel(run([], {}, { status: 'running' })), undefined);
 	assert.equal(reportBriefModel({ status: 'done', findings: [] }), undefined);
 });
+
+test('site-wide findings say "Whole site", page findings say their page', async () => {
+	const { whereOf } = await import('./reportBrief.js');
+	assert.equal(whereOf({ detector: 'security.csp_missing', url: 'https://d.test/' }), 'Whole site');
+	assert.equal(whereOf({ detector: 'page.low_contrast', url: 'https://d.test/' }), '/');
+	assert.equal(whereOf({ detector: 'page.broken_anchor', url: 'https://d.test/blog/' }), '/blog/');
+});

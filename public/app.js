@@ -1284,7 +1284,8 @@ function renderLiveDeviceViewHeader(session, are = null) {
 		connected: 'Connected',
 		running: 'Running',
 		blocked: 'Needs attention',
-		completed: 'Complete',
+		// The test browser's state, not the run's result (that is shown in the header and the results).
+		completed: 'Finished',
 		failed: 'Failed',
 		device_unavailable: 'Unavailable',
 		released: 'Released'
