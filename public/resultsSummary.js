@@ -96,6 +96,17 @@ export function renderResultsSummary(session, { document: doc = globalThis.docum
 	const head = create('div', 'rs-head');
 	head.append(create('h3', '', 'Results summary'), create('span', 'rs-total', `${model.total} checks`));
 	card.append(head);
+	// How the checks relate to the findings: a check is one thing QASE tested (a page, a journey,
+	// a suite); one failed check can hold several findings, and one finding can span several checks.
+	const findingCount = session?.findings?.length ?? 0;
+	if (session?.report && model.total) {
+		const parts = [];
+		if (model.counts.failed) parts.push(`${model.counts.failed} ${model.counts.failed === 1 ? 'check' : 'checks'} found the ${findingCount === 1 ? 'issue' : `${findingCount} issues`}`);
+		if (model.counts.blocked) parts.push(`${model.counts.blocked} could not finish (open ${model.counts.blocked === 1 ? 'it' : 'them'} to see why)`);
+		if (model.counts.passed) parts.push(`${model.counts.passed} found nothing wrong`);
+		const joined = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0];
+		if (joined) card.append(create('p', 'rs-explain', `Each check is one thing QASE tested: a page, a journey or a site-wide suite. ${joined[0].toUpperCase()}${joined.slice(1)}.`));
+	}
 
 	const shown = ['failed', 'blocked', 'passed', ...(model.counts.skipped ? ['skipped'] : []), ...(model.counts.running + model.counts.pending ? ['running'] : [])];
 	let filter = initial && shown.includes(initial) ? initial : model.counts.failed ? 'failed' : model.counts.blocked ? 'blocked' : 'passed';

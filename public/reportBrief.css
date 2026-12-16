@@ -1,0 +1,136 @@
+/*
+ * The report brief: verdict, one severity bar, what to fix first, what was
+ * tested, and the rest on demand. Built on the app's tokens so it follows the
+ * light and dark themes; severity colours match the findings list.
+ */
+.brief {
+  --b-critical: #b42318;
+  --b-high: #c4320a;
+  --b-medium: #a15c07;
+  --b-low: #6b6b66;
+  --b-info: #2f5fd0;
+  --b-tone: var(--text-muted);
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  color: var(--text);
+  font: 13px/1.55 var(--font-ui, system-ui, sans-serif);
+}
+html[data-theme="dark"] .brief {
+  --b-critical: #ff7a7a;
+  --b-high: #ff9a6b;
+  --b-medium: #f2c15b;
+  --b-low: #a3a39c;
+  --b-info: #8fb0ff;
+}
+.brief[data-tone="fail"], .brief[data-tone="blocked"] { --b-tone: var(--b-high); }
+.brief[data-tone="warn"] { --b-tone: var(--b-medium); }
+.brief[data-tone="ok"], .brief[data-tone="pass"] { --b-tone: var(--b-info); }
+
+/* Verdict and the sentence that explains it. */
+.brief-verdict { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--b-tone); font-size: 13px; font-weight: 600; letter-spacing: .01em; }
+.brief-dot { width: 9px; height: 9px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 18%, transparent); }
+.brief-headline { margin: -6px 0 0; font-size: 19px; line-height: 1.35; font-weight: 600; letter-spacing: -.012em; text-wrap: pretty; }
+.brief-compact .brief-headline { font-size: 16px; }
+
+/* One bar for every finding, sized by count. */
+.brief-bar { display: flex; gap: 2px; height: 8px; border-radius: 999px; overflow: hidden; background: var(--surface-2, transparent); }
+.brief-bar-part { min-width: 6px; flex-basis: 0; }
+.brief-bar-part[data-sev="critical"], .brief-legend [data-sev="critical"] .brief-key, .brief-sev[data-sev="critical"] { --b-sev: var(--b-critical); }
+.brief-bar-part[data-sev="high"], .brief-legend [data-sev="high"] .brief-key, .brief-sev[data-sev="high"] { --b-sev: var(--b-high); }
+.brief-bar-part[data-sev="medium"], .brief-legend [data-sev="medium"] .brief-key, .brief-sev[data-sev="medium"] { --b-sev: var(--b-medium); }
+.brief-bar-part[data-sev="low"], .brief-legend [data-sev="low"] .brief-key, .brief-sev[data-sev="low"] { --b-sev: var(--b-low); }
+.brief-bar-part[data-sev="info"], .brief-legend [data-sev="info"] .brief-key, .brief-sev[data-sev="info"] { --b-sev: var(--b-info); }
+.brief-bar-part { background: var(--b-sev); }
+.brief-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: -6px 0 0; padding: 0; list-style: none; color: var(--text-muted); font-size: 12px; }
+.brief-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.brief-legend strong { color: var(--text); font-variant-numeric: tabular-nums; font-weight: 650; }
+.brief-legend li.is-zero { opacity: .5; }
+.brief-legend li.is-zero strong { color: var(--text-muted); font-weight: 500; }
+.brief-key { width: 8px; height: 8px; border-radius: 2px; background: var(--b-sev); }
+
+/* What to fix first. */
+.brief-label { margin: 0 0 6px; color: var(--text-muted); font-size: 12px; font-weight: 600; }
+.brief-top { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.brief-top-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-1);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+button.brief-top-row { cursor: pointer; transition: border-color .15s, background-color .15s; }
+button.brief-top-row:hover { border-color: var(--border-strong, var(--text-muted)); background: var(--surface-2, var(--surface-1)); }
+button.brief-top-row:focus-visible, .brief-all:focus-visible, .brief-more > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.brief-sev {
+  margin-top: 1px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--b-sev);
+  background: color-mix(in srgb, var(--b-sev) 14%, transparent);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.brief-top-text { display: grid; gap: 1px; min-width: 0; }
+.brief-top-title { font-weight: 560; overflow-wrap: anywhere; }
+.brief-top-where { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.brief-all {
+  margin-top: 8px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.brief-all:hover { text-decoration: underline; }
+
+/* What was tested. */
+.brief-scope { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.brief-scope li { padding: 3px 9px; border: 1px solid var(--border); border-radius: 999px; color: var(--text-secondary, var(--text-muted)); font-size: 12px; }
+
+/* Gaps stand out; the summary and notes wait to be opened. */
+.brief-gaps { padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--b-medium) 45%, var(--border)); border-radius: 9px; background: color-mix(in srgb, var(--b-medium) 7%, transparent); }
+.brief-gaps .brief-label { color: var(--b-medium); }
+.brief-gaps ul, .brief-notes ul { margin: 0; padding-inline-start: 18px; }
+.brief-more { border-top: 1px solid var(--border); padding-top: 10px; }
+.brief-more > summary { color: var(--text-secondary, var(--text-muted)); font-size: 12.5px; font-weight: 600; cursor: pointer; list-style: none; }
+.brief-more > summary::-webkit-details-marker { display: none; }
+.brief-more > summary::before { content: "›"; display: inline-block; width: 14px; transition: transform .15s; }
+.brief-more[open] > summary::before { transform: rotate(90deg); }
+.brief-more > p, .brief-more > ul { margin: 8px 0 0; color: var(--text-secondary, var(--text)); max-width: 72ch; }
+.brief-more + .brief-more { border-top: 0; padding-top: 0; margin-top: -6px; }
+
+/* Placement in the Results panel and the chat card. */
+.qe-hero-brief { padding-bottom: 20px; }
+.qe-brief-title { margin: 0 0 12px; }
+.qa-report-brief { display: grid; gap: 12px; }
+.qa-report-brief .qa-brief-heading { margin: 0; color: var(--text-muted); font-size: 12px; font-weight: 600; }
+.qa-report-brief .qa-card-actions { margin-top: 2px; }
+
+/* A results tab opened from a chat card shows where the view moved to. */
+.tab-pane.is-arriving { animation: brief-arrive 1.2s ease-out; }
+@keyframes brief-arrive { from { box-shadow: inset 0 0 0 2px var(--accent); } to { box-shadow: inset 0 0 0 2px transparent; } }
+
+/* How checks relate to findings, under the check counts. */
+.rs-explain { margin: 0 0 10px; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
+
+/* Queued runs that never started, folded at the end of the run list. */
+.run-stale > summary { padding: 8px 12px; color: var(--text-muted); font-size: 12px; cursor: pointer; }
+.run-stale .run { opacity: .7; }
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-pane.is-arriving { animation: none; }
+  .brief-more > summary::before, button.brief-top-row { transition: none; }
+}

@@ -7,6 +7,7 @@
  * those messages into DOM; app.js owns the transcript and the actions.
  */
 import { isSqaComplianceRun, renderSqaReportCard } from './sqaComplianceView.js';
+import { renderReportBrief } from './reportBrief.js';
 import { isFounderReviewRun, renderFounderRecCard, renderFounderReportCard } from './founderReviewView.js';
 
 export const QA_MESSAGE_KINDS = new Set(['qa-step', 'qa-finding', 'qa-report', 'sqa-report', 'founder-report', 'founder-rec']);
@@ -69,8 +70,17 @@ export function renderFindingCard(finding, session, { onOpen } = {}, doc = docum
 }
 
 /** The final report card: verdict, counts, summary and the next actions. */
-export function renderReportCard(session, message, { onOpenReport, onDownloadPdf, onCopyAll } = {}, doc = document) {
+export function renderReportCard(session, message, { onOpenReport, onDownloadPdf, onCopyAll, onOpen, onFindings } = {}, doc = document) {
 	const report = session.report ?? {};
+	// Finished runs open on the brief: verdict, what to fix first, then the summary on demand.
+	const brief = renderReportBrief(session, { document: doc, compact: true, onFinding: onOpen, onFindings });
+	if (brief) {
+		const card = el(doc, 'section', 'qa-card qa-report-card qa-report-brief');
+		card.dataset.verdict = report.verdict ?? 'partial';
+		card.append(el(doc, 'h4', 'qa-card-title qa-brief-heading', 'Test complete'), brief);
+		card.append(reportActions(session, { onOpenReport, onDownloadPdf, onCopyAll }, doc));
+		return card;
+	}
 	const verdict = VERDICT[report.verdict] ?? VERDICT.partial;
 	const card = el(doc, 'section', 'qa-card qa-report-card');
 	card.dataset.verdict = report.verdict ?? 'partial';
@@ -107,16 +117,20 @@ export function renderReportCard(session, message, { onOpenReport, onDownloadPdf
 		list.append(items);
 		card.append(list);
 	}
+	card.append(reportActions(session, { onOpenReport, onDownloadPdf, onCopyAll }, doc));
+	return card;
+}
+
+function reportActions(session, { onOpenReport, onDownloadPdf, onCopyAll }, doc) {
 	const actions = el(doc, 'div', 'qa-card-actions');
-	if (onOpenReport) actions.append(button(doc, 'Open full report', onOpenReport, 'btn btn-primary btn-sm'));
+	if (onOpenReport) actions.append(button(doc, 'View full results', onOpenReport, 'btn btn-primary btn-sm'));
 	if (onDownloadPdf) actions.append(button(doc, 'Download PDF', onDownloadPdf));
 	if (onCopyAll && (session.findings?.length ?? 0) > 0) {
 		const label = 'Copy all fix prompts';
 		const all = button(doc, label, () => onCopyAll(all, label));
 		actions.append(all);
 	}
-	card.append(actions);
-	return card;
+	return actions;
 }
 
 /**

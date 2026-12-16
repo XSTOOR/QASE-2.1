@@ -9,6 +9,7 @@
 import { runPresentationLabel } from './runPresentation.js';
 import { buildFindingFixPrompt } from './fixPromptBuilder.js';
 import { renderResultsSummary } from './resultsSummary.js';
+import { renderReportBrief } from './reportBrief.js';
 
 export const isQaEvidenceRun = session => session?.mode === 'qa' && session.hybrid?.version === 2;
 
@@ -65,7 +66,14 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 	const title = live ? 'Test progress' : 'QA results';
 	workspace.setAttribute('aria-label', title);
 
-	// Header: status, browser, current phase.
+	// A finished run opens on its brief: the verdict, what to fix first and what was tested.
+	const brief = live ? undefined : renderReportBrief(session, { document: doc, onFinding, onFindings });
+	if (brief) {
+		const hero = create('header', 'qe-hero qe-hero-brief');
+		hero.append(create('h2', 'qe-brief-title', 'Results'), brief);
+		workspace.append(hero);
+	}
+	// Header while running (or for runs without a report): status, browser, current phase.
 	const hero = create('header', 'qe-hero');
 	const heading = create('div', 'qe-hero-heading');
 	heading.append(create('h2', '', title));
@@ -79,7 +87,7 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 	const environment = create('div', 'qe-browser');
 	environment.append(create('strong', '', device), create('span', '', engine));
 	hero.append(environment);
-	workspace.append(hero);
+	if (!brief) workspace.append(hero);
 	if (error) {
 		const notice = create('p', 'qe-notice', 'Live results could not be refreshed. ');
 		notice.append(button('Retry', retry));
@@ -179,7 +187,8 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 
 	// Limitations: everything that was not tested, and why.
 	const limitations = session.report?.notCovered?.length ? session.report.notCovered : (state.limitations ?? []).map(item => item.message);
-	if (limitations.length) {
+	// The brief already lists what was not tested and the run notes.
+	if (limitations.length && !brief) {
 		const card = create('section', 'qe-card');
 		card.append(create('h3', '', 'Not covered'));
 		const list = create('ul', 'qe-list');

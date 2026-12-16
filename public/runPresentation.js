@@ -29,7 +29,13 @@ export function runPresentationLabel(session) {
 	if (status === 'blocked') return 'Blocked';
 	if (status === 'failed') return session.qaExecutionMode === 'hybrid' && hasCoverageGaps(session) ? 'Failed with coverage gaps' : 'Failed';
 	if (status === 'partial') return 'Completed with gaps';
-	if (status === 'done') return 'Complete';
+	if (status === 'done') {
+		// A finished QA run says its verdict everywhere (header, run list, results), not just "Complete".
+		const verdict = session?.report?.verdict;
+		if (session?.mode === 'qa' && session?.qaExecutionMode === 'hybrid' && verdict === 'pass_with_issues') return 'Passed with issues';
+		if (session?.mode === 'qa' && session?.qaExecutionMode === 'hybrid' && verdict === 'pass') return 'Passed';
+		return 'Complete';
+	}
 	if (status === 'running') return 'Running';
 	if (status === 'awaiting_input') return 'Waiting for you';
 	if (status === 'interrupted') return 'Paused';

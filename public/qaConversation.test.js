@@ -52,10 +52,11 @@ test('the report message becomes a verdict card with counts, gaps and actions', 
 	const card = renderQaMessageBody({ id: 'qa-report-1', role: 'agent', kind: 'qa-report', text: 'summary' }, session, { onOpenReport() {}, onDownloadPdf() {}, onCopyAll() {} }, { doc });
 	const content = text(card);
 	assert.equal(card.dataset.verdict, 'fail');
-	assert.match(content, /Fail/);
-	assert.match(content, /One serious layout defect/);
-	assert.match(content, /Not tested \(1\)/);
-	for (const label of ['Open full report', 'Download PDF', 'Copy all fix prompts']) assert.ok(find(card, node => node.textContent === label), label);
+	assert.match(content, /Failed/);
+	assert.match(content, /serious issue to fix before release/, 'the verdict sentence is computed from the counts');
+	assert.match(content, /One serious layout defect/, 'the written summary is still there, folded');
+	assert.match(content, /Not tested/);
+	for (const label of ['View full results', 'Download PDF', 'Copy all fix prompts']) assert.ok(find(card, node => node.textContent === label), label);
 });
 
 test('step messages and cards whose data is missing fall back to markdown text', () => {

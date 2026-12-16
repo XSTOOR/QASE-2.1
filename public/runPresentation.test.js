@@ -119,3 +119,11 @@ test('a failed run is "with coverage gaps" only when the report says something w
 	const legacy = { ...base, report: { verdict: 'fail', notCovered: ['something'] } };
 	assert.equal(runPresentationLabel(legacy), 'Failed with coverage gaps', 'older reports without the flag keep the old rule');
 });
+
+test('a finished QA run shows its verdict as its status, everywhere', () => {
+	const done = verdict => ({ status: 'done', mode: 'qa', qaExecutionMode: 'hybrid', report: { verdict, coverageGaps: false } });
+	assert.equal(runPresentationLabel(done('pass_with_issues')), 'Passed with issues');
+	assert.equal(runPresentationLabel(done('pass')), 'Passed');
+	assert.equal(runPresentationLabel(done('fail')), 'Failed');
+	assert.equal(runPresentationLabel({ status: 'done', mode: 'sqa', report: { verdict: 'no_gaps_found' } }), 'Complete', 'other kinds of run keep their wording');
+});

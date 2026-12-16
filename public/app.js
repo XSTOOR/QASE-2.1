@@ -689,8 +689,31 @@ async function refreshRuns() {
 	void loadRunRatingBadges(runs);
 	state.fullReviewParents = new Map(runs.filter(run => run.mode === 'full').flatMap(run => (run.fullReview?.children ?? []).map(child => [child.sessionId, { parentId: run.id, mode: child.mode, phase: child.phase }])));
 	if (state.session && state.fullReviewParents.has(state.session.id)) renderFullReviewPartOf(state.session);
-	el.runList.replaceChildren(...queued.map(renderQueuedRun), ...groupFullReviewRows(runs));
+	// Batch runs still queued hours after they were accepted never got a browser: they are listed
+	// once, folded away at the end, so they do not push today's runs out of sight.
+	const STALE_QUEUE_MS = 6 * 60 * 60 * 1000;
+	const createdOf = run => Date.parse(run.createdAt ?? run.created_at ?? '') || Date.now();
+	const fresh = queued.filter(run => Date.now() - createdOf(run) < STALE_QUEUE_MS);
+	const stale = queued.filter(run => !fresh.includes(run));
+	el.runList.replaceChildren(...fresh.map(renderQueuedRun), ...groupFullReviewRows(runs), ...(stale.length ? [renderStaleQueue(stale)] : []));
 	filterRunHistory();
+}
+
+function renderStaleQueue(runs) {
+	const row = document.createElement('div');
+	row.className = 'run-row run-row--stale';
+	row.setAttribute('role', 'listitem');
+	const group = document.createElement('details');
+	group.className = 'run-stale';
+	const summary = document.createElement('summary');
+	summary.textContent = `${runs.length} queued ${runs.length === 1 ? 'run' : 'runs'} never started`;
+	group.append(summary, ...runs.map(run => {
+		const item = renderQueuedRun(run);
+		item.querySelector('.run-meta').textContent = `Queued ${new Date(Date.parse(run.createdAt ?? run.created_at ?? '') || Date.now()).toLocaleDateString()} · not started`;
+		return item;
+	}));
+	row.append(group);
+	return row;
 }
 
 /**
@@ -2866,7 +2889,8 @@ function renderQaMessage(message) {
 	role.textContent = 'Qase';
 	const body = renderQaMessageBody(message, state.session, {
 		onOpen: openFindingDetail,
-		onOpenReport: () => activateDetailTab(state.session?.mode === 'founder' ? el.founderTab : $('tab-report'), true),
+		onOpenReport: () => revealDetailTab(state.session?.mode === 'founder' ? el.founderTab : $('tab-report')),
+		onFindings: () => revealDetailTab($('tab-findings')),
 		onDownloadPdf: async () => { try { await downloadReportPdf(state.session?.mode === 'founder' ? 'qase-founder-review.pdf' : 'qase-qa-report.pdf'); } catch (error) { exportError(error, 'The PDF export failed.'); } },
 		onCopyAll: async (target, label) => {
 			try { await navigator.clipboard.writeText(buildAllFixPromptsMarkdown(state.session)); target.textContent = 'Copied ✓'; toast('All fix prompts copied.', 'good'); }
@@ -8428,6 +8452,20 @@ for (const button of document.querySelectorAll('.workspace-mobile-nav button')) 
 		if (button.dataset.workspaceView === 'results' && state.session?.status === 'done' && state.sessionId) void pageRouter.navigate({ name: 'results', runId: state.sessionId });
 		else setWorkspaceView(button.dataset.workspaceView);
 	});
+}
+
+/** Opens a results tab from elsewhere (a chat card): scrolls it to the top and marks it briefly, so the jump is visible. */
+function revealDetailTab(tab) {
+	if (!tab) return;
+	activateDetailTab(tab, true);
+	const pane = document.querySelector(`.tab-pane[data-pane="${tab.dataset.tab}"]`);
+	if (!pane) return;
+	pane.scrollTo?.({ top: 0, behavior: 'smooth' });
+	pane.closest('.detail-scroll, .right-panel-body')?.scrollTo?.({ top: 0, behavior: 'smooth' });
+	pane.classList.remove('is-arriving');
+	void pane.offsetWidth;
+	pane.classList.add('is-arriving');
+	setTimeout(() => pane.classList.remove('is-arriving'), 1400);
 }
 
 function activateDetailTab(tab, moveFocus = false) {
