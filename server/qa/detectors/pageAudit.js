@@ -619,7 +619,7 @@ export function pageAudit(options = {}) {
 		// follow the tester's own scripted scrolling and clicking, which the browser does not count as
 		// user input, so they are not the page's loading behaviour.
 		...(() => {
-			const cutoff = Math.min(10_000, (navigation ? navigation.loadEventEnd || navigation.domContentLoadedEventEnd || 0 : 0) + 3000);
+			const cutoff = Math.min(10_000, (navigation ? navigation.loadEventEnd || navigation.domContentLoadedEventEnd || 0 : 0) + 3000, observed.actedAt ?? Infinity);
 			const shifts = (observed.shifts ?? []).filter(item => item.at <= cutoff);
 			const cls = observed.shifts ? shifts.reduce((sum, item) => sum + item.value, 0) : observed.cls;
 			return { cls: cls !== undefined ? Math.round(cls * 1000) / 1000 : undefined, shiftSources: (observed.shiftSources ?? []).filter(item => item.at <= cutoff).slice(0, 5) };

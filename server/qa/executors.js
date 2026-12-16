@@ -76,8 +76,16 @@ async function history(ctx, scenario) {
 	const candidates = [];
 	if (urls.length < 2) return { candidates, tested: 0, evidence: ['Only one page was available; back/forward needs two.'], notApplicable: 'Only one page is reachable.' };
 	await withPage(ctx, urls[0], {}, async (page, log) => {
-		for (const url of urls.slice(1)) await ctx.browser.goto(page, url, log, { quietMs: 600 }).catch(() => {});
-		const expectBack = [...urls].reverse().slice(1);
+		// Expectations come from where each visit really landed (redirects, failed loads), never from
+		// the addresses asked for: history can only restore pages that were actually shown.
+		const same = (a, b) => { try { const x = new URL(a), y = new URL(b); return x.origin === y.origin && x.pathname.replace(/\/$/, '') === y.pathname.replace(/\/$/, '') && x.search === y.search; } catch { return a === b; } };
+		const landed = [page.url()];
+		for (const url of urls.slice(1)) {
+			await ctx.browser.goto(page, url, log, { quietMs: 600 }).catch(() => {});
+			if (!same(page.url(), landed.at(-1))) landed.push(page.url());
+		}
+		if (landed.length < 2) { evidence.push(`Only ${pathOf(landed[0])} could be opened, so there was no history to walk.`); return; }
+		const expectBack = [...landed].reverse().slice(1);
 		const seen = [];
 		for (const expected of expectBack) {
 			await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
@@ -86,10 +94,10 @@ async function history(ctx, scenario) {
 		}
 		await page.goForward({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
 		await ctx.browser.settle(page, { quietMs: 400 });
-		seen.push({ expected: urls[1], actual: page.url() });
-		const wrong = seen.filter(item => item.actual.split('#')[0] !== item.expected.split('#')[0] && !ctx.isLoginUrl?.(item.actual));
-		evidence.push(`Visited ${urls.map(pathOf).join(' → ')}, then back ×${expectBack.length} and forward ×1: ${seen.map(item => pathOf(item.actual)).join(', ')}.`);
-		if (wrong.length) candidates.push(candidate({ detector: 'state.history_mismatch', category: 'navigation', severity: 'medium', confidence: 0.7, url: urls[0], viewport: ctx.profile.name, title: 'Back/forward lands on the wrong page', actual: wrong.map(item => `expected ${pathOf(item.expected)}, got ${pathOf(item.actual)}`).join('; '), expected: 'The browser history restores each previous page.', steps: [...urls.map(url => `Open ${url}`), 'Press Back, then Forward'], data: { key: urls.join('|') } }));
+		seen.push({ expected: landed[1], actual: page.url() });
+		const wrong = seen.filter(item => !same(item.actual, item.expected) && !ctx.isLoginUrl?.(item.actual));
+		evidence.push(`Visited ${landed.map(pathOf).join(' → ')}, then back ×${expectBack.length} and forward ×1: ${seen.map(item => pathOf(item.actual)).join(', ')}.`);
+		if (wrong.length) candidates.push(candidate({ detector: 'state.history_mismatch', category: 'navigation', severity: 'medium', confidence: 0.7, url: urls[0], viewport: ctx.profile.name, title: 'Back/forward lands on the wrong page', actual: wrong.map(item => `expected ${pathOf(item.expected)}, got ${pathOf(item.actual)}`).join('; '), expected: 'The browser history restores each previous page.', steps: [...landed.map(url => `Open ${url}`), 'Press Back, then Forward'], data: { key: landed.join('|') } }));
 		const errors = log.pageErrors.length;
 		if (errors) evidence.push(`${errors} JavaScript error(s) during history navigation (reported by the page audit).`);
 	});

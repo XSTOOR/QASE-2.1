@@ -39,7 +39,7 @@ import { chooseTools } from './decide.js';
 import { clearBlockers } from './blockers.js';
 import { PAGE_TOOLS, SITE_TOOLS } from './tools.js';
 import { createReplayStore, settingsKey } from './replay.js';
-import { polishFindings, compareWithPrevious, identityOf } from './polish.js';
+import { offlineFallout, polishFindings, compareWithPrevious, identityOf } from './polish.js';
 import { planSuites, runSuites, graphAdapter, suiteTargetsText } from './suites.js';
 import { discoverAuthRoutes } from '../detectors/security.js';
 import { routeTemplate } from '../uiCrawl.js';
@@ -758,6 +758,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				let startUrl = state.signedInUrl ?? session.targetUrl;
 				if (journey.start) { try { const url = new URL(journey.start, session.targetUrl).toString(); if (primaryBrowser.inScope(url)) startUrl = url; } catch { /* keep the default start */ } }
 				const trail = [];
+				const failuresBefore = (models.state.jev?.failures ?? 0) + (models.state.reasoner?.failures ?? 0);
 				const journeyMs = (journey.owner ? 6 : 2) * 60_000;
 				const result = await withinLimit(explore({ browser: primaryBrowser, profile: views[0].profile, startUrl, models, knownIssues: candidates.map(item => item.title).slice(0, 40), maxSteps: journey.owner ? 30 : 10, deadline: Math.min(deadline(), Date.now() + (journey.owner ? 6 : 2) * 60_000), signal,
 					blockedWrites: () => blocked.writes, save, signedIn: Boolean(state.signedIn), pages: state.pages.map(page => pathOf(page.url)), goal: journey.owner ? workflowInstructions(journey.goal, { allowWrites: state.allowWrites === true }) : journey.goal, focus: journey.goal,
@@ -785,8 +786,11 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 						record.evidence.push(check.reached === true ? `Goal reached: ${check.evidence}` : `Goal not confirmed: ${check.evidence}`);
 						if (check.reached !== true) record.reason = check.siteProblem ? `The site may not have responded as expected: ${check.siteProblem}` : `The steps taken do not show the goal reached${check.reached === false ? '' : ' or missed'}; the agent may not have managed it. ${check.evidence}`.trim();
 					} else if (record.steps && !severe) record.reason = 'QASE could not confirm that the goal was reached (no reasoning model answered the check).';
+					// The models failing during the journey (a network drop, an outage) is named as the reason, not the site.
+					const modelTrouble = (models.state.jev?.failures ?? 0) + (models.state.reasoner?.failures ?? 0) > failuresBefore;
 					if (!record.steps) record.reason = result.summary.error ? `It could not start: ${result.summary.error.slice(0, 160)}`
 						: result.summary.skipped ? 'No AI model was available to click through it.'
+						: modelTrouble ? `The AI models stopped answering during this journey (${String(models.state.jev?.lastError ?? models.state.reasoner?.lastError ?? 'no response').slice(0, 80)}), so it could not be followed; run it again.`
 							: `No step could be taken on this site${result.summary.summary ? `: ${String(result.summary.summary).slice(0, 200)}` : ' (the controls for it lead to another site, or did nothing)'}.`;
 				}
 				state.coverage.exploration = (state.coverage.exploration ?? 0) + record.steps;
@@ -913,6 +917,15 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			// purpose looks clipped in a picture; measured text and box overflow tells them apart.
 			return (OVERLAP_CLAIM.test(claim) && !measured.has(pathOf(item.url))) || (CLIP_CLAIM.test(claim) && !OVERLAP_CLAIM.test(claim) && !measuredClip.has(pathOf(item.url)));
 		});
+		// The tester's own connection dropping (a laptop going to sleep, Wi-Fi changing) makes pages look
+		// broken: missing scripts ("$ is not defined"), broken images, failed styles. Pages where that
+		// happened have their network and script errors discarded, and the run says so.
+		const offline = offlineFallout(candidates, state.limitations);
+		if (offline.pages.length) {
+			for (const item of offline.dropped) unconfirmed.push(item);
+			state.limitations = state.limitations.filter(item => !offline.limitations.includes(item));
+			limitation('pages', `This computer's network connection dropped during the run (${offline.pages.slice(0, 5).join(', ')}${offline.pages.length > 5 ? '…' : ''}); script, image and network errors from ${offline.pages.length === 1 ? 'that page' : 'those pages'} were discarded. Run again for a clean result.`, true);
+		}
 		// The clicking agent can type an address; a "not found" page it reaches that way, at an address
 		// nothing on the site links to, is not a broken page of the site (a broken link is reported by
 		// the link check, with the pages that link to it).

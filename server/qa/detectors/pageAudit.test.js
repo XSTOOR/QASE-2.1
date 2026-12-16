@@ -106,3 +106,31 @@ test('page audit: a link scrolled out of a sideways-scrolling breadcrumb is not 
 		assert.ok(issues.some(issue => issue.kind === 'text_clipped' && /Download the full report/.test(issue.title)), 'a button too small for its label is still reported');
 	} finally { await browser.close(); }
 });
+
+test('layout shift caused by QASE closing a cookie banner is not the page\'s loading behaviour (gov.uk)', { timeout: 60_000 }, async () => {
+	const { OBSERVER_SCRIPT } = await import('./pageAudit.js');
+	const { dismissOverlays } = await import('../overlays.js');
+	const http = await import('node:http');
+	const html = `<!doctype html><html lang="en"><head><title>T</title></head><body>
+		<div class="cookie-banner" role="region" aria-label="Cookies on GOV.UK" style="padding:40px;background:#f3f2f1"><p>We use some essential cookies to make this service work.</p><button type="button" onclick="this.closest('.cookie-banner').remove()">Reject additional cookies</button></div>
+		<header style="height:60px;background:#000;color:#fff">GOV.UK</header><main><h1 style="font-size:48px">Benefits</h1>${'<p>Text.</p>'.repeat(40)}</main></body></html>`;
+	const server = http.createServer((request, response) => { response.writeHead(200, { 'content-type': 'text/html' }); response.end(html); });
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	const browser = await chromium.launch();
+	try {
+		const tab = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+		await tab.addInitScript(OBSERVER_SCRIPT);
+		await tab.goto(`http://127.0.0.1:${server.address().port}/`);
+		await tab.waitForTimeout(400);
+		const closed = await dismissOverlays(tab, { rounds: 2 });
+		assert.ok(closed.length, 'the gov.uk-worded banner ("Reject additional cookies") is closed');
+		assert.ok(await tab.evaluate(() => window.__qase.actedAt > 0), 'the moment QASE acted is recorded');
+		// Anything QASE then changes by script (no user-input flag) moves the page, but is not the page loading.
+		await tab.waitForTimeout(700); // past the browser's 500 ms "recent input" window
+		await tab.evaluate(() => { document.querySelector('header').style.height = '260px'; });
+		await tab.waitForTimeout(400);
+		const raw = await tab.evaluate(() => window.__qase.cls);
+		assert.ok(raw > 0.05, `the scripted change did move the page (${raw})`);
+		assert.equal((await tab.evaluate(pageAudit, {})).metrics.cls, 0, 'but the loading score does not count it');
+	} finally { await browser.close(); server.close(); }
+});

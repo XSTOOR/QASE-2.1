@@ -38,7 +38,7 @@ export function groupSimilar(findings, { min = 3 } = {}) {
 	const out = [];
 	for (const list of groups.values()) {
 		// Grouped: findings that name an example ("…: "engineer"", a URL) or a count ("1 image", "3 images").
-		const specific = examplesOf(list[0]).length || /https?:\/\/|'[^']+'|^\d+ /.test(String(list[0].title));
+		const specific = examplesOf(list[0]).length || /https?:\/\/|'[^']+'|\d/.test(String(list[0].title));
 		// Two of the same check on one page ("Image does not load: a.jpg", "…: b.jpg") are one listing.
 		const onePage = new Set(list.map(item => item.url)).size === 1;
 		const needed = /^\d+ /.test(String(list[0].title)) || (onePage && trailingFile.test(String(list[0].title))) ? 2 : min;
@@ -93,13 +93,34 @@ export function labelThirdParty(findings, origin) {
 }
 
 /** A browser console line about mixed content repeats what the mixed-content security check reports. */
+/**
+ * Analytics, advertising and telemetry endpoints. Their requests fail for reasons a visitor never
+ * notices (the site's own security policy, privacy settings, blockers, region redirects such as
+ * google.co.in), so a failure there is not a defect of the site.
+ */
+export const TRACKER = /(^|\.)(google-analytics\.com|googletagmanager\.com|doubleclick\.net|googlesyndication\.com|googleadservices\.com|adservice\.google\.[a-z.]+|analytics\.google\.com|stats\.g\.doubleclick\.net|facebook\.net|connect\.facebook\.com|px\.ads\.linkedin\.com|snap\.licdn\.com|ads\.linkedin\.com|bat\.bing\.com|clarity\.ms|hotjar\.(com|io)|segment\.(io|com)|cdn\.segment\.com|mixpanel\.com|amplitude\.com|fullstory\.com|newrelic\.com|nr-data\.net|sentry\.io|datadoghq\.(com|eu)|telemetry\.[a-z0-9.-]+|plausible\.io|matomo\.cloud|tiktok\.com|analytics\.tiktok\.com|ads-twitter\.com|t\.co|quantserve\.com|scorecardresearch\.com|criteo\.(com|net)|taboola\.com|outbrain\.com)$|^www\.google\.[a-z.]+$/i;
+const TRACKER_PATH = /\/(ads\/ga-audiences|pagead|collect|g\/collect|j\/collect|tr\/?|pixel|beacon|submit\/[a-z-]+\/events)\b/i;
+
+function urlsIn(text) { return String(text ?? '').match(/https?:\/\/[^\s'"),]+/g) ?? []; }
+const isTrackerUrl = url => { try { const parsed = new URL(url); return TRACKER.test(parsed.hostname) && (!/^www\.google\./i.test(parsed.hostname) || TRACKER_PATH.test(parsed.pathname)); } catch { return false; } };
+
 export function dropEchoes(findings) {
 	const mixed = findings.some(item => item.detector === 'security.mixed_content');
+	// A failed request and the console line about the same request are one event: the request is kept.
+	const failedUrls = new Set(findings.filter(item => item.detector === 'page.failed_request').flatMap(item => urlsIn(`${item.title} ${item.actual}`).map(url => url.split('?')[0])));
 	// "image fails: /asdf.jpg" from the network check repeats "Image does not load: asdf.jpg" on the same page.
 	const fileOf = title => String(title).match(/([^/\s:]+\.(?:png|jpe?g|gif|webp|svg|avif|ico))\b/i)?.[1]?.toLowerCase();
 	const broken = new Set(findings.filter(item => item.detector === 'page.broken_image').map(item => `${item.url}|${fileOf(item.title)}`));
-	return findings.filter(item => !(mixed && item.detector === 'page.console_error' && /mixed content/i.test(item.title))
-		&& !(item.detector === 'page.failed_request' && /^image\b/i.test(item.title) && broken.has(`${item.url}|${fileOf(item.title)}`)));
+	return findings.filter(item => {
+		const text = `${item.title} ${item.actual ?? ''}`;
+		const urls = urlsIn(text);
+		if (['page.failed_request', 'page.console_error'].includes(item.detector) && urls.length && urls.every(isTrackerUrl)) return false;
+		if (item.detector === 'page.console_error' && urls.some(url => failedUrls.has(url.split('?')[0]))) return false;
+		if (mixed && item.detector === 'page.console_error' && /mixed content/i.test(item.title)) return false;
+		// A request the browser blocked as mixed content repeats the mixed-content finding.
+		if (mixed && item.detector === 'page.failed_request' && /mixed-content|mixed content/i.test(text)) return false;
+		return !(item.detector === 'page.failed_request' && /^image\b/i.test(item.title) && broken.has(`${item.url}|${fileOf(item.title)}`));
+	});
 }
 
 export function polishFindings(findings, { origin } = {}) {
@@ -196,4 +217,21 @@ export function mergeAiDuplicates(findings, { threshold = 0.5 } = {}) {
 		const [base, ...rest] = [...list].sort((x, y) => Number(isAiFinding(x)) - Number(isAiFinding(y)) || (RANK[x.severity] ?? 5) - (RANK[y.severity] ?? 5));
 		return { ...base, severity: list.map(item => item.severity).sort((x, y) => (RANK[x] ?? 5) - (RANK[y] ?? 5))[0], actual: `${base.actual ?? ''} Also reported as: ${rest.map(item => `"${item.title}"`).join('; ')}.`, merged: list.length };
 	});
+}
+
+const OFFLINE = /net::ERR_(INTERNET_DISCONNECTED|NETWORK_CHANGED|NETWORK_IO_SUSPENDED)\b/;
+const OFFLINE_AFFECTED = /^page\.(page_error|broken_image|failed_request|console_error|http_error_page|layout_shift|slow_load)$/;
+const pathKey = url => { try { return new URL(url).pathname || '/'; } catch { return String(url ?? ''); } };
+
+/**
+ * The tester's own connection dropping (a laptop going to sleep, Wi-Fi changing) makes pages look
+ * broken: scripts missing ("$ is not defined"), broken images, failed styles. Returns the pages where
+ * that happened, the candidates from them to discard, and the per-page limitations it replaces.
+ */
+export function offlineFallout(candidates, limitations = []) {
+	const pages = new Set(candidates.filter(item => OFFLINE.test(`${item.title} ${item.actual ?? ''} ${(item.evidence ?? []).join(' ')}`)).map(item => pathKey(item.url)));
+	const replaced = limitations.filter(item => OFFLINE.test(String(item.message)));
+	for (const item of replaced) { const path = String(item.message).match(/^(\/\S*) could not be opened/)?.[1]; if (path) pages.add(path); }
+	const dropped = candidates.filter(item => pages.has(pathKey(item.url)) && (OFFLINE_AFFECTED.test(String(item.detector)) || OFFLINE.test(`${item.title} ${item.actual ?? ''}`)));
+	return { pages: [...pages], dropped, limitations: replaced };
 }

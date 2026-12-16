@@ -452,3 +452,76 @@ test('oversized images: the file is measured, not the size srcset/sizes declare 
 		assert.doesNotMatch(oversized[0].actual, /logo\.png/, 'a 360px file shown at 65px is not reported as 1440px');
 	} finally { await browser.close(); server.close(); }
 });
+
+test('history: back/forward is judged against where each visit landed (a redirect, a page that would not load)', { timeout: 60_000 }, async () => {
+	const { chromium } = await import('playwright');
+	const http = await import('node:http');
+	const { EXECUTORS } = await import('../executors.js');
+	const pages = { '/': 'Home', '/search/all': 'Search', '/news': 'News' };
+	const server = http.createServer((request, response) => {
+		const path = new URL(request.url, 'http://x').pathname;
+		if (path === '/search') { response.writeHead(302, { location: '/search/all' }); return response.end(); }
+		if (path === '/broken') { request.socket.destroy(); return; }
+		const title = pages[path];
+		response.writeHead(title ? 200 : 404, { 'content-type': 'text/html' });
+		response.end(`<!doctype html><title>${title ?? 'x'}</title><h1>${title ?? 'Not found'}</h1>`);
+	});
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	const base = `http://127.0.0.1:${server.address().port}`;
+	const browser = await chromium.launch();
+	try {
+		const context = await browser.newContext();
+		const ctx = {
+			profile: { name: 'desktop' }, deadline: Date.now() + 50_000, isLoginUrl: () => false,
+			open: async url => { const page = await context.newPage(); await page.goto(url); return { page, log: { pageErrors: [] } }; },
+			browser: { goto: (page, url) => page.goto(url, { waitUntil: 'domcontentloaded', timeout: 5000 }), settle: page => page.waitForTimeout(150) }
+		};
+		const redirected = await EXECUTORS.history(ctx, { targets: [`${base}/`, `${base}/search`, `${base}/news`] });
+		assert.deepEqual(redirected.candidates, [], JSON.stringify(redirected));
+		assert.match(redirected.evidence[0], /\/search\/all/, 'the redirect target is what history is expected to restore');
+		const broken = await EXECUTORS.history(ctx, { targets: [`${base}/`, `${base}/broken`] });
+		assert.deepEqual(broken.candidates, [], 'a page that never loaded is not a history bug');
+	} finally { await browser.close(); server.close(); }
+});
+
+test('analytics and ad requests that fail are not site bugs; console lines repeating a failed request are one finding', async () => {
+	const { polishFindings } = await import('./polish.js');
+	const ga = 'https://www.google.co.in/ads/ga-audiences?v=1&t=sr&tid=G-S5RQ7FTGVR';
+	const out = polishFindings([
+		{ detector: 'page.console_error', category: 'console', severity: 'low', url: 'https://www.gov.uk/search/a', title: 'A third-party service fails: www.google.co.in', actual: `Loading the image '${ga}' violates the following Content Security Policy directive` },
+		{ detector: 'page.failed_request', category: 'network', severity: 'low', url: 'https://www.gov.uk/search/a', title: 'A third-party service fails: www.google.co.in', actual: `${ga} → csp` },
+		{ detector: 'page.failed_request', category: 'network', severity: 'low', url: 'https://www.palantir.com/', title: 'image fails: px.ads.linkedin.com', actual: 'https://px.ads.linkedin.com/collect?pid=1 → net::ERR_BLOCKED' },
+		{ detector: 'page.failed_request', category: 'network', severity: 'low', url: 'https://developer.mozilla.org/x', title: 'A third-party service fails', actual: 'https://incoming.telemetry.mozilla.org/submit/mdn-fred/events/1/aa → net::ERR_CONNECTION_CLOSED' },
+		{ detector: 'page.failed_request', category: 'network', severity: 'medium', url: 'https://shop.test/', title: 'API request fails: https://shop.test/api/cart', actual: 'https://shop.test/api/cart → 500' },
+		{ detector: 'page.console_error', category: 'console', severity: 'medium', url: 'https://shop.test/', title: 'Console error: Failed to load resource', actual: 'https://shop.test/api/cart responded 500' },
+		{ detector: 'page.failed_request', category: 'network', severity: 'low', url: 'https://shop.test/', title: 'A third-party service fails: cdn.payments.test', actual: 'https://cdn.payments.test/checkout.js → net::ERR_FAILED' }
+	], { origin: 'https://shop.test' });
+	assert.deepEqual(out.map(item => item.title).sort(), ['API request fails: https://shop.test/api/cart', 'A third-party service fails: cdn.payments.test'].sort(), JSON.stringify(out.map(item => item.title)));
+});
+
+test('findings that differ only by a measured number group into one (gov.uk "Very large DOM")', async () => {
+	const { polishFindings } = await import('./polish.js');
+	const dom = (n, path) => ({ detector: 'page.excessive_dom', category: 'performance', severity: 'low', url: `https://www.gov.uk${path}`, title: `Very large DOM: ${n} elements`, actual: `The page builds ${n} elements.` });
+	const out = polishFindings([dom(3779, '/government/organisations'), dom(3374, '/search/news'), dom(5200, '/search/guidance'), dom(5227, '/search/transparency')], { origin: 'https://www.gov.uk' });
+	assert.equal(out.length, 1, JSON.stringify(out.map(item => item.title)));
+	assert.equal(out[0].title, 'Very large DOM (4 pages)');
+});
+
+test('when the tester\'s own connection drops, the errors it causes are discarded, not reported as site bugs', async () => {
+	const { offlineFallout } = await import('./polish.js');
+	const on = (detector, title, actual, path = '/product_details/1') => ({ detector, category: 'console', severity: 'high', url: `https://shop.test${path}`, title, actual });
+	const candidates = [
+		on('page.failed_request', 'stylesheet fails', 'https://shop.test/static/css/bootstrap.min.css → net::ERR_INTERNET_DISCONNECTED'),
+		on('page.page_error', 'Uncaught JavaScript error: $ is not defined', '$ is not defined'),
+		on('page.broken_image', 'Image does not load: logo', 'The image https://shop.test/logo.png failed to load'),
+		on('page.low_contrast', 'Text has insufficient colour contrast', '2.1:1'),
+		on('page.page_error', 'Uncaught JavaScript error: x is undefined', 'x is undefined', '/other'),
+		on('page.broken_image', 'Image does not load: banner', 'failed', '/cart')
+	];
+	const limitations = [{ phase: 'pages', message: '/cart could not be opened in Chrome · Mobile 390×844: page.goto: net::ERR_INTERNET_DISCONNECTED at https://shop.test/cart' }];
+	const result = offlineFallout(candidates, limitations);
+	assert.deepEqual(result.pages.sort(), ['/cart', '/product_details/1']);
+	assert.deepEqual(result.dropped.map(item => item.title).sort(), ['Image does not load: banner', 'Image does not load: logo', 'Uncaught JavaScript error: $ is not defined', 'stylesheet fails'].sort());
+	assert.equal(result.limitations.length, 1, 'the per-page "could not be opened" line is replaced by one summary');
+	assert.equal(offlineFallout([on('page.page_error', 'Uncaught JavaScript error: x', 'x')]).pages.length, 0, 'no drop, nothing discarded');
+});

@@ -11,7 +11,7 @@
  */
 import { revealInLayout } from './viewportAlign.js';
 
-const DISMISS = /^(skip( tour| for now)?|close|dismiss|no,? thanks|not now|maybe later|later|got it|ok(ay)?|continue|×|✕|✖|x|cancel|done|reject( all)?|decline|only (necessary|essential)|necessary only|use necessary cookies only|don'?t allow|block)$/i;
+const DISMISS = /^(skip( tour| for now)?|close|dismiss|no,? thanks|not now|maybe later|later|got it|ok(ay)?|continue|×|✕|✖|x|cancel|done|reject( all)?|reject (all |additional |analytics |optional |non-essential |marketing )?cookies|decline( (all|optional|additional) cookies)?|only (necessary|essential)( cookies)?|necessary only|essential (cookies )?only|use (only )?(necessary|essential) cookies( only)?|don'?t allow|block)$/i;
 const NEVER = /\b(accept|agree|allow all|subscribe|sign ?up|buy|upgrade|start (free )?trial|delete|remove|log ?out|sign ?out|pay)\b/i;
 
 /** Finds blocking overlays and the safe control that closes each. Runs in the page. */
@@ -75,6 +75,9 @@ export async function dismissOverlays(page, { rounds = 3, cursor, includeToasts 
 		const overlays = await page.evaluate(scanOverlays, { dismiss: DISMISS.source, never: NEVER.source, includeToasts }).catch(() => []);
 		const target = overlays.find(item => item.close) ?? overlays.find(item => item.modal);
 		if (!target) break;
+		// From here on the page moves because the tester acted (a closing cookie banner pulls the page
+		// up): the layout-shift score stops at this moment.
+		await page.evaluate(() => { if (window.__qase && window.__qase.actedAt === undefined) window.__qase.actedAt = performance.now(); }).catch(() => {});
 		if (target.close) {
 			const control = page.locator(`[data-qase-dismiss="${target.id}"]`).first();
 			if (cursor) await cursor(control, `Close "${target.close}"`).catch(() => {});
