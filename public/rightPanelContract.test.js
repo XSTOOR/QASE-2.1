@@ -122,7 +122,7 @@ test('runtime status vocabulary covers the agreed states via one map', async () 
 	// The right-panel renderer reads only this vocabulary.
 	const app = await readFile('public/app.js', 'utf8');
 	const header = app.slice(app.indexOf('function renderLiveDeviceViewHeader'), app.indexOf('/* Environment card'));
-	for (const word of ['Preparing…', 'Connecting…', 'Connected', 'Running', 'Complete', 'Failed', 'Unavailable']) {
+	for (const word of ['Preparing…', 'Connecting…', 'Connected', 'Running', 'Finished', 'Failed', 'Unavailable']) {
 		assert.ok(header.includes(word), `live header must render '${word}'`);
 	}
 });

@@ -53,9 +53,9 @@ test('the Studio stylesheet remains a host wrapper', () => {
 
 test('customer preview and statuses use plain language', () => {
 	assert.match(markup, /id="ldv-title">Preview<\/span>/);
-	for (const label of ['Running', 'Complete', 'Needs attention']) assert.match(app, new RegExp(`'${label}'`));
+	for (const label of ['Running', 'Finished', 'Needs attention']) assert.match(app, new RegExp(`'${label}'`));
 	assert.match(app, /hasSavedPreview \? 'Saved'/);
-	assert.match(app, /completed \? 'Complete' : 'Idle'/);
+	assert.match(app, /completed \? 'Finished' : 'Idle'/);
 	assert.doesNotMatch(app.slice(app.indexOf('const statusMap = {'), app.indexOf('const liveLabel =')), /●|◆|✕/);
 });
 

@@ -1243,7 +1243,7 @@ function renderLiveDeviceViewHeader(session, are = null) {
 		exec.textContent = 'No device';
 		exec.dataset.exec = 'none';
 		live.hidden = !session;
-		live.textContent = completed ? 'Complete' : 'Idle';
+		live.textContent = completed ? 'Finished' : 'Idle';
 		live.dataset.live = 'false';
 		ldv.title = hasSavedPreview ? 'Saved preview from the completed run' : 'Preview — no active browser';
 		renderUnavailableState(null);
@@ -1261,7 +1261,7 @@ function renderLiveDeviceViewHeader(session, are = null) {
 		exec.textContent = 'No device';
 		exec.dataset.exec = 'none';
 		live.hidden = !session;
-		live.textContent = completed ? 'Complete' : 'Idle';
+		live.textContent = completed ? 'Finished' : 'Idle';
 		live.dataset.live = 'false';
 		ldv.title = hasSavedPreview ? 'Saved preview from the completed run' : 'Preview — no browser selected';
 		renderBrowserChrome(null);
@@ -8458,6 +8458,8 @@ for (const button of document.querySelectorAll('.workspace-mobile-nav button')) 
 /** Opens a results tab from elsewhere (a chat card): scrolls it to the top and marks it briefly, so the jump is visible. */
 function revealDetailTab(tab) {
 	if (!tab) return;
+	// On a phone the results live behind the "Results" tab of the workspace bar: switch to it first.
+	if (matchMedia('(max-width: 720px)').matches && document.body.dataset.workspaceView !== 'results') setWorkspaceView('results');
 	activateDetailTab(tab, true);
 	const pane = document.querySelector(`.tab-pane[data-pane="${tab.dataset.tab}"]`);
 	if (!pane) return;
