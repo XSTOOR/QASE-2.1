@@ -2432,7 +2432,7 @@
     },
     {
       "path": "server/qa/detectors/visualEvidence.test.js",
-      "sha256": "5d44ea9f3bb2f5058db5a5e30f75645945b039336c8ad3f084e6d34f5eb8c812"
+      "sha256": "4cb2157f3ed8eee53f84afd5c3b2051d58e216d53b9110f048256b19ecbe1dd1"
     },
     {
       "path": "server/qa/deviceControls.browser.test.js",

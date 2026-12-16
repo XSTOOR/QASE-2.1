@@ -89,8 +89,20 @@ test('contrast keeps newly revealed text even when an earlier screen had a diffe
 		'<script>addEventListener("scroll",()=>{if(scrollY>700)badge.style.opacity=1})</script>', 2);
 	const issues = result.candidates.filter(c => c.detector === 'page.low_contrast');
 	assert.equal(issues.length, 1);
-	assert.match(issues[0].actual, /Second label.*4\.38:1/);
-	assert.equal(issues[0].data.contrastProof.length, 2);
+	const [issue] = issues;
+	const { contrastProof } = issue.data;
+	assert.equal(contrastProof.length, 2);
+	for (const { readings, required } of contrastProof) {
+		assert.equal(required, 4.5);
+		assert.equal(readings.length, 2);
+		assert.ok(readings.every(reading => reading >= 1 && reading < required), issue.actual);
+	}
+	// Glyph antialiasing varies across platforms. Check that both labels report
+	// their own measured contrast and that the revealed label keeps its sample.
+	const [first, revealed] = contrastProof.map(({ readings }) => Math.max(...readings));
+	assert.ok(revealed > first, issue.actual);
+	assert.ok(issue.actual.includes(`"First label" ${first.toFixed(2)}:1`), issue.actual);
+	assert.ok(issue.actual.includes(`"Second label" ${revealed.toFixed(2)}:1`), issue.actual);
 	assert.match(result.visualEvidence.join(' '), /2 scroll positions.*Distinct targets sent for pixel checks: 2/);
 });
 
