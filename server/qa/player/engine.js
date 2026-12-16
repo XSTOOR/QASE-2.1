@@ -907,7 +907,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	// measured check (text boxes and what is on top at each point) found an overlap on the same page.
 	// Screenshots cannot tell a fixed header over scrolled content, a glass panel or a decorative overlap
 	// from a broken layout; the measurement can.
-	{
+	try {
 		const measured = new Set(candidates.filter(item => MEASURED_OVERLAP.test(String(item.detector))).map(item => pathOf(item.url)));
 		const measuredClip = new Set(candidates.filter(item => MEASURED_CLIP.test(String(item.detector))).map(item => pathOf(item.url)));
 		const unconfirmed = candidates.filter(item => {
@@ -939,6 +939,10 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			state.coverage.visualUnconfirmed = unconfirmed.length;
 			state.dismissedVisual = unconfirmed.map(item => ({ title: item.title, url: item.url, reason: item.source === 'visual' ? 'No measured overlap or overflow on this page' : 'An address nothing on the site links to' }));
 		}
+	} catch (error) {
+		// These filters only remove false alarms; if one breaks, the run still finishes with everything it found.
+		console.warn('[qa-player] pre-verification filters failed:', error);
+		note('Some false-alarm filters could not run, so a few findings may need a second look.');
 	}
 	await stage('triage', 'running');
 	let result;
@@ -957,7 +961,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		if (!result.findings.some(item => item.journey === record.id)) { record.outcome = 'inconclusive'; record.reason = 'The problem this journey ran into was not confirmed by verification, so it is not reported.'; }
 	}
 	// One issue in several places becomes one finding; third-party failures say whose they are.
-	result.findings = polishFindings(result.findings, { origin });
+	try { result.findings = polishFindings(result.findings, { origin }); } catch (error) { console.warn('[qa-player] grouping failed:', error); note('Similar findings could not be grouped, so some appear more than once.'); }
 	// Since the last run of this site: what is new, what was fixed. A run that stopped early or saw no page is not a baseline.
 	const previousStored = await replay.previousFindings?.(host).catch(() => undefined);
 	// Findings are only comparable between runs verified the same way: AI verification rejects some

@@ -221,6 +221,7 @@ export function mergeAiDuplicates(findings, { threshold = 0.5 } = {}) {
 
 const OFFLINE = /net::ERR_(INTERNET_DISCONNECTED|NETWORK_CHANGED|NETWORK_IO_SUSPENDED)\b/;
 const OFFLINE_AFFECTED = /^page\.(page_error|broken_image|failed_request|console_error|http_error_page|layout_shift|slow_load)$/;
+const textOf = value => Array.isArray(value) ? value.map(textOf).join(' ') : value && typeof value === 'object' ? Object.values(value).map(textOf).join(' ') : String(value ?? '');
 const pathKey = url => { try { return new URL(url).pathname || '/'; } catch { return String(url ?? ''); } };
 
 /**
@@ -229,7 +230,7 @@ const pathKey = url => { try { return new URL(url).pathname || '/'; } catch { re
  * that happened, the candidates from them to discard, and the per-page limitations it replaces.
  */
 export function offlineFallout(candidates, limitations = []) {
-	const pages = new Set(candidates.filter(item => OFFLINE.test(`${item.title} ${item.actual ?? ''} ${(item.evidence ?? []).join(' ')}`)).map(item => pathKey(item.url)));
+	const pages = new Set(candidates.filter(item => OFFLINE.test(`${item.title} ${item.actual ?? ''} ${textOf(item.evidence)}`)).map(item => pathKey(item.url)));
 	const replaced = limitations.filter(item => OFFLINE.test(String(item.message)));
 	for (const item of replaced) { const path = String(item.message).match(/^(\/\S*) could not be opened/)?.[1]; if (path) pages.add(path); }
 	const dropped = candidates.filter(item => pages.has(pathKey(item.url)) && (OFFLINE_AFFECTED.test(String(item.detector)) || OFFLINE.test(`${item.title} ${item.actual ?? ''}`)));

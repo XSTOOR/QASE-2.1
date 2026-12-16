@@ -524,4 +524,7 @@ test('when the tester\'s own connection drops, the errors it causes are discarde
 	assert.deepEqual(result.dropped.map(item => item.title).sort(), ['Image does not load: banner', 'Image does not load: logo', 'Uncaught JavaScript error: $ is not defined', 'stylesheet fails'].sort());
 	assert.equal(result.limitations.length, 1, 'the per-page "could not be opened" line is replaced by one summary');
 	assert.equal(offlineFallout([on('page.page_error', 'Uncaught JavaScript error: x', 'x')]).pages.length, 0, 'no drop, nothing discarded');
+	// Evidence comes in several shapes (text, a list, an object with fields); none of them may break this.
+	const shaped = [{ ...on('page.broken_image', 'a', 'b'), evidence: 'net::ERR_INTERNET_DISCONNECTED' }, { ...on('page.page_error', 'c', 'd', '/x'), evidence: { request: 'net::ERR_NETWORK_CHANGED' } }, { ...on('page.page_error', 'e', 'f', '/y'), evidence: null }];
+	assert.deepEqual(offlineFallout(shaped).pages.sort(), ['/product_details/1', '/x']);
 });
