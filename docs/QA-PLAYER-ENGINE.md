@@ -199,6 +199,34 @@ A seventh came from a /login page the site never links to (the plan guessed it).
 drytis.com after the change: 14 findings, all from measured checks (security headers, contrast,
 touch-target size, a missing in-page anchor, performance), no AI visual false positives.
 
+## Second review: every finding on every site re-verified (16 Dec, afternoon)
+
+Each site was re-run on the current build with replay off, every finding was checked against the live
+site, and each false positive was fixed at its source, with a test built from the real case.
+
+| False positive (site) | Cause | Fix |
+|---|---|---|
+| "no viewport tag / no language / no title" on /basic_auth (the-internet) | the browser's 401 "Not authorized" response was audited as a page | error and sign-in responses are not audited; 401/403 count as protected pages; 5xx pages are still read for leaks |
+| "Text is hidden behind another element" (demoqa sidebar) | measured while the sidebar or an ad was still moving | overlap, clipping, contrast and overflow must still be there 1.2 s later |
+| "Layout jumps while the page loads (CLS 0.26 at 14 s)" (the-internet) | QASE's own scripted scrolling counted as the page loading | only shifts up to 3 s after the load event count |
+| "Add opens a panel cut off by the screen edge" (demoqa) | compared with 390 px while the phone laid the wide page out at 623 px | measured against the real layout width (the wide page is its own finding) |
+| "Page scrolls sideways at 390px" (TodoMVC) | no viewport tag, so a phone zooms out and nothing scrolls | not measured on pages without a responsive viewport tag (the missing tag is reported) |
+| "Book table columns cut off" (demoqa, AI) | the table scrolls sideways inside its container | AI "cut off" claims need a measured overflow on that page; design rules name scrolling tables |
+| "Images are much larger than displayed: WB.svg" (demoqa) | an SVG has no pixel size | SVGs are never "oversized" |
+| "External links open in a new tab without rel=noopener" (all) | obsolete: every current browser applies noopener | only rel="opener" is reported |
+| "2 pages share the title" for page 1 and page 2 of a listing (books) | pagination | paginated pages may share their listing's title |
+| "Inconsistent spacing before colon" (demoqa, agent) | an opinion | the design rules apply to every AI-reported finding, with punctuation and spacing style named |
+| "Root URL returns 404" (TodoMVC, agent) | the agent typed demo.playwright.dev/, an address the app never links to | an AI-reported "not found" at an address nothing on the site links to is dropped (broken links come from the link check) |
+| Contrast "1.87:1" for a 2.48:1 colour pair (books) | screen pixels under-state anti-aliased text | the WCAG colour ratio is reported; pixels only confirm |
+
+Kept after checking, because they are real: the demo-banner text cropped on phones (demoqa, AI), the
+repeated product description (books, agent), the "Dragabble"/"Permananet" typos (demoqa), ads covering
+menu links (demoqa, measured), stretched images, missing labels and names, duplicate ids, security
+headers, mixed content and outdated libraries.
+
+Findings after the review (same sites, current build): drytis.com 20 → 12, demoqa 34 → 21,
+the-internet 26 → 21, books 15 → 13, TodoMVC 13 → 11; every remaining finding was checked and is real.
+
 ## Validated on public test sites (MacBook, Chrome desktop + mobile, AI models on, 16 Dec 2026)
 
 Each fix below came from reading a real report, not from a test written in advance.

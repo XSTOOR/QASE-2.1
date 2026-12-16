@@ -843,10 +843,18 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			// purpose looks clipped in a picture; measured text and box overflow tells them apart.
 			return (OVERLAP_CLAIM.test(claim) && !measured.has(pathOf(item.url))) || (CLIP_CLAIM.test(claim) && !OVERLAP_CLAIM.test(claim) && !measuredClip.has(pathOf(item.url)));
 		});
+		// The clicking agent can type an address; a "not found" page it reaches that way, at an address
+		// nothing on the site links to, is not a broken page of the site (a broken link is reported by
+		// the link check, with the pages that link to it).
+		const normalise = value => { try { const u = new URL(value); return `${u.origin}${u.pathname.replace(/\/$/, '')}`; } catch { return String(value); } };
+		const known = new Set([session.targetUrl, ...state.pages.map(page => page.url), ...allLinks.keys()].map(normalise));
+		for (const item of candidates.filter(entry => ['explorer', 'agent', 'brain'].includes(entry.source) && /\b(404|not found|does not exist)\b/i.test(`${entry.title} ${entry.actual ?? ''}`) && !known.has(normalise(entry.url)))) {
+			unconfirmed.push(item);
+		}
 		if (unconfirmed.length) {
-			for (const item of unconfirmed) candidates.splice(candidates.indexOf(item), 1);
+			for (const item of unconfirmed) { const index = candidates.indexOf(item); if (index >= 0) candidates.splice(index, 1); }
 			state.coverage.visualUnconfirmed = unconfirmed.length;
-			state.dismissedVisual = unconfirmed.map(item => ({ title: item.title, url: item.url, reason: 'No measured overlap or overflow on this page' }));
+			state.dismissedVisual = unconfirmed.map(item => ({ title: item.title, url: item.url, reason: item.source === 'visual' ? 'No measured overlap or overflow on this page' : 'An address nothing on the site links to' }));
 		}
 	}
 	await stage('triage', 'running');
