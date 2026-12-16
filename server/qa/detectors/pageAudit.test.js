@@ -74,3 +74,17 @@ test('layout shift counts only while the page loads, not shifts caused later by 
 		assert.equal(late, early, 'a shift long after load is not added to the loading score');
 	} finally { await browser.close(); server.close(); }
 });
+
+test('sideways scroll on a phone is measured only on pages that declare a responsive viewport', { timeout: 60_000 }, async () => {
+	const browser = await chromium.launch();
+	const wide = meta => `<!doctype html><html lang="en"><head><title>T</title>${meta}</head><body style="margin:0"><div style="width:550px;height:40px;background:#eee">wide app</div></body></html>`;
+	try {
+		const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+		const tab = await context.newPage();
+		const kinds = async () => ((await tab.evaluate(pageAudit, { touch: true, mobileCheck: true, viewportWidth: 390, viewportHeight: 844 })).issues ?? []).map(issue => issue.kind);
+		await tab.setContent(wide(''));
+		assert.ok(!(await kinds()).includes('horizontal_overflow'), 'no viewport tag: the missing tag is the finding');
+		await tab.setContent(wide('<meta name="viewport" content="width=device-width, initial-scale=1">'));
+		assert.ok((await kinds()).includes('horizontal_overflow'), 'a responsive page wider than the phone does scroll sideways');
+	} finally { await browser.close(); }
+});

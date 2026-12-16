@@ -246,7 +246,10 @@ export function pageAudit(options = {}) {
 
 	// ---------- Horizontal overflow ----------
 	const scrollWidth = Math.max(doc.scrollWidth, document.body?.scrollWidth ?? 0);
-	if (scrollWidth > vw + 2 && style(doc).overflowX !== 'hidden' && style(document.body).overflowX !== 'hidden') {
+	// Without a responsive viewport tag a phone lays the page out at desktop width and zooms out, so it
+	// does not scroll sideways: the missing tag is the finding, and the page is not measured at 390px.
+	const responsive = Boolean(document.querySelector('meta[name="viewport" i][content*="width" i]'));
+	if ((responsive || !options.mobileCheck) && scrollWidth > vw + 2 && style(doc).overflowX !== 'hidden' && style(document.body).overflowX !== 'hidden') {
 		const offenders = [];
 		for (const element of document.body.querySelectorAll('*')) {
 			if (offenders.length >= 5) break;
