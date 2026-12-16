@@ -344,12 +344,16 @@ async function seo(ctx, scenario) {
 			const title = /<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1]?.trim() ?? '';
 			const description = /<meta[^>]+name=["']description["'][^>]*>/i.test(html);
 			const noindex = /<meta[^>]+name=["']robots["'][^>]+content=["'][^"']*noindex/i.test(html) || /noindex/i.test(response.headers.get('x-robots-tag') ?? '');
-			if (title) titles.set(title, [...(titles.get(title) ?? []), url]);
+			// One page reached by two addresses (/solutions and /solutions/, or a redirect, or a declared
+			// canonical) is one page, not two pages sharing a title.
+			const canonical = /<link[^>]+rel=["']canonical["'][^>]*href=["']([^"']+)["']/i.exec(html)?.[1] ?? /<link[^>]+href=["']([^"']+)["'][^>]*rel=["']canonical["']/i.exec(html)?.[1];
+			const pageKey = (() => { try { const u = new URL(canonical || response.url || url, url); return `${u.origin}${u.pathname.replace(/\/(index\.html?)?$/, '') || '/'}${u.search}`; } catch { return url; } })();
+			if (title && !(titles.get(title) ?? []).some(entry => entry.key === pageKey)) titles.set(title, [...(titles.get(title) ?? []), { key: pageKey, url }]);
 			if (!description) candidates.push(candidate({ detector: 'seo.missing_description', category: 'content', severity: 'info', confidence: 0.8, url, viewport: ctx.profile.name, title: 'Page has no meta description', actual: 'No <meta name="description">.', expected: 'A short description for search results and link previews.', steps: [`View the source of ${url}`], data: { key: 'seo.description' } }));
 			if (noindex && (ctx.model.page(url)?.auth !== 'protected')) candidates.push(candidate({ detector: 'seo.robots_noindex', category: 'content', severity: 'medium', confidence: 0.6, url, viewport: ctx.profile.name, title: 'Public page is marked noindex', actual: 'The page tells search engines not to index it.', expected: 'Public pages are indexable unless intentionally hidden.', steps: [`View the source of ${url}`], data: { key: url } }));
 		} catch { /* unreachable pages are reported elsewhere */ }
 	}
-	for (const [title, urls] of titles) if (urls.length > 1) candidates.push(candidate({ detector: 'seo.duplicate_title', category: 'content', severity: 'low', confidence: 0.7, url: urls[0], viewport: ctx.profile.name, title: `${urls.length} pages share the title "${title.slice(0, 60)}"`, actual: `Same <title> on ${urls.map(pathOf).join(', ')}.`, expected: 'Each page has a unique, descriptive title.', steps: urls.slice(0, 3).map(url => `Open ${url}`), data: { key: title } }));
+	for (const [title, entries] of titles) if (entries.length > 1) { const urls = entries.map(entry => entry.url); candidates.push(candidate({ detector: 'seo.duplicate_title', category: 'content', severity: 'low', confidence: 0.7, url: urls[0], viewport: ctx.profile.name, title: `${urls.length} pages share the title "${title.slice(0, 60)}"`, actual: `Same <title> on ${urls.map(pathOf).join(', ')}.`, expected: 'Each page has a unique, descriptive title.', steps: urls.slice(0, 3).map(url => `Open ${url}`), data: { key: title } })); }
 	for (const [path, detector] of [['/robots.txt', 'seo.robots_blocks_all'], ['/sitemap.xml', 'seo.sitemap_missing']]) {
 		try {
 			const response = await ctx.fetchImpl(`${ctx.origin}${path}`, { signal: AbortSignal.timeout(6000) });

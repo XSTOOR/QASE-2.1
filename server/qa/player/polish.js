@@ -46,7 +46,17 @@ export function groupSimilar(findings, { min = 3 } = {}) {
 		const sorted = [...list].sort((a, b) => (RANK[a.severity] ?? 5) - (RANK[b.severity] ?? 5));
 		const first = sorted[0];
 		// "3 pages share the title …" is already about several pages: repeats of it are one finding, as worded.
-		if (/^\d+ pages? /i.test(String(first.title))) { out.push({ ...first, urls: [...new Set(list.flatMap(item => [item.url, ...(item.urls ?? [])]).filter(Boolean))] }); continue; }
+		if (/^\d+ pages? /i.test(String(first.title))) {
+			// Only exact repeats collapse: "pages share the title A" and "… title B" are two findings.
+			const byTitle = new Map();
+			for (const item of sorted) {
+				const seen = byTitle.get(item.title);
+				if (!seen) byTitle.set(item.title, { ...item, urls: [...new Set([item.url, ...(item.urls ?? [])].filter(Boolean))] });
+				else seen.urls = [...new Set([...seen.urls, item.url, ...(item.urls ?? [])].filter(Boolean))];
+			}
+			out.push(...byTitle.values());
+			continue;
+		}
 		const examples = [...new Set(list.flatMap(examplesOf))];
 		const urls = [...new Set(list.flatMap(item => [item.url, ...(item.urls ?? [])]).filter(Boolean))];
 		const viewports = [...new Set(list.flatMap(item => item.viewports ?? []))];

@@ -340,6 +340,8 @@ test('a finding already about several pages is kept as worded, once', async () =
 	const out = polishFindings([same('/a'), same('/b'), same('/c')], { origin: 'https://d.test' });
 	assert.deepEqual(out.map(item => item.title), ['3 pages share the title "Drytis"']);
 	assert.equal(out[0].urls.length, 3);
+	const other = { detector: 'site.duplicate_titles', category: 'seo', severity: 'low', url: 'https://d.test/x', title: '2 pages share the title "Pricing"', actual: 'y' };
+	assert.deepEqual(polishFindings([same('/a'), same('/b'), other], { origin: 'https://d.test' }).map(item => item.title).sort(), ['2 pages share the title "Pricing"', '3 pages share the title "Drytis"'], 'a different title is a different finding');
 });
 
 test('drytis.com false positives: every AI overlap claim from that run is recognised as one, real defects are not', async () => {
@@ -369,4 +371,21 @@ test('every vision prompt carries the design rules', async () => {
 	}
 	assert.match(NOT_DEFECTS, /fixed, sticky or floating header/);
 	assert.match(NOT_DEFECTS, /Translucent/);
+});
+
+test('SEO: one page at two addresses (/solutions and /solutions/) does not "share a title" with itself', async () => {
+	const { EXECUTORS } = await import('../executors.js');
+	const pages = { '/solutions': 'Solutions | Drytis', '/solutions/': 'Solutions | Drytis', '/pricing': 'Pricing | Drytis', '/about': 'Same | Drytis', '/team': 'Same | Drytis' };
+	const fetchImpl = async url => {
+		const { pathname } = new URL(url);
+		const title = pages[pathname];
+		if (!title) return new Response('nope', { status: 404, headers: { 'content-type': 'text/plain' } });
+		const response = new Response(`<!doctype html><html><head><title>${title}</title><meta name="description" content="x"></head><body>x</body></html>`, { status: 200, headers: { 'content-type': 'text/html' } });
+		Object.defineProperty(response, 'url', { value: url });
+		return response;
+	};
+	const ctx = { fetchImpl, profile: { name: 'desktop' }, model: { page: () => undefined }, deadline: Date.now() + 60_000, isLoginUrl: () => false };
+	const result = await EXECUTORS.seo(ctx, { targets: Object.keys(pages).map(path => `https://d.test${path}`) });
+	const shared = result.candidates.filter(item => item.detector === 'seo.duplicate_title').map(item => item.title);
+	assert.deepEqual(shared, ['2 pages share the title "Same | Drytis"']);
 });

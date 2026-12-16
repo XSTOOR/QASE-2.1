@@ -175,6 +175,30 @@ was 74% idle; each parallel page slot now has its own browser.
 - Same site again, unchanged: 4 s (pages and suites replayed).
 - Models down: the run completes from the tools' own rules.
 
+## UI bugs versus design (from re-checking every drytis.com finding by hand)
+
+Of the six AI visual findings on drytis.com, none was a real UI bug: five were the site's floating
+header over content scrolled beneath it (screenshots taken part-way down the page, one of them
+attached to the wrong page), and one was the intentionally translucent mobile menu caught mid-animation.
+A seventh came from a /login page the site never links to (the plan guessed it). The rules now:
+
+- **One list of what is design, used everywhere** (`server/qa/visualRules.js`): every vision prompt and
+  every verification prompt is told that fixed/sticky headers over scrolled content, glass panels,
+  decorative overlaps, layout and style choices and error-page wording are not defects.
+- **Screenshots from the top of the page** for the visual review.
+- **Overlap needs a measurement.** An AI claim that something overlaps or covers something else is
+  published only if a measured check (text boxes and what is on top at each point) found an overlap on
+  the same page. The measured checks already ignore a fixed header over scrolled content; a new one
+  reports the real case, text hidden under a fixed header at the very top of the page.
+- **Animations are judged by their settled last frame.**
+- **Evidence matches the finding:** a merged finding that takes another occurrence's screenshot takes
+  that occurrence's page too.
+- **Guessed pages are not tested:** the plan's priority paths are queued only if they exist.
+- **One page at two addresses** (/solutions and /solutions/, or a canonical) does not "share its title".
+
+drytis.com after the change: 14 findings, all from measured checks (security headers, contrast,
+touch-target size, a missing in-page anchor, performance), no AI visual false positives.
+
 ## Validated on public test sites (MacBook, Chrome desktop + mobile, AI models on, 16 Dec 2026)
 
 Each fix below came from reading a real report, not from a test written in advance.
