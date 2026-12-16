@@ -146,6 +146,9 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 		state.reasoner.inputTokens + state.reasoner.outputTokens < settings.reasoner.maxTokens;
 	const jevAvailable = () => settings.jev.enabled && closed('jev') && state.jev.calls < settings.jev.maxCalls;
 	// Exploration actions stop before the triage reserve, so findings can always be verified.
+	// A reserve larger than the whole call budget disables JEV actions before any call is
+	// made: say so explicitly instead of letting the run report a misleading "budget reached".
+	const jevActionsDisabled = () => settings.jev.maxCalls - (settings.jev.triageReserve ?? 0) <= 0;
 	const jevActionsAvailable = () => jevAvailable() && state.jev.calls < settings.jev.maxCalls - (settings.jev.triageReserve ?? 0);
 
 	async function reasonerRequest(body, signal) {
@@ -214,6 +217,11 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 		reasonerAvailable,
 		jevAvailable,
 		jevActionsAvailable,
+		jevActionsDisabled,
+		/** A configuration-level reason JEV actions cannot run, for honest reports. */
+		jevActionsReason: () => !settings.jev.enabled ? 'no JEV key configured'
+			: jevActionsDisabled() ? `QASE_QA_JEV_TRIAGE_RESERVE (${settings.jev.triageReserve}) covers the whole JEV call budget (QASE_QA_JEV_CALLS=${settings.jev.maxCalls}); no calls remain for actions. Raise QASE_QA_JEV_CALLS or lower the reserve.`
+			: state.jev.lastError ?? 'JEV action budget reached',
 		driver: settings.driver ?? 'jev',
 		/** True while a model is down but will be retried (not out of budget, not unconfigured). */
 		temporarilyDown: role => Boolean(outage[role]),

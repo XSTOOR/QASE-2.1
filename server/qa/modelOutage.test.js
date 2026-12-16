@@ -124,3 +124,22 @@ test('JEV stops after three failures, recovers on a later action and preserves t
 	assert.equal(models.jevActionsAvailable(), false);
 	assert.equal(models.jevAvailable(), true);
 });
+
+test('a triage reserve that covers the whole JEV call budget disables actions before any call, and the reason says so', async () => {
+	// Reproduces the 2026-12-15 drytis.com live run: QASE_QA_JEV_CALLS=25 set,
+	// QASE_QA_JEV_TRIAGE_RESERVE unset (default 30) → actions disabled from the start.
+	const settings = qaModelSettings({ JEV_API_KEY: 'fixture', QASE_QA_JEV_CALLS: '25' }, {});
+	assert.equal(settings.jev.maxCalls, 25);
+	assert.equal(settings.jev.triageReserve, 30);
+	const models = createQaModels({ settings, state: {}, fetchImpl: async () => { throw new Error('must not be called'); } });
+	assert.equal(models.jevActionsAvailable(), false, 'actions disabled before any call');
+	assert.equal(models.jevAvailable(), true, 'triage decisions still allowed');
+	assert.equal(models.jevActionsDisabled(), true);
+	assert.match(models.jevActionsReason(), /TRIAGE_RESERVE \(30\).*QASE_QA_JEV_CALLS=25/);
+	// With a sane reserve (validation.md's QASE_QA_JEV_TRIAGE_RESERVE=1) actions work again.
+	const sane = qaModelSettings({ JEV_API_KEY: 'fixture', QASE_QA_JEV_CALLS: '25', QASE_QA_JEV_TRIAGE_RESERVE: '1' }, {});
+	const ok = createQaModels({ settings: sane, state: {}, fetchImpl: async () => Response.json({ answers: { tool: { type: 'choice', choice: 'next' } } }) });
+	assert.equal(ok.jevActionsAvailable(), true);
+	assert.equal(ok.jevActionsDisabled(), false);
+	assert.match(ok.jevActionsReason(), /budget reached/);
+});
