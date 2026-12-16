@@ -2379,6 +2379,14 @@
       "sha256": "c0834f8653d40234c9dddd539fde938ac556bd964d9074704ee3833836120ab6"
     },
     {
+      "path": "server/qa/detectors/contrast.js",
+      "sha256": "63da0b11c193aacef63d9856a501982c8b65a87cfd7b1a3b19fc165c3526d97c"
+    },
+    {
+      "path": "server/qa/detectors/contrast.test.js",
+      "sha256": "68b17afde86b2a5caf46d123994b9b8585b92919e651d92f02bd7c5a43612a45"
+    },
+    {
       "path": "server/qa/detectors/dom.js",
       "sha256": "3c4400657cbd1647149379a85312fc759c019cd052a17a27a5567f60876df463"
     },
@@ -2416,7 +2424,7 @@
     },
     {
       "path": "server/qa/detectors/page.js",
-      "sha256": "1322166c2eec5cca773dcb2e5827148d2f8afd2fc532a4031f71269991bd32d0"
+      "sha256": "7704abb388f47824684fb9c7dba65007b498a3f4b4367e1d23c7faaeea153f06"
     },
     {
       "path": "server/qa/detectors/pageAudit.js",
@@ -2448,7 +2456,7 @@
     },
     {
       "path": "server/qa/engine.js",
-      "sha256": "6963e1b0ee703f124b391e2d6bddee523f763f19aaf7aeb46635084593ab0ab3"
+      "sha256": "9111196af876d4be58318a9bab8d1c047a4efefad41a42e9b9e23682abac422c"
     },
     {
       "path": "server/qa/executors.js",
@@ -2456,7 +2464,7 @@
     },
     {
       "path": "server/qa/explorer.js",
-      "sha256": "661647a89eb22e07c14d29781c9a6cf7caa70b1c9abce23b8ee7cc3295ed6c96"
+      "sha256": "c736daae51942dff6abc9b85963d620a7653cbb33f996a80425536c5a321a9a7"
     },
     {
       "path": "server/qa/falsePositives.test.js",
@@ -2500,11 +2508,11 @@
     },
     {
       "path": "server/qa/modelOutage.test.js",
-      "sha256": "1857c333ed57c39759540b9e861e5ff4dabd891034266caec563e469f56aff83"
+      "sha256": "a8c17c24fa70f4ae9e5a01b74cc1c378f828a7360e77d7ca9fa4ff7b8f4ad401"
     },
     {
       "path": "server/qa/models.js",
-      "sha256": "91700a71d588c9ce9a6d163a5038a515b42662cd64fa0e46a8afdff6dececc67"
+      "sha256": "faeb2a3ee2ac84f6a4ca1cbf2386708f384f22c95d1dea20b91175a94460b4f1"
     },
     {
       "path": "server/qa/navigationArrival.test.js",

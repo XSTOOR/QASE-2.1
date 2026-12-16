@@ -1360,7 +1360,8 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			if (modelsDown && !scenario.deferredForModels) return { defer: 'The AI models are not responding; this journey runs again at the end.' };
 			if ((settings.driver ?? 'jev') === 'jev' && !jevDrives && !state.jevDriverNoted) {
 				state.jevDriverNoted = true;
-				const why = baseModels.state.jev.enabled ? baseModels.state.jev.lastError ?? 'JEV action budget reached' : 'no JEV key configured';
+				// Precise reason: a mis-set reserve shows as configuration guidance, not a vague budget.
+				const why = baseModels.jevActionsReason?.() ?? (baseModels.state.jev.enabled ? baseModels.state.jev.lastError ?? 'JEV action budget reached' : 'no JEV key configured');
 				limitation('execute', baseModels.reasonerAvailable() ? `JEV could not drive the browser actions (${why}); the reasoning model drove them instead.` : `JEV could not drive the browser actions (${why}), and the reasoning model was unavailable too.`);
 			}
 			if (jevDrives) {

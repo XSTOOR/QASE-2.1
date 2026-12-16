@@ -288,7 +288,7 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 		const triedHere = () => { if (!tried.has(pageKey())) tried.set(pageKey(), new Set()); return tried.get(pageKey()); };
 		while (summary.steps < maxSteps && Date.now() < deadline) {
 			signal?.throwIfAborted();
-			if (!models.jevActionsAvailable()) return { fallback: true, reason: models.state.jev.lastError ? `JEV stopped answering (${models.state.jev.lastError})` : 'JEV action budget reached' };
+			if (!models.jevActionsAvailable()) return { fallback: true, reason: models.jevActionsReason?.() ?? (models.state.jev.lastError ? `JEV stopped answering (${models.state.jev.lastError})` : 'JEV action budget reached') };
 			if (needBrain && models.reasonerAvailable()) {
 				const observation = observedElements(page);
 				const shot = models.visionAvailable() ? await (browser.markedScreenshot ? browser.markedScreenshot(page) : page.screenshot({ type: 'jpeg', quality: 55 })).catch(() => undefined) : undefined;
