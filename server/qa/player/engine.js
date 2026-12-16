@@ -158,7 +158,8 @@ const PLAN_PROMPT = `You are the lead QA engineer planning an automated test run
 Also propose up to 3 short user journeys that matter most for this site (what a real visitor comes to do); another model will click through them and a third will check, from the steps alone, whether each one reached its outcome. Each journey is ONE task with ONE visible outcome, done in at most 6 clicks or typed fields:
 - name the controls with the exact visible text from this page, in quotes ("Pricing", "Get Studio"), never a label you expect but cannot see;
 - end on something a visitor can see when it worked: a page opening with a named heading, a panel or answer expanding, a list filtering, a form showing a message;
-- no tours ("scroll through every section"), no lists of several checks, no "then come back", nothing that buys, pays, deletes or sends.
+- no tours ("scroll through every section"), no lists of several checks, no "then come back", nothing that buys, pays, deletes or sends;
+- stay on this site: the tester does not follow links to other domains (a separate app, a sign-up or checkout host), so a journey whose outcome is on another domain cannot be checked.
 Good: "Click "Pricing" in the top navigation; the pricing page opens and shows the plan cards." Bad: "Explore the homepage, review all sections, check the CTAs and return home.
 Never propose a journey that logs in, signs in, resets a password or types any credential, even when the page shows demo usernames or passwords: signing in is done separately with an account the owner provides.
 Answer JSON only: {"focus":["short testing priority", ...up to 6],"priorityPaths":["/path", ...up to 8 paths on this site worth testing first],"journeys":[{"goal":"what the visitor does and what should happen","start":"/path"}],"summary":"one sentence on what this site is"}.`;
