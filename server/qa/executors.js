@@ -232,10 +232,22 @@ async function performance(ctx, scenario) {
 	for (const url of scenario.targets) {
 		if (!timeLeft(ctx)) break;
 		await withPage(ctx, url, {}, async page => {
-			const data = await page.evaluate(() => {
+			const data = await page.evaluate(async () => {
 				const nav = performance.getEntriesByType('navigation')[0];
 				const resources = performance.getEntriesByType('resource').map(r => ({ name: r.name, type: r.initiatorType, encoded: r.encodedBodySize, decoded: r.decodedBodySize }));
 				const images = [...document.images].filter(img => img.complete && img.naturalWidth && img.getBoundingClientRect().width > 0).map(img => ({ src: img.currentSrc || img.src, natural: img.naturalWidth, shown: Math.round(img.getBoundingClientRect().width * devicePixelRatio) }));
+				// naturalWidth is scaled by srcset/sizes descriptors (a 360px file declared "360w" with
+				// sizes="1440px" reports 1440), so the file's own pixel width is read from a plain Image.
+				const files = new Map();
+				await Promise.all([...new Set(images.map(img => img.src))].slice(0, 40).map(src => new Promise(resolve => {
+					const probe = new Image();
+					const done = () => { if (probe.naturalWidth) files.set(src, probe.naturalWidth); resolve(); };
+					probe.onload = done; probe.onerror = () => resolve();
+					probe.src = src;
+					if (probe.complete) done();
+					setTimeout(resolve, 3000);
+				})));
+				for (const img of images) if (files.has(img.src)) img.natural = files.get(img.src);
 				const blocking = [...document.head.querySelectorAll('script[src]')].filter(s => !s.async && !s.defer && s.type !== 'module').length;
 				return { ttfb: nav ? Math.round(nav.responseStart - nav.requestStart) : undefined, docEncoded: nav?.encodedBodySize, docDecoded: nav?.decodedBodySize, resources, images, blocking };
 			}).catch(() => undefined);

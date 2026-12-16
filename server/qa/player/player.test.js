@@ -414,3 +414,41 @@ test('reverse tabnabbing: plain target=_blank is safe in current browsers; rel="
 		assert.deepEqual(collected, ['https://other.test/b']);
 	} finally { await browser.close(); }
 });
+
+test('oversized images: the file is measured, not the size srcset/sizes declare (drytis.com logo)', { timeout: 60_000 }, async () => {
+	const { chromium } = await import('playwright');
+	const http = await import('node:http');
+	const zlib = await import('node:zlib');
+	// A minimal grey PNG of the given size.
+	const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+	const crc = buffer => { let c = 0xffffffff; for (const byte of buffer) c = crcTable[(c ^ byte) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+	const chunk = (type, data) => { const length = Buffer.alloc(4); length.writeUInt32BE(data.length); const body = Buffer.concat([Buffer.from(type), data]); const sum = Buffer.alloc(4); sum.writeUInt32BE(crc(body)); return Buffer.concat([length, body, sum]); };
+	const png = (width, height) => {
+		const header = Buffer.alloc(13); header.writeUInt32BE(width, 0); header.writeUInt32BE(height, 4); header[8] = 8; header[9] = 0;
+		const rows = Buffer.alloc((width + 1) * height, 0x80); for (let y = 0; y < height; y++) rows[y * (width + 1)] = 0;
+		return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', zlib.deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+	};
+	// The drytis.com case: a 360px file declared "360w" with sizes="1440px" (naturalWidth then says 1440), shown at 65px.
+	const files = { '/logo.png': png(360, 122), '/big.png': png(2400, 800) };
+	const html = '<!doctype html><html><head><title>T</title></head><body><img src="/logo.png" srcset="/logo.png 360w" sizes="1440px" style="width:65px"><img src="/big.png" style="width:300px"></body></html>';
+	const server = http.createServer((request, response) => {
+		if (files[request.url]) { response.writeHead(200, { 'content-type': 'image/png' }); return response.end(files[request.url]); }
+		response.writeHead(200, { 'content-type': 'text/html' }); response.end(html);
+	});
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	const { EXECUTORS } = await import('../executors.js');
+	const browser = await chromium.launch();
+	try {
+		const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+		const url = `http://127.0.0.1:${server.address().port}/`;
+		const open = async target => { const page = await context.newPage(); await page.goto(target, { waitUntil: 'load' }); return { page, log: { console: [], network: [] } }; };
+		const declared = await (async () => { const { page } = await open(url); try { return await page.evaluate(() => document.images[0].naturalWidth); } finally { await page.close(); } })();
+		assert.equal(declared, 1440, 'the browser reports the declared width, which is what fooled the old check');
+		const ctx = { context, open, profile: { name: 'desktop', label: 'Desktop' }, deadline: Date.now() + 50_000, fetchImpl: fetch, isLoginUrl: () => false, model: { page: () => undefined } };
+		const result = await EXECUTORS.performance(ctx, { targets: [url] });
+		const oversized = result.candidates.filter(item => item.detector === 'perf.oversized_image');
+		assert.equal(oversized.length, 1, JSON.stringify(result.candidates.map(item => item.title)));
+		assert.match(oversized[0].actual, /big\.png is 2400px wide/);
+		assert.doesNotMatch(oversized[0].actual, /logo\.png/, 'a 360px file shown at 65px is not reported as 1440px');
+	} finally { await browser.close(); server.close(); }
+});
