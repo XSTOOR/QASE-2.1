@@ -30,12 +30,14 @@ async function keyboard(ctx, scenario) {
 		if (!timeLeft(ctx)) break;
 		await withPage(ctx, url, {}, async page => {
 			const structure = await page.evaluate(() => {
-				const levels = [...document.querySelectorAll('h1, h2, h3, h4, h5, h6')].map(h => Number(h.tagName[1]));
+				// Headings and landmarks rendered by web components live in shadow roots; they count too.
+				const deep = (root, selector, out = []) => { for (const el of root.querySelectorAll('*')) { if (el.matches(selector)) out.push(el); if (el.shadowRoot) deep(el.shadowRoot, selector, out); } return out; };
+				const levels = deep(document, 'h1, h2, h3, h4, h5, h6, [role=heading][aria-level]').map(h => /^H\d$/.test(h.tagName) ? Number(h.tagName[1]) : Number(h.getAttribute('aria-level')) || 2);
 				let skip;
 				for (let i = 1; i < levels.length; i++) if (levels[i] - levels[i - 1] > 1) { skip = `h${levels[i - 1]} → h${levels[i]}`; break; }
 				const navLinks = document.querySelectorAll('nav a, header a').length;
 				const focusables = [...document.querySelectorAll('a[href], button, input:not([type=hidden]), select, textarea, [tabindex]:not([tabindex="-1"])')].filter(el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }).length;
-				return { h1: levels.filter(level => level === 1).length, skip, main: Boolean(document.querySelector('main, [role=main]')), navLinks, focusables };
+				return { h1: levels.filter(level => level === 1).length, skip, main: deep(document, 'main, [role=main]').length > 0, navLinks, focusables };
 			});
 			await page.mouse.click(1, 1).catch(() => {});
 			const stops = [];

@@ -528,3 +528,37 @@ test('when the tester\'s own connection drops, the errors it causes are discarde
 	const shaped = [{ ...on('page.broken_image', 'a', 'b'), evidence: 'net::ERR_INTERNET_DISCONNECTED' }, { ...on('page.page_error', 'c', 'd', '/x'), evidence: { request: 'net::ERR_NETWORK_CHANGED' } }, { ...on('page.page_error', 'e', 'f', '/y'), evidence: null }];
 	assert.deepEqual(offlineFallout(shaped).pages.sort(), ['/product_details/1', '/x']);
 });
+
+test('ad slots: ad-only motion and sandboxed ad errors are dropped; ad-caused layout problems are labelled low', async () => {
+	const { labelAds, polishFindings } = await import('./polish.js');
+	const base = { category: 'layout', severity: 'high', confidence: 0.9, url: 'https://shop.test/' };
+	const out = labelAds([
+		{ ...base, detector: 'page.page_error', title: "Uncaught JavaScript error: Failed to read the 'serviceWorker' property", actual: 'Service worker is disabled because the context is sandboxed and lacks the \'allow-same-origin\' flag.' },
+		{ ...base, detector: 'motion.reduced_motion_ignored', title: 'Animations keep running', actual: 'With prefers-reduced-motion: reduce, these elements still animate: #google-anno-sa-glow-aurora (transform, 4000 ms).' },
+		{ ...base, detector: 'motion.reduced_motion_ignored', title: 'Animations keep running', actual: 'With prefers-reduced-motion: reduce, these elements still animate: div.hero-banner (transform, 4000 ms), #google-anno-sa (opacity).' },
+		{ ...base, detector: 'page.horizontal_overflow', selector: '#aswift_2_host', title: 'Page scrolls sideways at 1440px width', actual: 'The page is 1920px wide. Widest elements: #aswift_2_host (ends at 1920px).' },
+		{ ...base, detector: 'motion.invisible_click_blocker', selector: '#aswift_3', title: 'An invisible layer blocks clicks on 1 control', actual: '#aswift_3 is invisible but sits on top of "Tshirt".' },
+		{ ...base, detector: 'page.horizontal_overflow', selector: 'table.prices', title: 'Page scrolls sideways at 390px width', actual: 'Widest elements: table.prices (ends at 600px).' },
+		{ ...base, detector: 'page.page_error', title: 'Uncaught JavaScript error: x is undefined', actual: 'x is undefined' }
+	]);
+	assert.equal(out.length, 5, 'the sandboxed ad error and the ad-only animation are dropped; a site animation is kept');
+	assert.ok(out.some(item => /div\.hero-banner/.test(item.actual)));
+	const ads = out.filter(item => item.adCaused);
+	assert.deepEqual(ads.map(item => [item.title, item.severity]), [['An ad makes the page scroll sideways', 'low'], ['An ad covers part of the page', 'low']]);
+	assert.ok(out.some(item => item.selector === 'table.prices' && item.severity === 'high' && !item.adCaused), 'a site element is untouched');
+	// Grouping removes quoted names; the sentence must not be left dangling ("covered by ;").
+	const covered = n => ({ ...base, detector: 'page.control_obscured', severity: 'medium', url: 'https://shop.test/login', selector: `form > input:nth-of-type(${n})`, title: `Control is covered by another element: "Field ${n}"`, actual: `The input "Field ${n}" is partly covered by "Promo ${n}"; clicks on the covered area land on the wrong element.` });
+	const grouped = polishFindings([covered(1), covered(2), covered(3)], { origin: 'https://shop.test' });
+	assert.equal(grouped.length, 1);
+	assert.doesNotMatch(grouped[0].actual, /by ;|by\s*;/);
+	assert.match(grouped[0].actual, /covered by another element;/);
+});
+
+test('a planned journey that ends on another site is not attempted', async () => {
+	const { leavesSite } = await import('./engine.js');
+	assert.equal(leavesSite("Click the 'Learn more' link; it should navigate away from example.com to the IANA reserved domains page", 'https://example.com/'), true);
+	assert.equal(leavesSite('Click Source code and reach github.com/mdn/content', 'https://www.mozilla.org/'), true);
+	assert.equal(leavesSite('Search for "shirt" and see results on automationexercise.com', 'https://automationexercise.com/'), false);
+	assert.equal(leavesSite('Open the pricing page and compare plans', 'https://shop.test/'), false);
+	assert.equal(leavesSite('Go to docs.shop.test and open the API guide', 'https://shop.test/'), false, 'a subdomain is the same site');
+});

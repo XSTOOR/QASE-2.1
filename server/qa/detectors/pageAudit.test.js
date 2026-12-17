@@ -134,3 +134,18 @@ test('layout shift caused by QASE closing a cookie banner is not the page\'s loa
 		assert.equal((await tab.evaluate(pageAudit, {})).metrics.cls, 0, 'but the loading score does not count it');
 	} finally { await browser.close(); server.close(); }
 });
+
+test('a heading rendered inside a web component (shadow DOM) counts as the page heading', { timeout: 60_000 }, async () => {
+	const browser = await chromium.launch();
+	try {
+		const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+		const copy = '<p>Enough copy on the page to expect a heading for it, repeated so the page is not nearly empty.</p>'.repeat(4);
+		await tab.setContent(`<!doctype html><html lang="en"><head><title>T</title></head><body><todo-app></todo-app>${copy}<script>
+			customElements.define('todo-app', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<header><h1>todos</h1></header>'; } });
+		</script></body></html>`);
+		const kinds = issues => (issues.issues ?? issues).map(issue => issue.kind);
+		assert.ok(!kinds(await tab.evaluate(pageAudit, {})).includes('missing_h1'), 'the h1 inside the component is found');
+		await tab.setContent(`<!doctype html><html lang="en"><head><title>T</title></head><body>${copy}</body></html>`);
+		assert.ok(kinds(await tab.evaluate(pageAudit, {})).includes('missing_h1'), 'a page with no heading anywhere is still reported');
+	} finally { await browser.close(); }
+});

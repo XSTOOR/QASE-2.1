@@ -583,6 +583,24 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				// check with the pages that link to it; a server error is reported here.
 				if (obs.status >= 400) {
 					pageRecord.note = `HTTP ${obs.status}`;
+					// A 403 or 429 with no sign-in on it is the server refusing this browser (a firewall, bot
+					// protection, rate limiting), not a page that needs an account. Nothing behind it was tested,
+					// and the run must say so rather than count it as covered.
+					const signInPage = obs.status === 401 || (obs.features?.passwordFields ?? 0) > 0 || /\b(sign|log)\s?in\b|unauthori[sz]ed|authenticat/i.test(`${obs.title} ${(obs.headings ?? []).join(' ')}`);
+					if ((obs.status === 403 || obs.status === 429) && !signInPage) {
+						pageRecord.state = 'failed';
+						pageRecord.auth = 'refused';
+						const why = obs.status === 429 ? 'too many requests (rate limiting)' : /just a moment|attention required|captcha|verify you are human|access denied|cloudflare|request blocked/i.test(`${obs.title} ${(obs.headings ?? []).join(' ')}`) ? `bot protection ("${String(obs.title || obs.headings?.[0]).slice(0, 60)}")` : 'a firewall or bot protection';
+						pageRecord.note = `HTTP ${obs.status}: the server refused QASE's browser — ${why}`;
+						state.coverage.refused = (state.coverage.refused ?? 0) + 1;
+						if (url === session.targetUrl && !state.pages.some(item => item !== pageRecord && item.status && item.status < 400)) {
+							loaded = false;
+							limitation('pages', `${url} answered HTTP ${obs.status}: the server refused QASE's browser (${why}). Nothing on the site could be tested. If the site is yours, allow-list QASE or try again later.`, true);
+						} else if (state.coverage.refused === 3) {
+							limitation('pages', `The server started refusing QASE's browser (HTTP ${obs.status}, ${why}); pages refused this way were not tested.`, true);
+						}
+						return;
+					}
 					if (obs.status === 401 || obs.status === 403) {
 						pageRecord.state = 'passed';
 						pageRecord.auth = 'protected';
@@ -744,7 +762,9 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		const workflow = requestedWorkflow(session);
 		const journeys = [
 			...(workflow ? [{ goal: workflow, owner: true }] : []),
-			...(plan?.journeys ?? []).filter(item => !workflow || item.goal.toLowerCase() !== workflow.toLowerCase()).slice(0, options.journeys)
+			// A planned journey that ends on another site cannot be tested here (the tester stays on the
+			// site under test), so it is not attempted; the link check covers where such links go.
+			...(plan?.journeys ?? []).filter(item => !workflow || item.goal.toLowerCase() !== workflow.toLowerCase()).filter(item => !leavesSite(item.goal, session.targetUrl)).slice(0, options.journeys)
 		];
 		state.journeys = [];
 		if (!journeys.length) state.phases.journey = { status: 'skipped', detail: models.reasonerAvailable() ? 'No journey described or planned' : 'No journey described; planning needs the reasoning model' };
@@ -1055,4 +1075,15 @@ export function publicPlayerState(session) {
 		views: state.views, replayed: state.replayed ?? 0, decisions: state.decisions,
 		plan: { summary: { total: scenarios.length, revisions: 0, passed: counts('passed'), failed: counts('failed'), running: counts('running'), pending: counts('pending') }, revisions: [], scenarios }
 	};
+}
+
+/** Whether a planned journey's goal is to end up on another site ("navigates away from example.com to IANA"). */
+export function leavesSite(goal, target) {
+	const text = String(goal ?? '').toLowerCase();
+	if (/\b(away from|off[- ]site|another (web)?site|external (site|page|website)|leaves? the site|opens? in a new tab)\b/.test(text)) return true;
+	let host = '';
+	try { host = new URL(target).hostname.replace(/^www\./, ''); } catch { return false; }
+	// "…to iana.org" names a destination that is not this site.
+	const named = [...text.matchAll(/\b(?:to|on|at|reach(?:es)?|opens?)\s+(?:the\s+)?(?:https?:\/\/)?((?:[a-z0-9-]+\.)+[a-z]{2,})\b/g)].map(match => match[1].replace(/^www\./, ''));
+	return named.some(name => name !== host && !name.endsWith(`.${host}`) && !host.endsWith(`.${name}`));
 }

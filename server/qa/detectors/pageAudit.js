@@ -583,7 +583,8 @@ export function pageAudit(options = {}) {
 		title: 'Page renders blank', actual: `The page shows almost no content (${bodyText.trim().length} characters of text).`, expected: 'The page renders its content.', selector: 'body', key: 'blank_page' });
 	if (!document.title.trim()) add({ kind: 'missing_title', severity: 'low', confidence: 0.95, title: 'Page has no title', actual: 'The <title> element is empty or missing.',
 		expected: 'Each page has a descriptive title (shown in tabs, bookmarks and search results).', selector: 'title', key: 'missing_title' });
-	const headings = [...document.querySelectorAll('h1')].filter(visible);
+	const deepAll = (root, selector, out = []) => { for (const el of root.querySelectorAll('*')) { if (el.matches(selector)) out.push(el); if (el.shadowRoot) deepAll(el.shadowRoot, selector, out); } return out; };
+	const headings = deepAll(document, 'h1, [role=heading][aria-level="1"]').filter(visible);
 	if (!headings.length && bodyText.length > 200) add({ kind: 'missing_h1', severity: 'info', confidence: 0.7, title: 'Page has no visible top-level heading',
 		actual: 'No visible <h1> element.', expected: 'Each page has one <h1> describing its content.', selector: 'body', key: 'missing_h1' });
 	for (const anchor of [...document.querySelectorAll('a[href^="#"]')].slice(0, 200)) {

@@ -66,7 +66,7 @@ export function groupSimilar(findings, { min = 3 } = {}) {
 		out.push({
 			...first,
 			title: counted ? `${base.charAt(0).toUpperCase()}${base.slice(1)} (${urls.length > 1 ? `${urls.length} pages` : `${list.length} places`})` : `${base} (${urls.length > 1 ? `${urls.length} pages` : `${list.length} places`})`,
-			actual: `${String(first.actual ?? '').replace(quoted, '').replace(/\s+/g, ' ').trim()} ${where}`,
+			actual: `${String(first.actual ?? '').replace(quoted, '').replace(/\b(by|over|under|behind|on top of)\s*([;,.:])/g, '$1 another element$2').replace(/\s+/g, ' ').trim()} ${where}`,
 			urls, viewports, grouped: list.length,
 			steps: [...(first.steps ?? []), urls.length > 1 ? `Also on: ${urls.slice(1, 6).join(', ')}` : ''].filter(Boolean)
 		});
@@ -111,7 +111,10 @@ export function dropEchoes(findings) {
 	// "image fails: /asdf.jpg" from the network check repeats "Image does not load: asdf.jpg" on the same page.
 	const fileOf = title => String(title).match(/([^/\s:]+\.(?:png|jpe?g|gif|webp|svg|avif|ico))\b/i)?.[1]?.toLowerCase();
 	const broken = new Set(findings.filter(item => item.detector === 'page.broken_image').map(item => `${item.url}|${fileOf(item.title)}`));
+	const noH1 = new Set(findings.filter(item => item.detector === 'keyboard.no_h1').map(item => item.url));
 	return findings.filter(item => {
+		// "No visible h1" repeats "no h1" on the same page.
+		if (item.detector === 'page.missing_h1' && noH1.has(item.url)) return false;
 		const text = `${item.title} ${item.actual ?? ''}`;
 		const urls = urlsIn(text);
 		if (['page.failed_request', 'page.console_error'].includes(item.detector) && urls.length && urls.every(isTrackerUrl)) return false;
@@ -124,7 +127,7 @@ export function dropEchoes(findings) {
 }
 
 export function polishFindings(findings, { origin } = {}) {
-	return mergeAiDuplicates(groupSimilar(labelThirdParty(dropEchoes(findings), origin)));
+	return mergeAiDuplicates(groupSimilar(labelThirdParty(labelAds(dropEchoes(findings)), origin)));
 }
 
 /** A finding's identity across runs: the same issue on the same page, whatever its wording or examples. */
@@ -235,4 +238,35 @@ export function offlineFallout(candidates, limitations = []) {
 	for (const item of replaced) { const path = String(item.message).match(/^(\/\S*) could not be opened/)?.[1]; if (path) pages.add(path); }
 	const dropped = candidates.filter(item => pages.has(pathKey(item.url)) && (OFFLINE_AFFECTED.test(String(item.detector)) || OFFLINE.test(`${item.title} ${item.actual ?? ''}`)));
 	return { pages: [...pages], dropped, limitations: replaced };
+}
+
+/**
+ * Elements an ad network puts on the page (Google AdSense/Ad Manager slots and their overlays). What
+ * they show changes from visit to visit and the site cannot edit them, only the slot around them.
+ */
+export const AD_ELEMENT = /#(aswift_\d+(_host|_anchor|_expand)?|google_ads_iframe[\w/-]*|google-anno[\w-]*|div-gpt-ad[\w-]*|google_vignette)\b|\bins\.adsbygoogle\b|\badsbygoogle\b|\bgoogle-auto-placed\b|\bgoogle-anno-skip\b/i;
+const SELECTORS = /#[A-Za-z][\w-]*|\b[a-z]+(?:\.[\w-]+)+/g;
+const adOnly = text => { const found = String(text ?? '').match(SELECTORS) ?? []; return found.length > 0 && found.every(token => AD_ELEMENT.test(token)); };
+
+export function labelAds(findings) {
+	return findings.flatMap(item => {
+		const text = `${item.title} ${item.actual ?? ''}`;
+		// Script errors from a sandboxed frame come from an embedded ad or widget, never from the page itself.
+		if (item.detector === 'page.page_error' && /context is sandboxed|sandboxed and lacks/i.test(`${text} ${item.evidence ?? ''}`)) return [];
+		// Animation inside an ad is the ad network's, not the site's.
+		if (item.detector === 'motion.reduced_motion_ignored' && adOnly(String(item.actual ?? '').split(/still animate:/)[1] ?? '')) return [];
+		const culprit = `${item.selector ?? ''} ${String(item.evidence ?? '').match(/Covering\/other element: (\S+)/)?.[1] ?? ''} ${String(item.actual ?? '').match(/Widest elements: ([^.]+)/)?.[1] ?? ''}`;
+		if (!['page.horizontal_overflow', 'page.control_obscured', 'page.text_obscured', 'page.blocking_overlay', 'motion.invisible_click_blocker'].includes(item.detector) || !AD_ELEMENT.test(culprit)) return [item];
+		// An ad slot that breaks the layout is the site's to fix (it chose where and how big the slot is),
+		// but it changes between visits, so it is reported plainly as ad-caused and at low priority.
+		return [{
+			...item,
+			title: `An ad ${item.detector === 'page.horizontal_overflow' ? 'makes the page scroll sideways' : 'covers part of the page'}${/\(\d+ (pages|places)\)$/.test(item.title) ? ` ${item.title.match(/\(\d+ (pages|places)\)$/)[0]}` : ''}`,
+			severity: 'low',
+			confidence: Math.min(item.confidence ?? 0.7, 0.7),
+			actual: `${item.actual ?? ''} The element is an ad slot (${culprit.trim().split(/\s+/).find(token => AD_ELEMENT.test(token))}); ads change between visits, so this may not appear every time.`,
+			fix: 'Constrain the ad slot: give its container a max-width of 100% and overflow: hidden, and keep anchor or overlay ad formats away from forms and buttons (or turn those formats off in the ad settings).',
+			adCaused: true
+		}];
+	});
 }

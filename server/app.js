@@ -189,7 +189,9 @@ function validateTestAccount(value) {
 export function validateQaViews(value) {
 	if (value === undefined || value === null) return [];
 	if (!Array.isArray(value) || value.length > 8) throw new Error('Choose up to 8 browser and device combinations.');
-	return value.map(item => {
+	return value.map(raw => {
+		// A bare size ("mobile") is shorthand for that size in Chrome.
+		const item = typeof raw === 'string' ? { size: raw } : raw;
 		const engine = item?.engine ?? 'chromium';
 		if (!['chromium', 'firefox', 'webkit'].includes(engine)) throw new Error('Unknown browser engine.');
 		if (item?.device !== undefined && !isDeviceId(item.device)) throw new Error('Unknown device.');

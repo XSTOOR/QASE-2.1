@@ -260,3 +260,31 @@ test('player: a check that hangs (a page that freezes when clicked) is stopped a
 		console.log(`[player] frozen page: ${Math.round((Date.now() - started) / 1000)} s; notes: ${JSON.stringify(session.report.notes ?? [])}`);
 	} finally { server.close(); }
 });
+
+test('player: a server that refuses the browser (HTTP 403, no sign-in) is a blocked run, not a pass; a sign-in 403 stays "protected"', { timeout: 300_000 }, async () => {
+	const http = await import('node:http');
+	const server = http.createServer((request, response) => {
+		const path = new URL(request.url, 'http://x').pathname;
+		if (path.startsWith('/members')) { response.writeHead(403, { 'content-type': 'text/html' }); return response.end('<!doctype html><title>Members — log in</title><form><input name="u"><input type="password" name="p"></form>'); }
+		if (path.startsWith('/site')) { response.writeHead(200, { 'content-type': 'text/html' }); return response.end('<!doctype html><html lang="en"><head><title>Site</title><meta name="viewport" content="width=device-width"></head><body><main><h1>Site</h1><a href="/members/">Members</a></main></body></html>'); }
+		response.writeHead(403, { 'content-type': 'text/html' });
+		response.end('');
+	});
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	const base = `http://127.0.0.1:${server.address().port}`;
+	try {
+		const blocked = harness(`${base}/`, { qaViews: [{ engine: 'chromium', size: 'desktop' }] });
+		await runPlayer({ session: blocked.session, runStore: blocked.runStore, record: {}, env: { ...ENV, QASE_PLAYER_SUITES: 'false' }, settings: qaModelSettings({}, {}), artifactStore: blocked.artifactStore, replay: await tempReplay() });
+		assert.equal(blocked.session.report.verdict, 'blocked', JSON.stringify(blocked.session.report.notCovered));
+		assert.equal(blocked.session.report.coverageGaps, true);
+		assert.ok((blocked.session.report.notCovered ?? []).some(line => /refused QASE's browser/.test(line)), JSON.stringify(blocked.session.report.notCovered));
+		assert.equal(blocked.session.hybrid.pages[0].auth, 'refused');
+
+		const site = harness(`${base}/site/`, { qaViews: [{ engine: 'chromium', size: 'desktop' }] });
+		await runPlayer({ session: site.session, runStore: site.runStore, record: {}, env: { ...ENV, QASE_PLAYER_SUITES: 'false', QASE_PLAYER_MAX_PAGES: '3' }, settings: qaModelSettings({}, {}), artifactStore: site.artifactStore, replay: await tempReplay() });
+		assert.notEqual(site.session.report.verdict, 'blocked');
+		const members = site.session.hybrid.pages.find(item => /\/members\//.test(item.url));
+		assert.ok(members, JSON.stringify(site.session.hybrid.pages.map(item => item.url)));
+		assert.equal(members.auth, 'protected', 'a 403 sign-in page is protected, not refused');
+	} finally { server.close(); }
+});
