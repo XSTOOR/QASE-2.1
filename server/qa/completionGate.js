@@ -10,11 +10,17 @@
  */
 import { TERMINAL } from './planner.js';
 
-export function evaluateCompletion({ state, plan, graph, coverageRows = [], findings = [], triaged = false, stopped = false }) {
+export function evaluateCompletion({ state, plan, graph, coverageRows = [], selections = [], findings = [], triaged = false, stopped = false }) {
 	const checks = [];
 	const check = (id, ok, detail, severity = 'required') => checks.push({ id, ok: Boolean(ok), detail, severity });
 	const scenarios = plan?.scenarios ?? [];
 	const pages = Object.keys(graph?.pages ?? {}).length;
+	if (selections.length) {
+		const gaps = selections.filter(row => row.gap);
+		check('selected_tests_accounted', !gaps.length, gaps.length
+			? gaps.map(row => row.title + ': ' + row.reason).join(' ')
+			: 'Every selected test has a recorded outcome or an explained absence of a target.');
+	}
 
 	check('target_loaded', state.loaded, state.loaded ? `Start page answered HTTP ${state.mainResponse?.status ?? '2xx'}.` : 'The start page did not load.');
 	check('observed_before_planning', Boolean(state.observation?.at) && (!plan?.createdAt || state.observation.at <= plan.createdAt), state.observation?.at ? 'The application was observed before the plan was generated.' : 'No observation was recorded.');

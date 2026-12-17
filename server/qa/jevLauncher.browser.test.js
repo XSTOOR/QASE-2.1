@@ -165,6 +165,7 @@ async function verifyDefaultLaunch(t, rehearsal, { outage = false } = {}) {
 	const run = await launch(page, runtime.base, target + (rehearsal ? '/about-first' : '/'));
 	const qa = run.report.qaEngine;
 	assert.equal(run.selectedTests.length, 8);
+	assert.deepEqual(qa.selectedCoverage.map(item => item.id), run.selectedTests);
 	if (outage) {
 		assert.equal(run.report.verdict, 'partial');
 		assert.equal(qa.plan.toolPriority.source, 'deterministic');
@@ -254,6 +255,15 @@ async function verifyDefaultLaunch(t, rehearsal, { outage = false } = {}) {
 	await page.reload();
 	const summary = page.locator('.rs:visible').first();
 	await summary.waitFor();
+	const panel = summary.locator('.rs-selections');
+	assert.doesNotMatch(await panel.locator(':scope > summary').innerText(), /0 with gaps/);
+	await panel.locator(':scope > summary').click();
+	assert.deepEqual(await panel.locator('.rs-selection').evaluateAll(rows => rows.map(row => row.dataset.testId)), run.selectedTests);
+	const related = panel.locator('[data-test-id="forms"]');
+	await related.locator('summary').click();
+	await related.locator('button').first().click();
+	assert.ok(await summary.locator('.rs-row[data-check-id="' + email.id + '"] details[open]').count());
+	await panel.locator(':scope > summary').click();
 	const expected = checks.map(c => [c.id, c.state]).sort();
 	const observed = [];
 	for (const tab of await summary.locator('.rs-filter').all()) {

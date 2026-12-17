@@ -86,6 +86,8 @@ for (const mode of ['duplicate', 'new answer', 'wrong state', 'form', 'unchanged
 		const run = await exercise(t, mode);
 		assert.deepEqual(run.clicks, ['no repeat effect', 'different animation', 'repeat write'].includes(mode) ? [true, true] : [true]);
 		assert.ok(run.timingGap);
+		if (mode === 'repeat write') assert.match(run.timingGap, /request was blocked during the recheck/);
+		if (mode === 'different animation') assert.match(run.timingGap, /different animation events/);
 		assert.equal(run.stutters.length, 0);
 	});
 }

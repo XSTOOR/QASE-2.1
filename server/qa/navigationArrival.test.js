@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
-import { chromium } from 'playwright';
+import { chromium, firefox } from 'playwright';
 import { navigationAdapter, finishNavigation } from './navigationTool.js';
 
 async function fixture(t, mode) {
-	const instance = await chromium.launch();
+	const instance = await (mode === 'delayed heading' ? firefox : chromium).launch();
 	t.after(() => instance.close());
 	const origin = 'https://fixture.test';
 	const sourceUrl = origin + '/';
@@ -27,6 +27,7 @@ async function fixture(t, mode) {
 				arrivals.push(url);
 				await delay(1150);
 				if (page.isClosed()) return;
+				if (mode === 'delayed heading') return html('<title>Solutions</title><h1 hidden>Solutions</h1><script>setTimeout(()=>document.querySelector("h1").hidden=false,1600)</script>');
 				if (mode === 'failed request') return route.abort('connectionreset');
 				if (mode === '404') return route.fulfill({ status: 404, contentType: 'text/html', body: '<title>Solutions</title><h1>Solutions</h1>' });
 				if (mode === 'redirect') return route.fulfill({ status: 302, headers: { location: origin + '/other/' } });
@@ -36,6 +37,8 @@ async function fixture(t, mode) {
 		return { page };
 	};
 	const browser = {
+		engine: mode === 'delayed heading' ? 'firefox' : 'chromium',
+		settle: page => page.waitForLoadState('load'),
 		openPage, goto: (page, url) => page.goto(url), inScope: url => new URL(url).origin === origin,
 		interact: fn => fn(),
 		activate: async link => {
@@ -99,6 +102,43 @@ test('a widget inserted after inventory rebinds only a unique unchanged link bef
 	}
 });
 
+test('Firefox counts only new destinations and retries capture without another press', async t => {
+	const instance = await firefox.launch();
+	t.after(() => instance.close());
+	const page = await instance.newPage();
+	const sourceUrl = 'https://fixture.test/';
+	const selection = { runId: 'fixture', checkId: 'navigation:/', sourceUrl, section: 'header' };
+	let presses = 0, captures = 0, allowSave = true;
+	await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: route.request().url() === sourceUrl
+		? '<header><a href="/next/">Next</a></header><h1>Start</h1>'
+		: '<title>Next</title><h1>Next</h1>' }));
+	const original = page.screenshot.bind(page);
+	page.screenshot = options => ++captures === 1 ? Promise.reject(Error('timeout')) : original(options);
+	const navigate = navigationAdapter({ parallelLinks: true, deferNavigation() {}, request: {},
+		isSignInPage: async () => false, save: async bytes => bytes && allowSave ? 'receipt' : undefined,
+		browser: { engine: 'firefox', inScope: () => true, interact: fn => fn(), settle: async () => {},
+			activate: async link => { presses++; await link.click(); } } });
+	const run = () => navigate(selection, { page, deadline: Date.now() + 30000, signal: new AbortController().signal });
+	await page.goto(sourceUrl);
+	await page.locator('a').evaluate(a => a.onclick = e => e.preventDefault());
+	const stayed = await run();
+	assert.equal(stayed.verdict, 'inconclusive');
+	assert.equal(stayed.controls[0].actual, undefined);
+	assert.equal(captures, 0);
+	await page.goto(sourceUrl);
+	const arrived = await run();
+	assert.equal(arrived.verdict, 'passed');
+	assert.equal(arrived.artifactId, 'receipt');
+	assert.equal(captures, 2);
+	assert.equal(presses, 2);
+	await page.goto(sourceUrl);
+	allowSave = false;
+	const missing = await run();
+	assert.equal(missing.verdict, 'inconclusive');
+	assert.match(missing.reason, /screenshot/);
+	assert.equal(presses, 3);
+});
+
 test('a late main document after click timeout keeps its own status, heading and evidence with one press', async t => {
 	const { outcome, shots } = await fixture(t, 'late');
 	assert.equal(outcome.verdict, 'passed');
@@ -106,6 +146,13 @@ test('a late main document after click timeout keeps its own status, heading and
 	assert.equal(outcome.status, 200);
 	assert.equal(outcome.heading, 'Solutions');
 	assert.equal(outcome.artifactId, 'shot-1');
+	assert.deepEqual(shots, [0, 1]);
+});
+
+test('Firefox waits for a delayed visible heading without another activation', async t => {
+	const { outcome, shots } = await fixture(t, 'delayed heading');
+	assert.equal(outcome.verdict, 'passed', JSON.stringify(outcome));
+	assert.equal(outcome.heading, 'Solutions');
 	assert.deepEqual(shots, [0, 1]);
 });
 

@@ -160,7 +160,8 @@ export function buildReport({ session, findings, dismissed, coverage, limitation
 		summary: (loaded && coverage.selectedTools && checkedSummary(adaptive?.plan?.scenarios, sorted, coverage, limitations))
 			|| refined.summary || deterministicSummary({ target: session.targetUrl, findings: sorted, coverage, verdict }),
 		covered,
-		notCovered: limitations.map(item => item.message),
+		notCovered: [...new Set([...limitations.map(item => item.message),
+			...(adaptive?.selections ?? []).filter(row => row.gap).map(row => row.title + ': ' + row.reason)])],
 		recommendations: refined.recommendations?.length ? refined.recommendations : sorted.slice(0, 6).map(item => `[${item.severity}] ${item.title}`),
 		targetUrl: session.targetUrl,
 		findings: sorted.length,
@@ -168,6 +169,7 @@ export function buildReport({ session, findings, dismissed, coverage, limitation
 		runtimeIdentity: runtime,
 		qaEngine: {
 			version: 2,
+			selectedCoverage: adaptive?.selections ?? [],
 			coverage,
 			models: {
 				reasoner: { model: models.state.reasoner.model, used: models.state.reasoner.calls > 0, calls: models.state.reasoner.calls, failures: models.state.reasoner.failures, tokens: models.state.reasoner.inputTokens + models.state.reasoner.outputTokens, enabled: models.state.reasoner.enabled, lastError: models.state.reasoner.lastError },

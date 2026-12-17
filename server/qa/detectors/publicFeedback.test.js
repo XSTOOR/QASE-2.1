@@ -76,6 +76,16 @@ test('a delayed public dialog is matched after reload before a single timing rec
 	assert.match(r.timings.join(' '), /repeat without screenshots/);
 });
 
+test('a late dialog panel must be ready with its original button before the timing recheck', async t => {
+	const { run, actions } = await setup(t, n => dialog({ slow: n === 1 }) + (n === 1 ? '' :
+		'<script>const original=panel;original.remove();setTimeout(()=>document.body.append(original),1850)</script>'));
+	const r = await run();
+	assert.equal(actions.length, 2);
+	assert.equal(r.tested, 1);
+	assert.equal(r.timingGap, undefined);
+	assert.match(r.timings.join(' '), /repeat without screenshots/);
+});
+
 for (const mode of ['once', 'twice', 'different dialog', 'form', 'mixed']) test('public dialog timing with telemetry: ' + mode, async t => {
 	const { run, actions } = await setup(t, n => dialog({ slow: n === 1 || mode === 'twice',
 		label: n > 1 && mode === 'different dialog' ? 'New dialog' : 'Details', form: mode === 'form' }),
@@ -123,6 +133,18 @@ test('public tabs agree on a late disclosure before partitioning the first click
 		} });
 	assert.equal(r.tested, 7);
 	assert.deepEqual(actions.sort(), ['News', 'Option 0', 'Option 1', 'Option 2', 'Option 3', 'Option 4', 'Option 5']);
+});
+
+for (const mixed of [false, true]) test('theme toggle runs once per public route, mixed blocked requests: ' + mixed, async t => {
+	const { run, actions } = await setup(t, () => `<body data-theme="dark" style="color:white;background:black">
+		<button type="button" id="toggle" aria-label="Toggle color theme">Switch</button>
+		<script>toggle.onclick = () => {document.body.dataset.theme='light';document.body.style='color:black;background:white'};</script>`, { mixed });
+	const first = await run('/');
+	assert.equal(first.tested, 1);
+	assert.equal(Boolean(first.timingGap), mixed);
+	assert.equal((await run('/about/')).tested, 1);
+	assert.equal((await run('/about/')).tested, 0);
+	assert.deepEqual(actions, ['Switch', 'Switch']);
 });
 
 test('a proven shared dialog remains in scope on another page without replacing new controls', async t => {

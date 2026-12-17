@@ -288,6 +288,23 @@ test('keyboard counts reachable navigation links only once and respects a skip l
 	assert.ok(!bypass.candidates.some(c => c.detector === 'keyboard.no_skip_link'));
 });
 
+test('a short Firefox slice gives every unstarted link to the worker queue with no foreground activation', async () => {
+	const { args } = harness();
+	const links = Array.from({ length: 6 }, (_, index) => ({ section: 'header', label: 'Test ' + index,
+		fullLabel: 'Test ' + index, href: 'https://fixture.test/' + index, index }));
+	const jobs = [];
+	const page = { url: args.page.url, evaluate: async () => ({ links }) };
+	const navigate = navigationAdapter({ browser: { engine: 'firefox' }, request: {}, parallelLinks: true,
+		deferNavigation: job => jobs.push(job) });
+	const selection = { runId: args.session.id, checkId: args.checkId, sourceUrl: page.url(), section: 'header' };
+	const result = await navigate(selection, { page, deadline: Date.now() + 5000, signal: new AbortController().signal });
+	assert.equal(result.controls.length, 0);
+	assert.equal(result.remaining, links.length);
+	assert.equal(result.verdict, 'inconclusive');
+	assert.equal(jobs.length, 1);
+	assert.deepEqual(jobs[0].pending.map(i => i.index), [0, 1, 2, 3, 4, 5]);
+});
+
 test('a timeout on the first activation queues only untouched links from the same selection', async () => {
 	const { args } = harness();
 	const links = Array.from({ length: 6 }, (_, index) => ({ section: 'header', label: 'Test ' + index,
@@ -349,6 +366,28 @@ test('public navigation borrows released slots within the tab limit and never du
 	assert.deepEqual(pressed.sort((a, b) => a - b), links.map(link => link.index));
 });
 
+test('Firefox workers reload and recheck each source and retire tabs after page-local state', async () => {
+	const { args } = harness();
+	const selection = { sourceUrl: 'https://fixture.test/', runId: args.session.id, checkId: args.checkId };
+	const links = [0,1,2].map(index => ({ index, label: 'Page ' + index, href: selection.sourceUrl + index }));
+	const check = { id: selection.checkId, page: selection.sourceUrl, unit: 'navigation', state: 'inconclusive', navigation: selection };
+	let opens = 0, closes = 0, loads = 0;
+	const browser = { engine: 'firefox', inScope: () => true, openPage: async () => {
+		opens++;
+		return { page: { url: () => selection.sourceUrl, isClosed: () => false, close: async () => { closes++; },
+			evaluate: async (_, arg) => arg?.inventory ? { links } : loads === 1 } };
+	}, goto: async () => { loads++; return { ok: () => true }; } };
+	const pressed = [];
+	const job = { selection, check, pending: [...links], isSignInPage: async () => false, snapshot: () => ({}),
+		follow: async link => { pressed.push(link.index); return { actual: '/' + link.index }; }, record() {} };
+	await finishNavigation({ jobs: [job], browser, session: args.session, deadline: Date.now() + 6000,
+		parallel: 1, capacity: () => 1, update: async () => {} });
+	assert.deepEqual(pressed, [0,1,2]);
+	assert.equal(loads, 3);
+	assert.equal(opens, 2);
+	assert.equal(closes, 2);
+});
+
 test('a failed source restore yields to other links and retries only once across drains', async () => {
 	const { args } = harness();
 	const selection = { sourceUrl: 'https://fixture.test/', runId: args.session.id, checkId: args.checkId };
@@ -382,7 +421,11 @@ test('a timeout after dispatch never activates a deferred link twice', async () 
 	const browser = { openPage: async () => ({ page }), goto: async () => ({ ok: () => true }), inScope: () => true };
 	let attempts = 0, outcome;
 	const job = { selection, check, pending: [link], isSignInPage: async () => false, snapshot: () => outcome,
-		follow: async () => { attempts++; throw Error('click timeout'); },
+		follow: async (_link, _selection, { phase }) => {
+			phase('activation');
+			attempts++;
+			throw Error('click timeout https://fixture.test/path?token=private-value');
+		},
 		record: (_, result) => { outcome = result; } };
 	const options = { jobs: [job], browser, session: args.session, deadline: Date.now() + 10000, parallel: 2, update: async () => {} };
 	await finishNavigation(options);
@@ -390,6 +433,8 @@ test('a timeout after dispatch never activates a deferred link twice', async () 
 	assert.equal(attempts, 1);
 	assert.equal(outcome.verdict, 'inconclusive');
 	assert.match(outcome.reason, /not repeated/);
+	assert.match(outcome.reason, /activation \(timeout\)/);
+	assert.doesNotMatch(outcome.reason, /fixture|token|private-value/);
 });
 
 test('spare time continues the selected inventory with real, independently verified clicks', { timeout: 45000 }, async t => {

@@ -6,6 +6,8 @@
  * findings it produced, each with its screenshot.
  */
 
+import { selectedCoverage } from './qaSelectedCoverage.js';
+
 /** Plan and Results use the engine's saved scenario states, including live runs. */
 export const OUTCOME_LABEL = {
 	pending: 'Queued', running: 'Running', passed: 'Passed', failed: 'Failed', blocked: 'Blocked',
@@ -91,7 +93,16 @@ function duration(ms) {
  */
 export function renderResultsSummary(session, { document: doc = globalThis.document, onFinding, filter: initial, open = [] } = {}) {
 	const model = resultsSummaryModel(session);
-	if (!model.total) return undefined;
+	const saved = session.report?.qaEngine;
+	const recordedSelections = saved?.selectedCoverage;
+	const replayedSelections = saved && (!recordedSelections?.length || recordedSelections.some(row => row.id.startsWith('security_') && !row.observations)) ? selectedCoverage({
+		selectedTests: session.selectedTests, scenarios: scenarioOutcomes(session).scenarios,
+		graph: saved.applicationGraph ?? session.hybrid?.graph, loaded: session.hybrid?.loaded,
+		findings: session.findings, titles: Object.fromEntries((recordedSelections ?? []).map(row => [row.id, row.title.replace(/^Security · /, '')]))
+	}) : [];
+	const selections = recordedSelections?.length ? recordedSelections.map(row =>
+		replayedSelections.find(replayed => replayed.id === row.id && replayed.observations) ?? row) : replayedSelections;
+	if (!model.total && !selections.length) return undefined;
 	const create = (tag, className, text) => {
 		const node = doc.createElement(tag);
 		if (className) node.className = className;
@@ -103,6 +114,52 @@ export function renderResultsSummary(session, { document: doc = globalThis.docum
 	const head = create('div', 'rs-head');
 	head.append(create('h3', '', 'Results summary'), create('span', 'rs-total', `${model.total} checks`));
 	card.append(head);
+	if (selections.length) {
+		const panel = create('details', 'rs-selections');
+		const absent = selections.filter(row => row.status === 'No target').length;
+		const gaps = selections.filter(row => row.gap && row.status !== 'No target').length;
+		const labels = ['Selected tests (' + selections.length + ')'];
+		if (absent) labels.push(absent + ' with no target');
+		if (gaps) labels.push(gaps + ' incomplete');
+		panel.append(create('summary', 'rs-label', labels.join(' · ')));
+		for (const selection of selections) {
+			const entry = create('div', 'rs-selection');
+			entry.dataset.testId = selection.id;
+			entry.append(create('strong', '', selection.title + ' — ' + selection.status),
+				create('p', 'rs-meta', selection.reason));
+			if (selection.observations?.length) {
+				const outcomes = create('ul', 'rs-security-outcomes');
+				for (const observation of selection.observations) {
+					const item = create('li');
+					item.append(create('strong', '', observation.title + ' — ' + observation.status),
+						create('p', 'rs-meta', observation.reason));
+					appendRelatedChecks(item, observation.checkIds);
+					outcomes.append(item);
+				}
+				entry.append(outcomes);
+			}
+			appendRelatedChecks(entry, selection.checkIds);
+			panel.append(entry);
+		}
+		card.append(panel);
+	}
+	if (!model.total) return card;
+
+	function appendRelatedChecks(parent, ids) {
+		const checks = model.checks.filter(item => ids.includes(item.id));
+		if (!checks.length) return;
+		const links = create('details', 'rs-selection-links');
+		links.append(create('summary', 'qe-link', 'Related checks (' + checks.length + ')'));
+		for (const check of checks) {
+			const control = create('button', 'qe-link', check.title + ' · ' + OUTCOME_LABEL[check.outcome]);
+			control.type = 'button';
+			control.onclick = () => showCheck(check);
+			const line = create('div');
+			line.append(control);
+			links.append(line);
+		}
+		parent.append(links);
+	}
 
 	const shown = OUTCOME_ORDER.filter(key => model.counts[key] > 0);
 	let filter = shown.includes(initial) ? initial : shown[0];
@@ -133,14 +190,7 @@ export function renderResultsSummary(session, { document: doc = globalThis.docum
 			const openCheck = create('button', 'qe-link', check.title);
 			openCheck.type = 'button';
 			openCheck.dataset.checkId = check.id;
-			openCheck.onclick = () => {
-				filter = 'inconclusive';
-				draw();
-				const entry = [...list.children].find(item => item.dataset.checkId === check.id);
-				entry.querySelector('details').open = true;
-				entry.querySelector('summary').focus();
-				entry.scrollIntoView({ block: 'nearest' });
-			};
+			openCheck.onclick = () => showCheck(check);
 			const line = create('div', 'rs-meta');
 			line.append(openCheck);
 			if (check.reason) line.append(doc.createTextNode(' · ' + check.reason));
@@ -246,6 +296,15 @@ export function renderResultsSummary(session, { document: doc = globalThis.docum
 		details.append(body);
 		item.append(details);
 		return item;
+	}
+
+	function showCheck(check) {
+		filter = check.outcome;
+		draw();
+		const entry = [...list.children].find(item => item.dataset.checkId === check.id);
+		entry.querySelector('details').open = true;
+		entry.querySelector('summary').focus();
+		entry.scrollIntoView({ block: 'nearest' });
 	}
 
 	function draw() {

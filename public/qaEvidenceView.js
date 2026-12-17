@@ -360,7 +360,7 @@ function presentPlan(root, session, { error, retry, onFindings }) {
 		const callout = create('section', 'qp-gaps');
 		callout.append(create('h3', '', `Not covered (${gaps.length})`));
 		const items = create('ul');
-		for (const gap of gaps.slice(0, 6)) items.append(create('li', '', gap));
+		for (const gap of gaps) items.append(create('li', '', gap));
 		callout.append(items);
 		plan.append(callout);
 	}

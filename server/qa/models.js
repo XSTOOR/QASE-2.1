@@ -104,7 +104,7 @@ export function parseModelJson(text) {
  * Creates the per-run model layer. `state` is persisted run state; usage
  * survives restarts so budgets stay honest across a resume.
  */
-export function createQaModels({ settings = qaModelSettings(), state = {}, fetchImpl = fetch, onUsage, log = () => {}, onOutage = () => {}, now = Date.now } = {}) {
+export function createQaModels({ settings = qaModelSettings(), state = {}, fetchImpl = fetch, onUsage, log = () => {}, onOutage = () => {}, now = Date.now, reservedCalls = () => 0 } = {}) {
 	state.reasoner ??= { model: settings.reasoner.model, calls: 0, failures: 0, inputTokens: 0, outputTokens: 0 };
 	state.jev ??= { model: settings.jev.model, calls: 0, failures: 0, inputTokens: 0, outputTokens: 0 };
 	state.reasoner.enabled = settings.reasoner.enabled;
@@ -142,7 +142,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 	};
 
 	const reasonerAvailable = () => settings.reasoner.enabled && closed('reasoner') &&
-		state.reasoner.calls < settings.reasoner.maxCalls &&
+		state.reasoner.calls < settings.reasoner.maxCalls - reservedCalls() &&
 		state.reasoner.inputTokens + state.reasoner.outputTokens < settings.reasoner.maxTokens;
 	const jevAvailable = () => settings.jev.enabled && closed('jev') && state.jev.calls < settings.jev.maxCalls;
 	// Exploration actions stop before the triage reserve, so findings can always be verified.

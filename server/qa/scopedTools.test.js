@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkedSummary, refineWithReasoner } from './report.js';
 import { choosePageTool } from './pageTools.js';
+import { createQaModels, qaModelSettings } from './models.js';
 import { scopedRequest, scopedScenarios, scopedOutcome, standardChecks, prioritizePageTools } from './scopedTools.js';
 
 const url = 'https://fixture.test/';
@@ -86,6 +87,28 @@ test('reasoner priorities guide JEV without widening a saved plan or dictating i
 	const decision = await choosePageTool({ ...args, priorities: result.order });
 	assert.equal(decision.check.unit, 'forms');
 	assert.deepEqual(args.pending, before);
+});
+
+test('planning budgets for reasoning and rejects even parseable truncated or refused replies', async () => {
+	const { pending } = setup();
+	const order = ['layout', 'scroll', 'forms'];
+	for (const [finish_reason, refusal, valid] of [['length', null, false], ['stop', 'refused', false], ['stop', null, true]]) {
+		const requests = [];
+		const models = createQaModels({
+			settings: qaModelSettings({ QASE_API_KEY: 'fixture', QASE_REASONER_MODEL: 'z-ai/glm-5.2' }, {}),
+			async fetchImpl(url, init) {
+				requests.push(JSON.parse(init.body));
+				return Response.json({ choices: [{ finish_reason, message: { refusal, content: JSON.stringify({ order }) } }],
+					usage: { completion_tokens: 1100 } });
+			}
+		});
+		const priority = await prioritizePageTools(pending, models);
+		assert.equal(priority.source, valid ? 'reasoner' : 'deterministic');
+		assert.deepEqual(priority.order, valid ? order : pending.map(item => item.unit));
+		assert.equal(requests.length, 1);
+		assert.ok(requests[0].max_tokens >= 1100 && requests[0].max_tokens <= 2500);
+		assert.equal(models.state.reasoner.outputTokens, 1100);
+	}
 });
 
 test('unavailable, incomplete, invented or duplicated priorities retain the original order', async () => {

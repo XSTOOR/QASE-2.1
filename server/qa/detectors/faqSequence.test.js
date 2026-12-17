@@ -15,12 +15,22 @@ async function sequence(t, mode) {
 		<button type="button" id="q${n}" ${aria ? `aria-controls="a${n}" aria-expanded="false"` : ''}>Question ${n}</button>
 		<p id="a${n}" hidden ${aria ? `role="region" aria-labelledby="q${n}"` : ''}>Private answer ${n}</p>
 	</div>`;
+	const timing = mode.startsWith('timing');
 	const reload = () => page.setContent(`<section>${entry(1)}${entry(2)}${entry(3)}</section>
+		${timing ? '<style>@keyframes reveal {from{opacity:.3}to{opacity:1}} button.active {animation:reveal 800ms linear}</style>' : ''}
 		<script>
 			document.querySelectorAll('button').forEach(button => button.onclick = () => {
 				window.mark(button.id, ${++loads});
 				const answer = button.nextElementSibling;
 				answer.hidden = !answer.hidden;
+				if (${timing}) {
+					button.classList.add('active');
+					if (${loads === 1}) setTimeout(() => {
+						const end = performance.now() + 285;
+						while (performance.now() < end) {}
+					}, 175);
+					if (${mode === 'timing changed' && loads === 2} && button.id === 'q1') document.querySelector('#a2').textContent = 'Changed';
+				}
 				if (${aria}) button.setAttribute('aria-expanded', String(!answer.hidden));
 				if (button.id !== 'q1') return;
 				if (${mode === 'changed'}) document.querySelector('#a2').textContent = 'Changed';
@@ -49,6 +59,18 @@ async function sequence(t, mode) {
 	});
 	assert.doesNotMatch(JSON.stringify(result), /Private answer/);
 	return { clicks, loads, result };
+}
+
+for (const mode of ['timing', 'timing changed']) {
+	test('screenshot-free repeats keep only verified FAQ siblings on a clean document: ' + mode, async t => {
+		const { clicks, result } = await sequence(t, mode);
+		const second = mode === 'timing' ? 2 : 3;
+		assert.deepEqual(clicks, [['q1', 1], ['q2', 1], ['q3', 1], ['q1', 2], ['q2', second], ['q3', second]]);
+		assert.equal(result.tested, 3);
+		assert.equal(result.timingGap, undefined);
+		assert.equal(result.timings.filter(line => line.includes('repeat without screenshots')).length, 3);
+		assert.deepEqual(result.filmstrips.map(f => f.frames.length), [3, 3, 3]);
+	});
 }
 
 for (const mode of ['plain', 'linked', 'analytics']) {

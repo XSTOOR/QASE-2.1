@@ -65,7 +65,9 @@ async function stableDestination(page, href) {
 		const heading = document.querySelector('h1,[role=heading]');
 		if (document.readyState === 'loading' || !document.title.trim() || !heading?.getClientRects().length
 			|| !heading.innerText.trim() || document.querySelector('meta[http-equiv="refresh" i]')) return;
-		return JSON.stringify([location.href, performance.timeOrigin, document.title, heading.innerText]);
+		return { identity: JSON.stringify([location.href, performance.timeOrigin, document.title, heading.innerText]),
+			heading: getComputedStyle(heading).visibility === 'visible' && heading.checkVisibility?.({ opacityProperty: true })
+				? heading.innerText : undefined };
 	});
 	try {
 		if (page.url() !== href) return false;
@@ -73,7 +75,8 @@ async function stableDestination(page, href) {
 		const before = await sample();
 		if (!before) return false;
 		await page.waitForTimeout(550);
-		return page.url() === href && await sample() === before;
+		const after = page.url() === href && await sample();
+		return after?.identity === before.identity && { heading: before.heading && after.heading };
 	} catch { return false; }
 }
 
@@ -112,8 +115,21 @@ async function waitForArrival(page, pending, href, { deadline, signal, current }
 }
 
 // A scoped browser adapter. JEV sees section counts, never the user's goal or page content.
-export function navigationAdapter({ browser, save, request, isSignInPage, dialogProof, visitedLinks, deferNavigation }) {
-	async function follow(first, selection, { page, deadline, signal, current = () => true, inventory }) {
+// Browser messages can contain cookies, query parameters or private page
+// text. Keep only a bounded category and the last stage actually reached.
+function navigationError(error) {
+	const message = String(error?.message ?? '');
+	if (error?.name === 'TimeoutError' || /timed?\s*out|timeout/i.test(message)) return 'timeout';
+	if (/target .*closed|page closed|context .*closed/i.test(message)) return 'tab closed';
+	if (/element .*detached|not attached/i.test(message)) return 'control detached';
+	if (/execution context was destroyed|navigation interrupted/i.test(message)) return 'document changed';
+	if (/NS_ERROR_NET_EMPTY_RESPONSE|ERR_EMPTY_RESPONSE/.test(message)) return 'empty response';
+	if (/NS_ERROR|net::ERR_|connection reset/i.test(message)) return 'network error';
+	return 'browser error';
+}
+
+export function navigationAdapter({ browser, save, request, isSignInPage, dialogProof, visitedLinks, deferNavigation, parallelLinks }) {
+	async function follow(first, selection, { page, deadline, signal, current = () => true, inventory, phase }) {
 		const { sourceUrl, runId, checkId } = selection;
 		const unresolved = reason => ({ runId, checkId, verdict: 'inconclusive', reason });
 		if (!first || page.url() !== sourceUrl || !browser.inScope(first.href)) return unresolved('The selected link changed before the click.');
@@ -142,7 +158,8 @@ export function navigationAdapter({ browser, save, request, isSignInPage, dialog
 			const teaser = text(heading.nextElementSibling);
 			return { card, teaser: teaser.length <= 400 && expected.text.includes(teaser) ? teaser : undefined };
 		},
-			{ href: first.href, text: first.fullLabel ?? first.label }, { timeout: 1500 }).catch(() => false);
+			{ href: first.href, text: first.fullLabel ?? first.label },
+			{ timeout: Math.max(1, Math.min(browser.engine === 'firefox' ? 3500 : 1500, deadline - Date.now())) }).catch(() => false);
 		if (!source) {
 			// A late widget can insert anchors *after* the restore scan. Rebind
 			// once, before dispatch only, and require unique identities on both sides.
@@ -151,7 +168,7 @@ export function navigationAdapter({ browser, save, request, isSignInPage, dialog
 				const fresh = await page.evaluate(navigationSections, { inventory: true });
 				const rebound = restoredAnchor(first, inventory, fresh, true);
 				if (rebound && active()) {
-					const result = await follow(rebound, selection, { page, deadline, signal, current });
+					const result = await follow(rebound, selection, { page, deadline, signal, current, phase });
 					return { ...result, currentIndex: rebound.currentIndex };
 				}
 			}
@@ -175,21 +192,28 @@ export function navigationAdapter({ browser, save, request, isSignInPage, dialog
 			if (response.request() === pending.request) pending.responded = true;
 			else pending.ambiguous = true;
 		};
-		let recovered = false;
+		let recovered = false, stable;
 		page.on('request', track);
 		page.on('response', observe);
 		try {
 			signal.throwIfAborted();
 			if (!current() || Date.now() >= deadline || page.url() !== sourceUrl) return unresolved('The selection changed before activation.');
 			try {
-				await browser.interact(() => browser.activate(link, { timeout: Math.max(1, Math.min(5000, deadline - Date.now())) }));
+				phase?.('activation');
+				const clickBudget = browser.engine === 'firefox' && deferNavigation ? 10000 : 5000;
+				await browser.interact(() => browser.activate(link, { timeout: Math.max(1, Math.min(clickBudget, deadline - Date.now())) }));
 			} catch (error) {
 				if (error?.name !== 'TimeoutError' || !pending.request || pending.ambiguous
 					|| !await waitForArrival(page, pending, first.href, { deadline, signal, current })) throw error;
 				recovered = true;
 			}
-			if (!deferNavigation || !responses.has(first.href) || !await stableDestination(page, first.href))
-				await browser.settle(page, { quietMs: 600 });
+			phase?.('destination load');
+			// Firefox may return from the press while its main request is
+			// still pending. Observe only that request; never issue a new one.
+			if (!recovered && browser.engine === 'firefox' && page.url() === sourceUrl && pending.request && !pending.ambiguous)
+				recovered = await waitForArrival(page, pending, first.href, { deadline, signal, current });
+			if (deferNavigation && responses.has(first.href)) stable = await stableDestination(page, first.href);
+			if (!stable) await browser.settle(page, { quietMs: 600 });
 		} finally {
 			page.off('request', track);
 			page.off('response', observe);
@@ -200,22 +224,40 @@ export function navigationAdapter({ browser, save, request, isSignInPage, dialog
 		const destination = new URL(page.url());
 		if (destination.origin !== new URL(sourceUrl).origin || !browser.inScope(destination.href)
 			|| destination.username || destination.password || await isSignInPage(page)) return unresolved('A sign-in or scope boundary prevented verification.');
+		phase?.('destination verification');
 		const actual = destination.pathname;
+		if (actual === new URL(sourceUrl).pathname)
+			return unresolved('The browser stayed on the source path. No new destination was confirmed. The click was not repeated.');
 		const status = responses.get(destination.href.split('#')[0]);
-		const heading = await page.locator('h1:visible, [role=heading]:visible').first().innerText({ timeout: 1000 }).catch(() => '');
-		const title = (await page.title()).trim().slice(0, 200);
+		// A busy Firefox tab can spend more than a second resolving even a
+		// visible heading. Reuse the two matching samples on the exact same
+		// destination, otherwise wait for the heading without replaying the click.
+		const firefox = browser.engine === 'firefox' && deferNavigation;
+		const measured = firefox && destination.href === first.href && stable?.heading;
+		const timeout = Math.max(1, Math.min(firefox ? 4000 : 1000, deadline - Date.now()));
+		const [heading, rawTitle] = await Promise.all([
+			measured || page.locator('h1:visible, [role=heading]:visible').first().innerText({ timeout }).catch(() => ''),
+			page.title()
+		]);
+		const title = rawTitle.trim().slice(0, 200);
 		if (page.url() !== destination.href) return unresolved('The destination changed during verification.');
 		const observed = { runId, checkId, label: first.label, expected, actual, status, heading: heading.trim().slice(0, 160), title };
 		signal.throwIfAborted();
-		const shot = await page.screenshot({ type: 'jpeg', quality: 70, timeout: 3000 }).catch(() => undefined);
+		phase?.('evidence capture');
+		const capture = () => page.screenshot({ type: 'jpeg', quality: 70,
+			timeout: Math.max(1, Math.floor(Math.min(3000, deadline - Date.now()))) }).catch(() => undefined);
+		let shot = await capture();
+		if (!shot && firefox && !signal.aborted && current() && deadline - Date.now() > 1000 && page.url() === destination.href
+			&& await page.title().catch(() => undefined) === rawTitle) shot = await capture();
 		signal.throwIfAborted();
 		if (!current() || page.url() !== destination.href) return unresolved('The destination changed during capture.');
 		const artifactId = await save(shot, 'Navigation · ' + first.label, { checkId, controlIndex: first.index });
-		const reached = actual !== new URL(sourceUrl).pathname && status >= 200 && status < 300 && heading.trim();
+		const reached = status >= 200 && status < 300 && heading.trim();
 		const matchesLabel = corroborates(first.fullLabel ?? first.label, heading, title, actual);
 		let verdict = 'inconclusive';
 		let reason;
 		if (!reached) reason = 'Could not confirm a new document with a visible heading.';
+		else if (parallelLinks && !artifactId) reason = 'The destination opened, but its screenshot could not be saved.';
 		else if (request.expected) verdict = actual === expected ? 'passed' : 'failed';
 		else if (actual !== expected || destination.search || destination.hash || responses.size > 1) reason = 'The link redirected. An explicit expected path is needed to verify this destination.';
 		else if (!matchesLabel) {
@@ -331,6 +373,17 @@ export function navigationAdapter({ browser, save, request, isSignInPage, dialog
 			});
 		};
 		options.onProgress?.(snapshot());
+		const queue = pending => deferNavigation({ selection, pending, inventory: truncated ? undefined : links,
+			snapshot, record, follow, isSignInPage, dialogProof });
+		// A short page slice can expire inside the very first click. Hand
+		// the unstarted inventory to the run's navigation workers instead.
+		// Each worker still reloads, rebinds and verifies its own control.
+		const parallel = parallelLinks && deferNavigation && !request.label && links.length > 4;
+		if (parallel && deadline - Date.now() < 15000) {
+			signal.throwIfAborted();
+			if (page.url() === sourceUrl && Date.now() < deadline) queue(links.slice());
+			return snapshot();
+		}
 		for (const link of links) {
 			signal.throwIfAborted();
 			if (Date.now() >= deadline || (controls.length && deadline - Date.now() < 1000)) break;
@@ -342,24 +395,26 @@ export function navigationAdapter({ browser, save, request, isSignInPage, dialog
 				signal.throwIfAborted();
 				const dialog = await dialogProof?.(page);
 				if (dialog) return { ...snapshot(), outcome: dialog };
+				if (parallel) queue(links.slice(1));
 				attempted = true;
 				result = await follow(link, selection, { ...options, inventory: truncated ? undefined : links });
 			} catch (error) {
 				signal.throwIfAborted();
 				if (Date.now() >= deadline || (error?.name === 'TimeoutError' && deadline - Date.now() < 100)) break;
 				interrupted = attempted;
-				result = unresolved(attempted ? 'The link outcome could not be verified. The action was not repeated.'
-					: 'The source could not be restored before the click.');
+				result = unresolved((attempted ? 'The link outcome could not be verified. The action was not repeated.'
+					: 'The source could not be restored before the click.') + ' Cause: ' + navigationError(error) + '.');
 			}
 			record(link, result);
 			options.onProgress?.(snapshot());
+			if (parallel) break;
 			// In a mixed run leave room for the other tools. Only the unclicked
 			// inventory from this JEV decision can use spare execution time.
 			// A failed first link must not consume the whole page budget.
 			// The untouched tail still requires a fresh source and all scope checks.
 			if (deferNavigation && !request.label && links.length > 4 && controls.length === 1
-				&& (result.actual || interrupted)) {
-				deferNavigation({ selection, pending: links.slice(1), inventory: truncated ? undefined : links, snapshot, record, follow, isSignInPage, dialogProof });
+				&& (result.actual || interrupted || browser.engine === 'firefox')) {
+				queue(links.slice(1));
 				break;
 			}
 		}
@@ -395,7 +450,20 @@ export async function finishNavigation({ jobs, session, browser, signal, paralle
 	// Only public batches offer elastic capacity. Keep ordinary drains at
 	// three tabs, and leave the document-load semaphore in the browser intact.
 	const workers = Math.min(capacity ? 5 : 3, parallel, pending.length);
+	// Reuse a worker tab only for public, same-profile Firefox links. Each
+	// control still requires a fresh source response and a fresh DOM match.
+	// Drop the tab on failure, page-local state or a change in origin.
+	const reuseTabs = browser.engine === 'firefox' && capacity && !browser.plan?.remote
+		&& !session.qaAuth?.authorized && !session.allowTestWrites && !session.hybrid?.signedIn;
 	async function worker(slot) {
+		const tab = {};
+		try {
+			await processLinks(slot, tab);
+		} finally {
+			await tab.idle?.page.close().catch(() => {});
+		}
+	}
+	async function processLinks(slot, workerTab) {
 		while (pending.length && !stop.aborted && deadline - Date.now() > 1000 && takeMore()) {
 			const now = Date.now();
 			if ((slot && now < slowUntil) || (slot >= 2 && now < pressureUntil)
@@ -417,14 +485,21 @@ export async function finishNavigation({ jobs, session, browser, signal, paralle
 			const pendingIndex = job.pending.indexOf(link);
 			if (pendingIndex < 0) continue;
 			job.pending.splice(pendingIndex, 1);
-			let page, result, dispatched = false;
+			let page, result, dispatched = false, stage = 'source restore';
 			const started = Date.now();
 			const close = () => page?.close().catch(() => {});
 			try {
-				({ page } = await browser.openPage(profile));
+				const tab = workerTab.idle;
+				workerTab.idle = undefined;
+				if (tab && tab.profile === profile && tab.origin === new URL(sourceUrl).origin && !tab.page.isClosed()) {
+					page = tab.page;
+				} else {
+					await tab?.page.close().catch(() => {});
+					({ page } = await browser.openPage(profile));
+				}
 				stop.addEventListener('abort', close, { once: true });
 				if (!current()) continue;
-				const restore = () => browser.goto(page, sourceUrl, undefined, { restoringLinks: true, timeoutMs: Math.max(1, Math.min(10000, deadline - Date.now())) });
+				const restore = () => browser.goto(page, sourceUrl, undefined, { restoringLinks: true, timeoutMs: Math.max(1, Math.min(reuseTabs ? 15000 : 10000, deadline - Date.now())) });
 				let response;
 				try { response = await restore(); }
 				catch (error) {
@@ -449,17 +524,25 @@ export async function finishNavigation({ jobs, session, browser, signal, paralle
 						anchor = page.url() === sourceUrl && !await job.isSignInPage(page) && !await job.dialogProof?.(page, checkId) && await restoreAnchor();
 					}
 					dispatched = Boolean(anchor && current());
-					result = dispatched ? await job.follow(anchor, selection, { page, deadline, signal: stop, current, inventory: job.inventory })
+					stage = 'link validation';
+					result = dispatched ? await job.follow(anchor, selection, { page, deadline, signal: stop, current, inventory: job.inventory,
+						phase: value => { stage = value; } })
 						: { verdict: 'inconclusive', reason: 'The original link changed before activation.' };
 					if (dispatched && anchor.currentIndex !== undefined) result = { currentIndex: anchor.currentIndex, ...result };
 				}
-			} catch {
-				result = { verdict: 'inconclusive', reason: dispatched
-					? 'Activation started but the destination could not be verified. The click was not repeated.'
-					: 'The source page could not be restored and checked before activation.' };
+			} catch (error) {
+				const cause = navigationError(error);
+				if (reuseTabs && dispatched && cause === 'timeout') pressureUntil = Date.now() + 5000;
+				result = { verdict: 'inconclusive', reason: (dispatched
+					? 'The destination could not be verified. The click was not repeated.'
+					: 'The source page could not be restored and checked before activation.')
+					+ ' Stopped during ' + stage + ' (' + cause + ').' };
 			} finally {
 				stop.removeEventListener('abort', close);
-				await close();
+				if (reuseTabs && result?.actual && current() && pending.length && takeMore()
+					&& await page.evaluate(() => !window.name && !sessionStorage.length && !window.opener).catch(() => false)) {
+					workerTab.idle = { page, profile, origin: new URL(sourceUrl).origin };
+				} else await close();
 			}
 			if (!current()) continue;
 			job.record(link, result);

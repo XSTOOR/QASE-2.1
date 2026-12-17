@@ -55,6 +55,8 @@ import { createPlan, scenariosFromGraph, scenariosByPage, proposeJourneys, fallb
 import { capabilityCoverage, summarizeCoverage } from './capabilities.js';
 import { createRouter, ESCALATION_BAND } from './router.js';
 import { evaluateCompletion } from './completionGate.js';
+import { selectedCoverage } from '../../public/qaSelectedCoverage.js';
+import { QA_STANDARD_TESTS } from '../qaTestCatalog.js';
 import { EXECUTORS } from './executors.js';
 import { clearBlockingDialogs, dismissOverlays } from './overlays.js';
 import { discoverViews, routeTemplate } from './uiCrawl.js';
@@ -105,6 +107,45 @@ const UNIT_FLOOR_MS = { explore: 45_000, interactions: 30_000, ui_map: 45_000, v
 const QUICK_UNITS = new Set(['media', 'keyboard', 'dom_idle', 'reduced_motion', 'dark_mode', 'websocket', 'hover']);
 const QUICK_GRACE_MS = 25_000;
 
+// Keep early screen reviews (including retries) out of the final review budget.
+// A single-call run can still plan. Release the last call when writing the report.
+export function reviewReserve(limit, phase) {
+	const available = Math.max(0, limit - 1);
+	if (phase === 'publish') return 0;
+	if (phase === 'triage') return limit >= 3 ? 1 : 0;
+	if (phase === 'review') return Math.min(2, available);
+	return Math.min(available, Math.max(3, Math.min(25, Math.floor(limit / 5))));
+}
+
+// A final drain can start after the initial one has already used most of
+// the execution window. Don't take another 88% of the review time then.
+export function navigationReviewMs(remaining) {
+	return Math.min(Math.max(0, remaining), Math.max(15000, Math.min(30000, remaining * 0.12)));
+}
+
+// Give the long page checks an early slot. A journey must not occupy the
+// only worker before the selected form, search or menu has even started.
+export function executionQueue(group) {
+	const rank = item => {
+		if (item.phase === 'page' && ['forms', 'search', 'interactions'].includes(item.unit)) return 0;
+		if (item.unit === 'explore') return 1;
+		return QUICK_UNITS.has(item.unit) ? 2 : 3;
+	};
+	return [...group].sort((a, b) => rank(a) - rank(b) || (a.order ?? 0) - (b.order ?? 0));
+}
+
+export function pageDeadline({ now, end, first, checks, share, remainingPages, parallel }) {
+	const base = first ? FIRST_PAGE_MIN_MS : PAGE_MIN_MS;
+	const inputs = checks.filter(item => ['forms', 'search'].includes(item.unit)).length;
+	const interactions = checks.some(item => item.unit === 'interactions');
+	const extra = interactions ? 45_000 : inputs ? 20_000 : 0;
+	const serial = parallel === 1 ? inputs * UNIT_FLOOR_MS.forms : 0;
+	const available = Math.max(0, end - now);
+	// Do not borrow the last useful slice from later pages for the bonus.
+	const bonus = Math.min(extra + serial, Math.max(0, available - base - remainingPages * PAGE_MIN_MS));
+	return Math.min(end, now + Math.max(base + bonus, share));
+}
+
 // A page can have a desktop and a phone pass. Each produces a summary,
 // one line per control and at most one repeat measurement per control.
 export function scenarioEvidence(unit, evidence, triggersPerPage, sanitize) {
@@ -138,7 +179,7 @@ const UNIT_LABEL = scenario => String(scenario.title ?? scenario.unit).replace(/
 // The standard public run has one decision stream. Keep it serial while
 // independent browser checks use other tabs on the SAME page. Finish all
 // active work before mapping another page or starting a timing measurement.
-export async function runPublicPage({ group, slots, deadline, stopped, run, select, drain, prepareDocument, queuedLinks }) {
+export async function runPublicPage({ group, slots, deadline, stopped, run, select, drain, prepareDocument, queuedLinks, firefox = false, priorities = [] }) {
 	const active = () => !stopped() && Date.now() < deadline;
 	let count = 0;
 	for (const check of group.filter(item => TIMING_UNITS.has(item.unit))) {
@@ -151,9 +192,9 @@ export async function runPublicPage({ group, slots, deadline, stopped, run, sele
 	const ample = deadline - Date.now() > QUICK_GRACE_MS * 2;
 	ordinary.sort((a, b) => ample ? Number(b.unit === 'interactions') - Number(a.unit === 'interactions')
 		: Number(QUICK_UNITS.has(b.unit)) - Number(QUICK_UNITS.has(a.unit)));
-	const workers = Math.min(2, slots - 1, ordinary.length);
+	const workers = Math.min(firefox && slots < 5 ? 1 : 2, slots - 1, ordinary.length);
 	// Reserve a document slot only for an explicitly paired read-only layout.
-	const pair = slots === 6 && prepareDocument && group.some(item => item.scoped && !item.sideEffects
+	const pair = (slots === 6 || (firefox && slots >= 4)) && prepareDocument && group.some(item => item.scoped && !item.sideEffects
 		&& item.unit === 'layout' && item.layoutScope === 'desktop-layout'
 		&& group.some(other => other.scoped && other.page === item.page && other.profile === 'mobile'
 			&& other.unit === 'layout' && other.layoutScope === 'mobile-layout' && !other.sideEffects));
@@ -161,14 +202,26 @@ export async function runPublicPage({ group, slots, deadline, stopped, run, sele
 		? Math.min(3, slots - 1 - workers - Number(Boolean(pair))) : 0;
 	let spareSlots = slots - 1 - workers - linkSlots;
 	let prepared;
-	const pending = () => group.filter(item => item.state === 'pending' && item.scoped);
-	let links, busy = true, decisionsDone = false;
+	// On Firefox the source restore and the interaction tabs can occupy the
+	// whole page slice. Load the phone while the initial decision uses the
+	// audited desktop tab, then give both phone checks the next turn.
+	const scheduled = group.filter(item => item.scoped);
+	if (firefox && scheduled.some(item => item.profile === 'mobile' && item.unit === 'scroll')) {
+		// If the reasoner prefers forms, prepare a separate clean layout
+		// document during validation. A form may change or close its tab.
+		const formsFirst = priorities.find(unit => ['forms', 'layout', 'scroll'].includes(unit)) === 'forms';
+		const rank = item => item.unit === 'navigation' ? 0 : item.profile === 'mobile' ? 1
+			: (formsFirst ? item.unit === 'forms' : ['layout', 'scroll'].includes(item.unit)) ? 2 : 3;
+		scheduled.sort((a, b) => rank(a) - rank(b));
+	}
+	const pending = () => scheduled.filter(item => item.state === 'pending');
+	let links, busy = true, reserveDocument = Boolean(pair);
 	// Start outstanding clicks as soon as the exclusive timing checks
 	// finish. A second selection can append work while the first drain runs.
 	// Keep one drain at a time so each link has exactly one owner.
 	function startLinks() {
 		if (!linkSlots || !busy || !active()) return;
-		const capacity = () => linkSlots + Math.max(0, spareSlots - (prepared || (pair && !decisionsDone) ? 1 : 0));
+		const capacity = () => linkSlots + Math.max(0, spareSlots - (prepared || reserveDocument ? 1 : 0));
 		const drainOnce = () => busy && active() ? drain(linkSlots, () => busy && active(), capacity) : undefined;
 		const previous = links;
 		links = Promise.allSettled([previous ? previous.then(([result]) => {
@@ -191,28 +244,53 @@ export async function runPublicPage({ group, slots, deadline, stopped, run, sele
 			// Leave one short slot per subsequent document, but let slow tools
 			// finish within the page budget rather than lose a completed action.
 			const left = deadline - now;
-			const slice = Math.max(pageCheckSlice(checks[0], decisionsLeft, left),
-				Math.min(55000, left - 10000 * (decisionsLeft.length - 1)));
+			const slice = firefox && decisionsLeft.length > 1
+				? Math.max(left / decisionsLeft.length, Math.min(35000, left - 15000 * (decisionsLeft.length - 1)))
+				: Math.max(pageCheckSlice(checks[0], decisionsLeft, left),
+					Math.min(55000, left - 10000 * (decisionsLeft.length - 1)));
 			// Overlap only document loading. Dialog handling, model turns and
 			// tool dispatch still wait for the preceding profile to finish.
 			const first = checks[0];
 			const opened = prepared?.check === first ? await prepared.ready : undefined;
 			if (!active()) return;
 			if (prepared?.check === first) prepared = undefined;
+			// Once only the phone document remains, the decision worker owns
+			// it. Outstanding links may use the spare slot immediately.
+			if (checks.every(item => item.profile === 'mobile') || (firefox && first.profile === 'mobile')) reserveDocument = false;
 			// Pipeline one same-page document in the reserved slot. No form
 			// actions, model proposals or navigation clicks run speculatively.
 			if (prepareDocument && !prepared && spareSlots > 0 && checks.every(item => !item.sideEffects && item.page === first.page)) {
 				const next = decisionsLeft[1];
 				const primaryNext = pair && next?.profile === 'primary' &&
 					((first.unit === 'navigation' && next.unit === 'forms') ||
-					(first.unit === 'forms' && next.unit === 'layout' && next.layoutScope === 'desktop-layout'));
+					(['navigation', 'forms'].includes(first.unit) && next.unit === 'layout' && next.layoutScope === 'desktop-layout'));
 				const mobileNext = first.unit === 'layout' && first.layoutScope === 'desktop-layout' && first.profile !== 'mobile'
 					&& checks.every(item => ['layout', 'scroll'].includes(item.unit))
 					&& next?.unit === 'layout' && next.profile === 'mobile' && next.layoutScope === 'mobile-layout';
-				if (primaryNext || mobileNext) prepared = { check: next, ready: prepareDocument(next).catch(() => undefined) };
+				const phoneFirst = firefox && pair && first.unit === 'navigation' && next?.profile === 'mobile' && next.unit === 'layout';
+				// The phone and desktop use different contexts. While JEV works
+				// through the phone checks, warm the next planned desktop page.
+				const desktopNext = firefox && pair && first.profile === 'mobile' && next?.profile === 'primary'
+					&& (next.unit === 'forms' || next.unit === 'layout');
+				if (primaryNext || mobileNext || phoneFirst || desktopNext) {
+					prepared = { check: next, ready: prepareDocument(next).catch(() => undefined) };
+				}
 			}
-			const ran = await select(first, Math.min(deadline, now + slice), opened);
+			const handoff = firefox && !prepared && !first.sideEffects && first.profile === 'primary'
+				? (check, document) => {
+					if (prepared || !active() || pending()[0] !== check || check.profile !== first.profile
+						|| check.sideEffects || check.page !== first.page || check.unit !== 'forms') return false;
+					prepared = { check, ready: Promise.resolve(document) };
+					return true;
+				} : undefined;
+			const ran = await select(first, Math.min(deadline, (firefox ? Date.now() : now) + slice), opened, handoff);
 			count += ran;
+			if (firefox && first.unit === 'navigation' && first.state === 'pending' && ran) {
+				// JEV can select a different desktop tool. The prepared phone
+				// still needs its turn before another desktop document loads.
+				scheduled.splice(scheduled.indexOf(first), 1);
+				scheduled.push(first);
+			}
 			if (checks.some(item => item.unit === 'navigation' && item.navigation)) startLinks();
 			if (pending().length >= checks.length) return;
 		}
@@ -227,7 +305,7 @@ export async function runPublicPage({ group, slots, deadline, stopped, run, sele
 		spareSlots++;
 	}
 	if (queuedLinks?.()) startLinks();
-	const results = await Promise.allSettled([decisions().then(() => { decisionsDone = true; return worker(); }), ...Array.from({ length: workers }, worker)]);
+	const results = await Promise.allSettled([decisions().then(() => { reserveDocument = false; return worker(); }), ...Array.from({ length: workers }, worker)]);
 	busy = false;
 	if (prepared) {
 		const unused = await prepared.ready;
@@ -384,7 +462,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		? undefined : scopedRequest(session, requestedWorkflow(session));
 	// Public local QA may use three foreground workers plus the existing three
 	// link workers. An explicit operator limit applies to the entire group.
-	const publicSlots = env.QASE_QA_PARALLEL ? options.parallel : 6;
+	let publicSlots = env.QASE_QA_PARALLEL ? options.parallel : 6;
 	const publicBatch = () => scoped?.standard && !state.signedIn && !session.qaAuth?.authorized
 		&& !browser.plan.remote && options.order === 'page' && publicSlots > 1;
 	if (scoped) {
@@ -462,7 +540,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		if (down) state.modelOutages = (state.modelOutages ?? 0) + 1;
 	};
 	const sayOutages = async () => { while (outageNotes.length) await say(outageNotes.shift(), { kind: 'qa-step' }).catch(() => {}); };
-	const baseModels = createQaModels({ settings, state: state.models, fetchImpl: modelFetch, onUsage: entry => usage.push(entry), log: line => console.warn(`[qa-engine] ${line}`), onOutage });
+	let finalReview = false;
+	const reservedCalls = () => reviewReserve(settings.reasoner.maxCalls,
+		finalReview && state.phase === 'execute' ? 'review' : state.phase);
+	const baseModels = createQaModels({ settings, reservedCalls, state: state.models, fetchImpl: modelFetch, onUsage: entry => usage.push(entry), log: line => console.warn(`[qa-engine] ${line}`), onOutage });
 	const router = createRouter({ models: baseModels, log: state.routing });
 	const models = router.models;
 	const flushUsage = async () => {
@@ -936,9 +1017,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			count++;
 		}
 		group = group.filter(entry => !TIMING_UNITS.has(entry.unit) && entry.state === 'pending');
-		// The journey first (it takes one slot for long), then the quick checks, then the slow ones:
-		// shortest first means the most checks finish when time is short.
-		const queue = [...group].sort((a, b) => (b.unit === 'explore') - (a.unit === 'explore') || QUICK_UNITS.has(b.unit) - QUICK_UNITS.has(a.unit) || (a.order ?? 0) - (b.order ?? 0));
+		const queue = executionQueue(group);
 		let journeyRunning = false;
 		const worker = async slot => {
 			for (;;) {
@@ -1041,11 +1120,11 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		} catch { /* A failed preload leaves the ordinary launch path available. */ }
 		await page.close().catch(() => {});
 	}
-	async function runScopedCheck(first, deadline, prepared) {
+	async function runScopedCheck(first, deadline, prepared, handoff) {
 		const profile = first.profile === 'mobile' ? VIEWPORTS.mobile : first.profile === 'desktop' ? VIEWPORTS.desktop : primary;
 		const pending = plan.scenarios.filter(item => !item.standardCheck && item.state === 'pending' && item.page === first.page
 			&& (item.profile ?? 'primary') === (first.profile ?? 'primary'));
-		let page, decision;
+		let page, decision, opened;
 		try {
 			try {
 				const fresh = prepared ?? auditedTab;
@@ -1054,7 +1133,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					&& !fresh.page.isClosed() && fresh.page.url() === fresh.url
 					&& fresh.document === await documentState(fresh.page);
 				if (fresh && !reusable) await fresh.page.close().catch(() => {});
-				const opened = reusable ? fresh : await openPage(first.page, { profile, dialogCheckId: first.id });
+				opened = reusable ? fresh : await openPage(first.page, { profile, dialogCheckId: first.id });
 				page = opened.page;
 				if (reusable) opened.log.dialog = await dialogProof(page, first.id);
 				noteViewport(profile);
@@ -1070,6 +1149,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 						onSelection: ({ tool, section, checkId }) => activityLog.note('JEV selected ' + tool, section + ' · ' + pathOf(first.page),
 							{ toolName: 'qa_' + tool, scenarioId: checkId }),
 						adapters: scopedAdapters({ browser, save, dialogProof, request: scoped.navigation, isSignInPage, visitedLinks,
+							parallelLinks: publicBatch() && browser.engine === 'firefox' && !state.allowWrites,
 							deferNavigation: scoped.standard && !state.signedIn ? job => {
 								const check = pending.find(item => item.id === job.selection.checkId);
 								if (check) navigationJobs.push({ ...job, check, profile });
@@ -1120,6 +1200,15 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				|| stopped() || Date.now() >= deadline || page.isClosed() || before !== await documentState(page)
 				|| await isSignInPage(page).catch(() => true)) return 1;
 			await runDecision(decision.next);
+			// The read-only pair returns to its original scroll position. A
+			// pending form can inspect this exact document after another scope,
+			// geometry, dialog and sign-in check, with its own JEV decision.
+			const forms = pending.find(item => item.unit === 'forms' && item.state === 'pending');
+			if (handoff && forms && publicBatch() && !state.allowWrites && profile === primary
+				&& decision.check.unit === 'layout' && decision.next.check.unit === 'scroll'
+				&& decision.check.state === 'passed' && decision.next.check.state === 'passed'
+				&& opened.log.mainResponse?.status === 200 && page.url() === first.page && before === await documentState(page)
+				&& handoff(forms, { page, log: opened.log, document: before, url: first.page, profile })) page = undefined;
 			return 2;
 		} finally { if (page && !page.isClosed()) await page.close().catch(() => {}); }
 	}
@@ -1351,7 +1440,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		},
 		async explore(scenario, deadline) {
 			// Keep enough reasoning calls for visual review, verification and the report.
-			const reserve = 25;
+			const reserve = reservedCalls();
 			const left = settings.reasoner.maxCalls - baseModels.state.reasoner.calls;
 			// JEV drives the actions and the reasoner is the brain (QASE_QA_DRIVER=jev, the default).
 			const jevDrives = (settings.driver ?? 'jev') === 'jev' && Boolean(baseModels.jevActionsAvailable?.());
@@ -1368,7 +1457,9 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				router.decide('action', { reason: `JEV chooses every action in "${scenario.goal}"; the brain (${baseModels.reasonerAvailable() ? 'reasoner' : 'unavailable'}) reviews each new screen.` });
 				if (!baseModels.reasonerAvailable() && !state.brainMissingNoted) {
 					state.brainMissingNoted = true;
-					limitation('execute', 'The reasoning model (the brain) was unavailable, so JEV tested without screen reviews: fewer visual issues can be found.', true);
+					limitation('execute', left > 0 && left <= reserve
+						? 'Remaining reasoning calls were reserved for final verification and reporting. JEV continued without further screen reviews.'
+						: 'The reasoning model (the brain) was unavailable, so JEV tested without screen reviews: fewer visual issues can be found.', true);
 				}
 			} else if (baseModels.state.reasoner.enabled && left <= reserve) {
 				limitation('execute', `AI journey "${scenario.goal}" was not run: the reasoning-model call budget is nearly used (${baseModels.state.reasoner.calls}/${settings.reasoner.maxCalls}; raise QASE_QA_REASONER_CALLS for deeper runs).`, true);
@@ -1436,6 +1527,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			return { tested: result.summary.steps, evidence };
 		},
 		async visual(scenario, deadline) {
+			finalReview = true;
 			const choice = router.decide('vision');
 			if (choice.model !== 'reasoner' || !baseModels.visionAvailable()) {
 				if (baseModels.state.reasoner.enabled) limitation('execute', `AI visual review was unavailable (reasoning model error: ${baseModels.state.reasoner.lastError ?? 'budget reached'}).`);
@@ -1536,6 +1628,9 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		if (record) record.bridge = { getLastFrame: () => browser?.getLastFrame(), stopFrames: () => browser?.stopFrames() };
 		fetchImpl = browser.guardedFetch(fetchImpl);
 		if (!await browser.policyAllows(session.targetUrl, true)) throw Object.assign(new Error('The target is blocked by the browser safety policy (private or reserved network address). Allow it with QASE_BROWSER_ALLOWED_PRIVATE_HOSTS for an authorized internal target.'), { policyBlocked: true });
+		// Firefox tab startup competes with the page being measured. Keep
+		// the same checks and viewport list with fewer simultaneous loads.
+		if (browser.engine === 'firefox' && publicBatch()) publicSlots = Math.min(publicSlots, 5);
 		browser.startFrames();
 		session.runtimeFacts = { ...(session.runtimeFacts ?? {}), ...await browser.observeRuntime(primary) };
 		// The browser that ran must be the one selected; any gap is reported, never hidden.
@@ -1750,12 +1845,14 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		// Stage E. Execute with continuous replanning.
 		await stage('execute', async deadline => {
 			let processed = 0;
-			const freeLinkSlots = () => publicBatch() && !state.allowWrites ? Math.min(5, publicSlots) : 0;
+			const freeLinkSlots = () => publicBatch() && !state.allowWrites ? Math.min(browser.engine === 'firefox' ? 3 : 5, publicSlots) : 0;
 			const drainLinks = async (parallel, takeMore, capacity) => {
 				const total = processed + navigationJobs.reduce((n, job) => n + job.pending.length, 0);
 				if (total === processed) return;
-				const reserve = models.reasonerAvailable() && settings.reasoner.maxCalls - baseModels.state.reasoner.calls >= 3
-					? Math.min(30000, Math.max(0, deadline - Date.now()) * 0.12) : 0;
+				const left = Math.max(0, deadline - Date.now());
+				const canReview = settings.reasoner.enabled && settings.reasoner.maxCalls - baseModels.state.reasoner.calls >= 3;
+				const reserve = !canReview ? 0 : browser.engine === 'firefox' && publicBatch()
+					? navigationReviewMs(left) : Math.min(30000, left * 0.12);
 				await finishNavigation({
 					jobs: navigationJobs, session, browser, signal, parallel, takeMore, capacity, deadline: deadline - reserve,
 					async update({ check, selection, profile }, result, latest) {
@@ -1775,6 +1872,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					if (!plan.scenarios.some(item => item.state === 'pending' && (item.phase === 'page' || item.phase === 'site_first'))) await planCrossPageJourneys(deadline);
 				}
 				if (!(scenario = nextScenario(plan))) break;
+				if (!scoped && scenario.phase === 'page' && options.parallel === 1 && scenario.unit !== 'page_audit') {
+					const waiting = plan.scenarios.filter(item => item.phase === 'page' && item.page === scenario.page && item.state === 'pending');
+					scenario = executionQueue(waiting).find(item => ['forms', 'search', 'interactions'].includes(item.unit)) ?? scenario;
+				}
 				const remaining = deadline - Date.now();
 				if (remaining <= 0) break;
 				// Rough cost of each check, used to share time fairly.
@@ -1804,20 +1905,40 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 						const toCome = Math.max(0, Math.min(pageFrontier?.pending ?? 0, options.maxPages - pages.size));
 						// A page is tested completely or not at all: it gets at least PAGE_MIN_MS
 						// (more for the first page), so fewer pages are covered rather than all half-done.
-						const minimum = (plan.pagesStarted ? PAGE_MIN_MS : FIRST_PAGE_MIN_MS)
-							+ (publicBatch() && pagePending.some(item => item.page === scenario.page && item.unit === 'interactions') ? 45000 : 0);
-						plan.pageDeadline = Math.min(plan.pagePhaseEnd, Date.now() + Math.max(minimum, (plan.pagePhaseEnd - Date.now()) * mine / (all + mine * toCome)));
-						// The journey runs last on a page; let it use the page's remaining time.
-						plan.pageDeadline = Math.max(plan.pageDeadline, Date.now() + 30_000);
+						const now = Date.now();
+						plan.pageDeadline = pageDeadline({ now, end: Math.min(plan.pagePhaseEnd, deadline), first: !plan.pagesStarted,
+							checks: pagePending.filter(item => item.page === scenario.page), parallel: options.parallel,
+							remainingPages: new Set(pagePending.map(item => item.page)).size - 1 + toCome,
+							share: (plan.pagePhaseEnd - now) * mine / (all + mine * toCome) });
+						// Keep a usable final page slice when its discovery consumed
+						// most of the default share. The link workers keep running.
+						if (!env.QASE_QA_PAGE_SHARE && publicBatch() && browser.engine === 'firefox'
+							&& pages.size >= options.maxPages && !state.allowWrites
+							&& pagePending.every(item => item.page === scenario.page)) {
+							plan.pageDeadline = Math.max(plan.pageDeadline, Math.min(now + 85_000,
+								plan.pagePhaseEnd + 35_000, deadline - 150_000));
+						}
 						plan.pagesStarted = (plan.pagesStarted ?? 0) + 1;
 						await activityLog.note(`Page ${plan.pagesStarted} · ${pathOf(scenario.page)}`, `Testing this page completely (${Math.round((plan.pageDeadline - Date.now()) / 1000)}s), then the next.`, { type: 'plan', toolName: 'qa_page' });
 					}
 					const samePage = plan.scenarios.filter(item => item.page === scenario.page && item.state === 'pending');
 					const pageLeft = plan.pageDeadline - Date.now();
 					if (pageLeft <= 0) {
+						// Only a still-pending, read-only selection may use spare page
+						// time. An interrupted dispatch already has a terminal outcome.
+						const mobile = samePage.find(item => item.phase === 'page' && item.scoped && item.profile === 'mobile'
+							&& !item.sideEffects && (item.unit === 'layout' || item.unit === 'scroll'));
+						const remainingPageTime = Math.min(plan.pagePhaseEnd, deadline) - Date.now();
+						if (publicBatch() && browser.engine === 'firefox' && mobile && remainingPageTime > QUICK_GRACE_MS * 2
+							&& !plan.mobileGrace?.includes(scenario.page)) {
+							(plan.mobileGrace ??= []).push(scenario.page);
+							plan.pageDeadline = Date.now() + QUICK_GRACE_MS;
+							ran += await runScopedCheck(mobile, plan.pageDeadline);
+							continue;
+						}
 						// Quick checks still waiting get a short grace while the run has time left, instead of becoming gaps.
 						const quick = samePage.filter(item => QUICK_UNITS.has(item.unit) && (!scoped || item.standardCheck));
-						if (quick.length && deadline - Date.now() > QUICK_GRACE_MS * 2 && !plan.graced?.has(scenario.page)) {
+						if (quick.length && plan.pagePhaseEnd - Date.now() > QUICK_GRACE_MS && deadline - Date.now() > QUICK_GRACE_MS * 2 && !plan.graced?.has(scenario.page)) {
 							(plan.graced ??= new Set()).add(scenario.page);
 							await progress(`Page ${plan.pagesStarted} · ${pathOf(scenario.page)}: finishing ${plural(quick.length, 'quick check')}`);
 							ran += await runSideBySide(quick, Math.min(deadline, Date.now() + QUICK_GRACE_MS));
@@ -1851,6 +1972,8 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					const checks = plan.scenarios.filter(item => item.state === 'pending' && item.phase === 'page'
 						&& item.page === scenario.page && (item.scoped || item.standardCheck));
 					ran += await runPublicPage({ group: checks, slots: publicSlots, deadline: Math.min(deadline, plan.pageDeadline),
+						firefox: browser.engine === 'firefox',
+						priorities: plan.toolPriority?.source === 'reasoner' ? plan.toolPriority.order : undefined,
 						stopped, run: runScenario, select: runScopedCheck, prepareDocument,
 						queuedLinks: () => navigationJobs.some(job => job.pending.length),
 						drain: (slots, more, capacity) => {
@@ -1869,7 +1992,9 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 						&& group.every(item => ['history', 'persistence', 'links'].includes(item.unit))) {
 						// The page queue has drained. Use idle workers during read-only
 						// site checks, and join before intent review or publishing.
-						let available = linkSlots;
+						// History and session checks can open their own new tabs.
+						// Keep one Firefox link worker active until those tabs close.
+						let available = browser.engine === 'firefox' ? 1 : linkSlots;
 						const maximum = freeLinkSlots();
 						const siteWork = runSideBySide(group, groupDeadline).finally(() => { available = maximum || linkSlots; });
 						const [site, links] = await Promise.allSettled([siteWork,
@@ -1880,7 +2005,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					} else ran += await runSideBySide(group, groupDeadline);
 				} else {
 					await progress(scenario.phase === 'page' ? `Page ${plan.pagesStarted} · ${scenario.title}` : scenario.title);
-					await runScenario(scenario, Math.min(deadline, Date.now() + slice));
+					await runScenario(scenario, Math.min(deadline, scenario.phase === 'page' ? plan.pageDeadline : deadline, Date.now() + slice));
 					ran++;
 				}
 				const revision = await replan(`After "${scenario.title}"${state.discoveries?.length ? ` (found ${state.discoveries.slice(-2).join(', ')})` : ''}`);
@@ -1891,6 +2016,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 				await persist({ checkpoint: true });
 			}
 			if (navigationReviews.size && !stopped() && !state.signedIn && Date.now() < deadline) {
+				finalReview = true;
 				const total = navigationJobs.reduce((n, job) => n + job.pending.length, 0);
 				if (total) await progress(`Checking the remaining ${total} navigation links`);
 				const maximum = freeLinkSlots();
@@ -2036,11 +2162,13 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		const unitRan = { observe: Boolean(state.observation), page_audit: pages.size > 0, signin: Boolean(state.signedIn) };
 		const coverageRows = scoped ? scopedCoverage(plan, published) : capabilityCoverage({ graph: model.graph, units: unitOutcomes(plan, unitRan), findings: published, dismissed: result.dismissed, signedIn: Boolean(state.signedIn), viewportsTested: state.coverage.viewportNames });
 		state.capabilitySummary = { total: coverageRows.length, ...summarizeCoverage(coverageRows) };
-		const gate = evaluateCompletion({ state, plan, graph: model.graph, coverageRows, findings: published, triaged, stopped: stopped() });
+		const selections = selectedCoverage({ selectedTests: session.selectedTests, scenarios: plan.scenarios, graph: model.graph,
+			loaded, signedIn: state.signedIn, findings: published, titles: Object.fromEntries(QA_STANDARD_TESTS.map(test => [test.id, test.title])) });
+		const gate = evaluateCompletion({ state, plan, graph: model.graph, coverageRows, selections, findings: published, triaged, stopped: stopped() });
 		state.gate = gate;
 		const report = redact(session.id, buildReport({ session, findings: published, dismissed: result.dismissed, coverage: state.coverage, limitations: state.limitations, models: baseModels, triageStats: result.stats, loaded, refined,
 			runtime: { engine: session.runtimeFacts?.launchedEngineId, version: session.runtimeFacts?.browserVersion },
-			adaptive: { gate, plan, graph: model.graph, observation: state.observation, coverageRows, routing: router.state(), routingSummary: router.summary(), authEvents: state.authEvents, signedIn: Boolean(state.signedIn), blocked } }));
+			adaptive: { gate, plan, graph: model.graph, selections, observation: state.observation, coverageRows, routing: router.state(), routingSummary: router.summary(), authEvents: state.authEvents, signedIn: Boolean(state.signedIn), blocked } }));
 		session.report = report;
 		state.status = 'done';
 		state.phases.publish = { status: 'done', detail: `${published.length} findings, verdict ${report.verdict}, gate ${gate.status}`, startedAt: state.phases.publish.startedAt, endedAt: Date.now() };

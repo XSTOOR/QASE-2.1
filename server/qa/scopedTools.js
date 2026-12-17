@@ -39,10 +39,12 @@ export async function prioritizePageTools(checks, models, signal) {
 	const units = Object.keys(counts);
 	const fallback = reason => ({ source: 'deterministic', order: units, reason });
 	if (!units.length || !models.reasonerAvailable()) return fallback('No available planner or page tools.');
+	// The completion budget includes private reasoning before the short JSON reply.
+	// Keep ranking to one call so a slow planner cannot consume the review budget.
 	const result = await models.json([
-		{ role: 'system', content: 'Plan the order of a read-only browser QA run. Return JSON only, with one "order" array of unit names. Include each available unit exactly once. Prioritize high-value user interactions and coverage of new destinations. Do not add any units.' },
+		{ role: 'system', content: 'Plan the order of a read-only browser QA run. Rank the supplied keys by user impact and discovery of new destinations. Return only {"order":[...]} with each key once. No explanation.' },
 		{ role: 'user', content: JSON.stringify({ availableChecksByUnit: counts }) }
-	], { purpose: 'planning', signal, maxTokens: 1000 }).catch(() => undefined);
+	], { purpose: 'planning', signal, maxTokens: 2048, temperature: 0, singleAttempt: true, requireComplete: true }).catch(() => undefined);
 	const order = result?.order;
 	if (!Array.isArray(order) || order.length !== units.length || !units.every(unit => order.includes(unit))) {
 		return fallback('The planner returned no usable order. The launch order was retained.');

@@ -144,6 +144,30 @@ test('a spare slot prepares only the next planned public document, with one deci
 	assert.deepEqual(selected, group);
 });
 
+test('without forms, navigation prepares desktop layout and releases its spare slot on the last mobile decision', async () => {
+	const group = ['navigation', 'desktop-layout', 'mobile-layout'].map((id, index) => ({
+		unit: index ? 'layout' : 'navigation', profile: index === 2 ? 'mobile' : 'primary',
+		layoutScope: id, scoped: true, state: 'pending', page: '/about', sideEffects: false
+	}));
+	const loads = [], used = [], available = [];
+	let capacity;
+	const count = await runPublicPage({ group, slots: 6, deadline: Date.now() + 90000, stopped: () => false,
+		queuedLinks: () => true,
+		async drain(slots, active, free) { capacity = free; },
+		async prepareDocument(item) { loads.push(item); return { item }; },
+		async select(item, deadline, prepared) {
+			used.push(prepared?.item);
+			available.push(capacity());
+			item.state = 'passed';
+			return 1;
+		}
+	});
+	assert.equal(count, 3);
+	assert.deepEqual(loads, group.slice(1));
+	assert.deepEqual(used, [undefined, ...group.slice(1)]);
+	assert.deepEqual(available, [4, 4, 5]);
+});
+
 const OPTIONS = { secondaryPages: 4, interactionPages: 3, maxPages: 12, maxScenarios: 200 };
 
 function graph() {
@@ -166,6 +190,82 @@ function drain(plan) {
 	}
 	return order;
 }
+
+test('Firefox warms the next desktop page during mobile work and hands it to only the matching form', async () => {
+	const group = ['navigation', 'forms', 'layout', 'scroll', 'layout', 'scroll'].map((unit, index) => ({
+		unit, scoped: true, page: '/notes', state: 'pending', profile: index >= 4 ? 'mobile' : 'primary',
+		layoutScope: index >= 4 ? 'mobile-layout' : 'desktop-layout'
+	}));
+	const events = [];
+	const count = await runPublicPage({ group, slots: 5, firefox: true, deadline: Date.now() + 120000, stopped: () => false,
+		async prepareDocument(check) { events.push('load ' + check.profile); return { check }; },
+		async select(first, end, prepared, handoff) {
+			events.push(first.profile + ' ' + first.unit);
+			first.state = 'passed';
+			if (first.unit === 'layout') {
+				assert.equal(prepared.check, first);
+				group[group.indexOf(first)+1].state = 'passed';
+				if (first.profile === 'primary') {
+					assert.equal(handoff({ ...group[1], page: '/other' }, prepared), false);
+					assert.equal(handoff(group[1], prepared), true);
+				}
+				return 2;
+			}
+			if (first.unit === 'forms') assert.equal(prepared.check, group[2]);
+			return 1;
+		}
+	});
+	assert.equal(count, 6);
+	assert.deepEqual(events, ['load mobile', 'primary navigation', 'load primary', 'mobile layout', 'primary layout', 'primary forms']);
+});
+
+test('Firefox warms a separate layout document when the reasoner prefers forms first', async () => {
+	const group = ['navigation', 'forms', 'layout', 'scroll', 'layout', 'scroll'].map((unit, index) => ({
+		unit, scoped: true, page: '/notes', state: 'pending', profile: index >= 4 ? 'mobile' : 'primary',
+		layoutScope: index >= 4 ? 'mobile-layout' : 'desktop-layout'
+	}));
+	const loads = [], selected = [];
+	await runPublicPage({ group, slots: 5, firefox: true, deadline: Date.now() + 120000, stopped: () => false,
+		priorities: ['navigation', 'forms', 'layout', 'scroll'],
+		async prepareDocument(check) { loads.push(check); return { check }; },
+		async select(first, end, prepared) {
+			selected.push(first);
+			assert.equal(prepared?.check, first === group[0] ? undefined : first);
+			first.state = 'passed';
+			if (first.unit !== 'layout') return 1;
+			group[group.indexOf(first) + 1].state = 'passed';
+			return 2;
+		}
+	});
+	assert.deepEqual(selected, [group[0], group[4], group[1], group[2]]);
+	assert.deepEqual(loads, selected.slice(1));
+});
+
+test('Firefox gives pending mobile layout and scroll a turn before the rest of the desktop jobs', async () => {
+	const group = ['navigation', 'forms', 'layout', 'scroll', 'layout', 'scroll'].map((unit, index) => ({
+		unit, scoped: true, page: '/about/', state: 'pending', profile: index >= 4 ? 'mobile' : 'primary',
+		layoutScope: index >= 4 ? 'mobile-layout' : 'desktop-layout'
+	}));
+	const order = [];
+	const deadline = Date.now() + 80000;
+	const count = await runPublicPage({ group, slots: 4, firefox: true, deadline, stopped: () => false,
+		async prepareDocument(item) { return { item, page: { close() { throw Error('unused document'); } } }; },
+		async select(first, end, prepared) {
+			if (first === group[4]) assert.equal(prepared.item, first);
+			if (first === group[0] && order.length === 0) {
+				assert.ok(end <= deadline - 40000);
+				group[1].state = 'passed'; // JEV chose forms first
+				order.push('forms');
+			} else {
+				first.state = 'passed';
+				order.push(first.profile + ':' + first.unit);
+			}
+			return 1;
+		}
+	});
+	assert.equal(count, 6);
+	assert.deepEqual(order, ['forms', 'mobile:layout', 'mobile:scroll', 'primary:layout', 'primary:scroll', 'primary:navigation']);
+});
 
 test('public forms share time with paired viewport loads and every remaining check still runs', async () => {
 	const group = [{ unit: 'forms' }, ...['desktop', 'mobile'].flatMap(profile =>

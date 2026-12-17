@@ -317,6 +317,13 @@ html[data-theme] body.studio-workspace .rs-row[data-outcome="blocked"] .rs-state
 html[data-theme] body.studio-workspace .rs-body { padding: 4px 8px 14px 28px; display: grid; gap: 8px; font-size: 13px; }
 html[data-theme] body.studio-workspace .rs-body p { margin: 0; }
 html[data-theme] body.studio-workspace .rs-label { font-size: 12px; color: var(--text-faint); }
+.rs-selections { margin: 8px 0 14px; overflow-wrap: anywhere; }
+.rs-selections summary { cursor: pointer; }
+.rs-selection { margin: 10px 0; padding-inline-start: 12px; border-inline-start: 2px solid currentColor; }
+.rs-selection .rs-meta { margin: 4px 0; }
+.rs-selection-links button { text-align: start; white-space: normal; }
+.rs-security-outcomes { margin-block: 8px; padding-inline-start: 22px; }
+.rs-security-outcomes li + li { margin-block-start: 8px; }
 html[data-theme] body.studio-workspace .rs-evidence { margin: 0; padding-left: 18px; display: grid; gap: 3px; color: var(--text-muted, var(--text)); }
 html[data-theme] body.studio-workspace .rs-reason { color: var(--text); }
 html[data-theme] body.studio-workspace .rs-issues { display: grid; gap: 10px; }

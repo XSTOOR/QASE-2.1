@@ -490,49 +490,66 @@ function canMeasureToggle(before, after, localChange) {
 
 // Repeat only a known disclosure from its original state. A public FAQ
 // must already have demonstrated a real change in its paired answer.
-async function remeasure(page, { trigger, faqToggle, disclosureKey, signature }, browser, reload, url, limit, deadline) {
+async function remeasure(page, { trigger, faqToggle, disclosureKey, signature }, browser, reload, url, limit, deadline, adjacentFaq) {
 	const closedDisclosure = trigger.expanded === 'false' && trigger.selector.startsWith('#');
-	if (trigger.tag !== 'button' || !(closedDisclosure || faqToggle)
-		|| Date.now() + 5000 >= deadline) return;
-	await reload();
-	if (page.url() !== url || Date.now() + 3000 >= deadline) return;
+	const expired = { gap: 'had insufficient time for a safe animation recheck.' };
+	if (trigger.tag !== 'button' || !(closedDisclosure || faqToggle)) return { gap: 'was not a repeatable disclosure.' };
+	if (Date.now() + 5000 >= deadline) return expired;
+	// Replay an adjacent FAQ pair in its original order only when the first
+	// repeat succeeded and the second answer is still the same closed sibling.
+	const following = adjacentFaq && faqToggle && !faqToggle.open && page.url() === url
+		&& (await findTriggers(page, limit, trigger)).length === 1
+		&& await page.evaluate(id => window.__qaseFaqSequence?.canFollow?.(
+			document.querySelector('[data-qase-trigger="' + id + '"]')), trigger.id).catch(() => false);
+	if (!following) await reload();
+	if (page.url() !== url) return { gap: 'could not be rechecked because the page redirected on reload.' };
+	if (Date.now() + 3000 >= deadline) return expired;
 	// A public widget may mount after the document becomes ready. Wait for
 	// the exact original control, never retry a click or extend the deadline.
-	const until = Math.min(deadline - 2500, Date.now() + 1500);
+	const until = Math.min(deadline - 2500, Date.now() + 5200);
 	let matches = await findTriggers(page, limit, trigger);
-	while (disclosureKey && !matches.length && page.url() === url && Date.now() < until) {
+	// The opener may mount before its panel. Check identity again in arm()
+	// and immediately before dispatch, even after a successful wait.
+	while (disclosureKey && page.url() === url && Date.now() < until) {
+		if (matches.length && await page.evaluate(id => Boolean(document.getElementById(id)), trigger.controls)) break;
 		await page.waitForTimeout(Math.max(0, Math.min(120, until - Date.now())));
 		matches = await findTriggers(page, limit, trigger);
 	}
-	if (matches.length !== 1 || page.url() !== url || Date.now() + 2000 >= deadline) return;
+	if (matches.length !== 1 || page.url() !== url) return { gap: 'could not be matched uniquely on the original page for a timing recheck.' };
+	if (Date.now() + 2000 >= deadline) return expired;
 	const id = trigger.id;
 	const control = page.locator('[data-qase-trigger="' + id + '"]');
 	// Recheck the original state after any scroll-driven render.
 	await control.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }), undefined, { timeout: 1500 });
 	await page.waitForTimeout(300);
-	if (page.url() !== url || Date.now() + 2000 >= deadline) return;
-	if (!(await findTriggers(page, limit, trigger)).length) return;
+	if (Date.now() + 2000 >= deadline) return expired;
+	if (page.url() !== url || !(await findTriggers(page, limit, trigger)).length) return { gap: 'changed while scrolling before the timing recheck.' };
 	if (closedDisclosure && !await control.evaluate(el => !el.form && !el.closest('form,a,[contenteditable=true]') && !el.hasAttribute('formaction')
-		&& el.getAttribute('aria-expanded') === 'false' && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1)) return;
+		&& el.getAttribute('aria-expanded') === 'false' && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1)) return { gap: 'was no longer a unique, closed disclosure outside a form.' };
 	const before = browser.blocked?.(page) ?? {};
 	const result = await browser.interact(async () => {
-		if (page.url() !== url || Date.now() + 1500 >= deadline || !await arm(page, id, Boolean(faqToggle || disclosureKey))) return;
+		if (page.url() !== url || Date.now() + 1500 >= deadline || !await arm(page, id, Boolean(faqToggle || disclosureKey), Boolean(following))) return;
 		if (!(await findTriggers(page, limit, trigger, true)).length || page.url() !== url || Date.now() + 1500 >= deadline) return inspect(page, id);
 		if (disclosureKey && !await sameClosedDisclosure(control, disclosureKey)) return inspect(page, id);
-		if (faqToggle && !await control.evaluate((el, expected) => {
+		if (faqToggle && !await control.evaluate((el, { expected, following }) => {
 			const record = window.__qaseInteraction;
 			const current = record?.faqState?.();
-			return record?.trigger === el && current?.identity === expected.identity && current.open === expected.open;
-		}, faqToggle, { timeout: 1000 })) return inspect(page, id);
+			return record?.trigger === el && (!following || record.canFollow?.(el))
+				&& current?.identity === expected.identity && current.open === expected.open;
+		}, { expected: faqToggle, following }, { timeout: 1000 })) return inspect(page, id);
 		if (browser.activate) await browser.activate(control, { timeout: 2000 });
 		else await control.click({ timeout: 2000 });
 		await page.waitForTimeout(1500);
-		return inspect(page, id);
+		return inspect(page, id, Boolean(faqToggle));
 	}, { measureAnimation: true });
 	const after = browser.blocked?.(page) ?? {};
-	if (page.url() !== url || !result?.clicked || result.interrupted || !result.frames.length || result.navigated
-		|| (disclosureKey && result.disclosureKey !== disclosureKey)
-		|| !canMeasureToggle(before, after, faqToggle || disclosureKey) || animationSignature(animationStarts(result.events)) !== signature) return;
+	if (page.url() !== url || result?.navigated) return { gap: 'changed pages during the animation recheck.' };
+	if (!result?.clicked) return { gap: 'had no confirmed repeat click in the original control state.' };
+	if (result.interrupted) return { gap: 'lost page visibility during the animation recheck.' };
+	if (!canMeasureToggle(before, after, faqToggle || disclosureKey)) return { gap: 'could not be timed safely because a request was blocked during the recheck.' };
+	if (disclosureKey && result.disclosureKey !== disclosureKey) return { gap: 'did not open the same panel on the animation recheck.' };
+	if (!result.frames.length) return { gap: 'produced no measurable animation intervals on the recheck.' };
+	if (animationSignature(animationStarts(result.events)) !== signature) return { gap: 'showed different animation events on the recheck.' };
 	if (faqToggle) {
 		if (result.faqToggle?.identity !== faqToggle.identity || result.faqToggle.open !== faqToggle.open) return;
 	} else if (result.expandedAfter !== 'true') return;
@@ -571,7 +588,9 @@ export async function testInteractions(page, options) {
 	const inventory = async tab => {
 		const all = await findTriggers(tab, limit + Math.min(skip.size, 12));
 		const fresh = all.filter(t => !skip.has(triggerKey(t)));
-		const shared = options.readOnlyPublic ? all.filter(t => skip.has(disclosureMarker(t)) && !skip.has(disclosureMarker(t, url))) : [];
+		const shared = options.readOnlyPublic ? all.filter(t => skip.has(triggerKey(t)) && (
+			(skip.has(disclosureMarker(t)) && !skip.has(disclosureMarker(t, url)))
+			|| (themeButton(t) && !skip.has(themeMarker(t, url))))) : [];
 		return [...fresh, ...shared].slice(0, limit);
 	};
 	const initial = loaders ? await checkStuckLoaders(page, { url, viewport }).catch(() => []) : [];
@@ -643,6 +662,8 @@ export async function testInteractions(page, options) {
 
 const triggerKey = trigger => `${trigger.label}|${trigger.selector}`;
 const disclosureMarker = (trigger, url) => JSON.stringify(['dialog', trigger.selector, trigger.fullName, trigger.controls, url]);
+const themeButton = t => t.tag === 'button' && /^(?:toggle|switch) (?:colou?r )?theme$/i.test(t.fullName);
+const themeMarker = (trigger, url) => JSON.stringify(['theme', trigger.selector, trigger.fullName, url]);
 
 async function exerciseControls(page, { url, originalUrl, viewport, browser, reload, save, limit = 8, deadline = Infinity, seen, readOnlyPublic = false, touch = /mobile|tablet|phone|ipad|iphone|android/i.test(String(viewport)) }, planned, blockersAtLoad, assigned) {
 	const out = [];
@@ -721,8 +742,14 @@ async function exerciseControls(page, { url, originalUrl, viewport, browser, rel
 				// Scrolling and hover can replace the armed node or turn it into a submit button.
 				if (!await matches(trigger, true) || Date.now() >= deadline) return;
 				if (readOnlyPublic && seen?.has(triggerKey(trigger))) {
-					const key = await control.evaluate(el => window.__qaseInteraction?.disclosureKey);
-					if (!key || !seen.has(key) || !await sameClosedDisclosure(control, key)) return;
+					if (themeButton(trigger) && !seen.has(themeMarker(trigger, url))) {
+						if (!await control.evaluate(el => el.matches('button[type="button"]') && !el.form
+							&& !el.closest('form,a,[contenteditable]') && !el.matches('[form],[formaction],[data-action],[command]')
+							&& [document.body, document.documentElement].some(node => /^(dark|light)$/.test(node.dataset.theme)))) return;
+					} else {
+						const key = await control.evaluate(el => window.__qaseInteraction?.disclosureKey);
+						if (!key || !seen.has(key) || !await sameClosedDisclosure(control, key)) return;
+					}
 				}
 				if (following && !await control.evaluate(el => window.__qaseInteraction?.canFollow?.(el), undefined, { timeout: 1000 })) return;
 				dispatched = true;
@@ -758,6 +785,9 @@ async function exerciseControls(page, { url, originalUrl, viewport, browser, rel
 		}
 		tested++;
 		testedKeys.push(triggerKey(trigger));
+		// A blocked timing measurement on one route says nothing about
+		// whether this route's theme control works. Never retry on the same URL.
+		if (readOnlyPublic && themeButton(trigger)) testedKeys.push(themeMarker(trigger, url));
 		// A control that tried to leave the site or submit data is a link or a submit button:
 		// what follows (spinners, "Failed to fetch") is caused by QASE's block, so it is not graded.
 		const blockedAfter = browser.blocked?.(page) ?? {};
@@ -801,7 +831,7 @@ async function exerciseControls(page, { url, originalUrl, viewport, browser, rel
 			if (timing.suspect && blockedAction && !localFaq && !disclosureKey && localChange) {
 				gap(trigger, 'had a delay but could not be safely repeated after a blocked request.');
 			} else if (timing.suspect && (!blockedAction || localFaq || disclosureKey)) suspects.push({ trigger, timing, name, add, disclosureKey, signature: animationSignature(starts),
-				faqToggle: localFaq || undefined });
+				faqToggle: localFaq || undefined, predecessor: following ? planned[index - stride] : undefined });
 		} else timings.push(`${viewport} · “${trigger.label}” clicked. No animation intervals measured.`);
 		if (result.inlineExpanded) timings[timings.length - 1] += ' The selected step expanded its visible description.';
 		if (result.copied) timings[timings.length - 1] += ' Button displayed “Copied”. Clipboard contents unverified.';
@@ -981,11 +1011,14 @@ async function exerciseControls(page, { url, originalUrl, viewport, browser, rel
 		}
 	}
 	for (const key of testedKeys) seen?.add(key);
+	let previousFaq;
 	for (const suspect of suspects) {
 		const { trigger, timing, name, add, faqToggle } = suspect;
-		const repeat = await remeasure(page, suspect, browser, reload, url, limit, deadline).catch(() => undefined);
-		if (!repeat) {
-			gap(trigger, 'had an animation delay that could not be safely rechecked without screenshots.');
+		const adjacentFaq = Boolean(previousFaq && previousFaq === suspect.predecessor);
+		const repeat = await remeasure(page, suspect, browser, reload, url, limit, deadline, adjacentFaq).catch(() => undefined);
+		previousFaq = repeat && !repeat.gap && faqToggle ? trigger : undefined;
+		if (!repeat || repeat.gap) {
+			gap(trigger, repeat?.gap ?? 'had an animation delay that could not be safely rechecked without screenshots.');
 			continue;
 		}
 		const action = faqToggle?.open ? 'closing' : 'opening';
