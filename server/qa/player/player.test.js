@@ -569,3 +569,21 @@ test('grouped findings name query-routed pages by their query, not "/item, /item
 	const [grouped] = groupSimilar([finding(1), finding(2), finding(3)]);
 	assert.match(grouped.actual, /\/item\?id=1, \/item\?id=2, \/item\?id=3/);
 });
+
+test('SEO: the same page served at two addresses without a canonical (/ and /news) is one page; different pages with one title are not', async () => {
+	const { EXECUTORS } = await import('../executors.js');
+	const topics = 'kernel parser browser quantum satellite bicycle volcano orchestra glacier lantern meadow harbor canyon violin tractor pepper thunder marble anchor falcon'.split(' ');
+	const stories = n => Array.from({ length: 30 }, (_, i) => `<tr><td><a href="/item?id=${i}">Story ${topics[i % 20]} number ${['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot'][i % 6]} about ${['rust', 'databases', 'compilers', 'startups', 'hardware'][i % 5]} engineering</a> ${n + i} points comments</td></tr>`).join('');
+	const bodies = { '/': stories(100), '/news': stories(103), '/ask': '<p>Questions asked by readers about careers, tooling and learning</p>', '/show': '<p>Projects shown by makers: games, utilities, libraries and hardware builds</p>' };
+	const fetchImpl = async url => {
+		const { pathname } = new URL(url);
+		const response = new Response(`<!doctype html><html><head><title>Hacker News</title><meta name="description" content="x"></head><body><table>${bodies[pathname]}</table></body></html>`, { status: 200, headers: { 'content-type': 'text/html' } });
+		Object.defineProperty(response, 'url', { value: url });
+		return response;
+	};
+	const ctx = { fetchImpl, profile: { name: 'desktop' }, model: { page: () => undefined }, deadline: Date.now() + 60_000, isLoginUrl: () => false };
+	const result = await EXECUTORS.seo(ctx, { targets: Object.keys(bodies).map(path => `https://news.test${path}`) });
+	const shared = result.candidates.filter(item => item.detector === 'seo.duplicate_title');
+	assert.equal(shared.length, 1);
+	assert.equal(shared[0].title, '3 pages share the title "Hacker News"', '/news is / again; /ask and /show are different pages');
+});

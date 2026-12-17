@@ -85,7 +85,7 @@ function withinLimit(promise, ms) {
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-const JOURNEY_CHECK_PROMPT = 'You check whether an automated tester reached the goal of one test journey on a website. You get the goal and the tester\'s numbered steps, each with what the page did in response. Answer from the steps only. Judge the visitor\'s outcome, not wording: a control whose label differs from the goal\'s ("Get Studio" for "Get started") but does the same job counts. "reached" is true only when the steps show every part of the goal being done and its expected result being observed; false when the steps show a part was not done or the site did not respond as expected; "unknown" when they do not show it either way. If the site itself misbehaved (a correct action got a wrong result), say so in siteProblem. Answer JSON only: {"reached":true|false|"unknown","siteProblem":"one sentence or empty","evidence":"one sentence naming the steps that show it"}.';
+const JOURNEY_CHECK_PROMPT = 'You check whether an automated tester reached the goal of one test journey on a website. You get the goal and the tester\'s numbered steps, each with what the page did in response. Answer from the steps only. Judge the visitor\'s outcome, not wording: a control whose label differs from the goal\'s ("Get Studio" for "Get started") but does the same job counts, and so does one whose live number changed since the goal was written ("501 comments" for "497 comments", a new price or time). "reached" is true only when the steps show every part of the goal being done and its expected result being observed; false when the steps show a part was not done or the site did not respond as expected; "unknown" when they do not show it either way. If the site itself misbehaved (a correct action got a wrong result), say so in siteProblem. Answer JSON only: {"reached":true|false|"unknown","siteProblem":"one sentence or empty","evidence":"one sentence naming the steps that show it"}.';
 
 /** The reasoning model's independent check that a planned journey reached its goal, from its steps. */
 async function judgeJourney({ goal, trail, finishedBecause, models, signal }) {
@@ -166,7 +166,7 @@ function ownerFocus(session) {
 
 const PLAN_PROMPT = `You are the lead QA engineer planning an automated test run of a website. Our engine will visit every page it can reach and run predefined checks (layout on each device, navigation, forms, interactions, security). Your plan only steers priorities.
 Also propose up to 3 short user journeys that matter most for this site (what a real visitor comes to do); another model will click through them and a third will check, from the steps alone, whether each one reached its outcome. Each journey is ONE task with ONE visible outcome, done in at most 6 clicks or typed fields:
-- name the controls with the exact visible text from this page, in quotes ("Pricing", "Get Studio"), never a label you expect but cannot see;
+- name the controls with the exact visible text from this page, in quotes ("Pricing", "Get Studio"), never a label you expect but cannot see; leave live numbers out of the names (counts, scores, prices, times: "the comments link", not "497 comments"), because they change before the journey runs;
 - end on something a visitor can see when it worked: a page opening with a named heading, a panel or answer expanding, a list filtering, a form showing a message;
 - no tours ("scroll through every section"), no lists of several checks, no "then come back", nothing that buys, pays, deletes or sends;
 - stay on this site: the tester does not follow links to other domains (a separate app, a sign-up or checkout host), so a journey whose outcome is on another domain cannot be checked.
@@ -593,10 +593,12 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 						const why = obs.status === 429 ? 'too many requests (rate limiting)' : /just a moment|attention required|captcha|verify you are human|access denied|cloudflare|request blocked/i.test(`${obs.title} ${(obs.headings ?? []).join(' ')}`) ? `bot protection ("${String(obs.title || obs.headings?.[0]).slice(0, 60)}")` : 'a firewall or bot protection';
 						pageRecord.note = `HTTP ${obs.status}: the server refused QASE's browser — ${why}`;
 						state.coverage.refused = (state.coverage.refused ?? 0) + 1;
-						if (url === session.targetUrl && !state.pages.some(item => item !== pageRecord && item.status && item.status < 400)) {
-							loaded = false;
+						// Only a page that actually answered makes the site "loaded"; a refusal does not.
+						loaded = state.pages.some(item => item !== pageRecord && item.status && item.status < 400 && item.auth !== 'refused');
+						if (url === session.targetUrl && !loaded) {
+							state.refusedAtStart = true;
 							limitation('pages', `${url} answered HTTP ${obs.status}: the server refused QASE's browser (${why}). Nothing on the site could be tested. If the site is yours, allow-list QASE or try again later.`, true);
-						} else if (state.coverage.refused === 3) {
+						} else if (state.coverage.refused === 3 && !state.refusedAtStart) {
 							limitation('pages', `The server started refusing QASE's browser (HTTP ${obs.status}, ${why}); pages refused this way were not tested.`, true);
 						}
 						return;

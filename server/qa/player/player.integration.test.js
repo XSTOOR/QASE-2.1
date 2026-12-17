@@ -266,6 +266,7 @@ test('player: a server that refuses the browser (HTTP 403, no sign-in) is a bloc
 	const server = http.createServer((request, response) => {
 		const path = new URL(request.url, 'http://x').pathname;
 		if (path.startsWith('/members')) { response.writeHead(403, { 'content-type': 'text/html' }); return response.end('<!doctype html><title>Members — log in</title><form><input name="u"><input type="password" name="p"></form>'); }
+		if (path === '/') { response.writeHead(403, { 'content-type': 'text/html' }); return response.end('<!doctype html><html><body><a href="/products">x</a><a href="/cart">y</a></body></html>'); }
 		if (path.startsWith('/site')) { response.writeHead(200, { 'content-type': 'text/html' }); return response.end('<!doctype html><html lang="en"><head><title>Site</title><meta name="viewport" content="width=device-width"></head><body><main><h1>Site</h1><a href="/members/">Members</a></main></body></html>'); }
 		response.writeHead(403, { 'content-type': 'text/html' });
 		response.end('');
@@ -279,6 +280,8 @@ test('player: a server that refuses the browser (HTTP 403, no sign-in) is a bloc
 		assert.equal(blocked.session.report.coverageGaps, true);
 		assert.ok((blocked.session.report.notCovered ?? []).some(line => /refused QASE's browser/.test(line)), JSON.stringify(blocked.session.report.notCovered));
 		assert.equal(blocked.session.hybrid.pages[0].auth, 'refused');
+		assert.deepEqual([].concat(blocked.session.findings?.items ?? blocked.session.findings ?? []).map(item => item.title), [], 'headers of a refusal are not the site\'s headers');
+		assert.equal((blocked.session.report.notCovered ?? []).filter(line => /refus/.test(line)).length, 1, 'one explanation, not two');
 
 		const site = harness(`${base}/site/`, { qaViews: [{ engine: 'chromium', size: 'desktop' }] });
 		await runPlayer({ session: site.session, runStore: site.runStore, record: {}, env: { ...ENV, QASE_PLAYER_SUITES: 'false', QASE_PLAYER_MAX_PAGES: '3' }, settings: qaModelSettings({}, {}), artifactStore: site.artifactStore, replay: await tempReplay() });

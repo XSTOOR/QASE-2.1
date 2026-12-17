@@ -374,7 +374,11 @@ async function seo(ctx, scenario) {
 			const pageKey = (() => { try { const u = new URL(canonical || response.url || url, url); return `${u.origin}${u.pathname.replace(/\/(index\.html?)?$/, '') || '/'}${u.search}`; } catch { return url; } })();
 			// Page 2, 3… of a listing shares the listing's title by convention.
 			const paginated = /(?:[/_-]page[/_-]?|[?&](?:page|p|pg|paged)=)(\d+)/i.exec(response.url || url);
-			if (title && !(paginated && Number(paginated[1]) >= 2) && !(titles.get(title) ?? []).some(entry => entry.key === pageKey)) titles.set(title, [...(titles.get(title) ?? []), { key: pageKey, url }]);
+			// The same page at two addresses with no canonical (Hacker News serves / and /news alike) has the
+			// same words, give or take live counts; two pages that merely share a title do not.
+			const words = new Set(html.replace(/<head[\s\S]*?<\/head>/i, ' ').replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').toLowerCase().match(/[a-z]{3,}/g)?.slice(0, 4000) ?? []);
+			const sameContent = entry => { if (entry.words.size < 30 || words.size < 30) return false; let shared = 0; for (const word of words) if (entry.words.has(word)) shared++; return shared / (entry.words.size + words.size - shared) >= 0.85; };
+			if (title && !(paginated && Number(paginated[1]) >= 2) && !(titles.get(title) ?? []).some(entry => entry.key === pageKey || sameContent(entry))) titles.set(title, [...(titles.get(title) ?? []), { key: pageKey, url, words }]);
 			if (!description) candidates.push(candidate({ detector: 'seo.missing_description', category: 'content', severity: 'info', confidence: 0.8, url, viewport: ctx.profile.name, title: 'Page has no meta description', actual: 'No <meta name="description">.', expected: 'A short description for search results and link previews.', steps: [`View the source of ${url}`], data: { key: 'seo.description' } }));
 			if (noindex && (ctx.model.page(url)?.auth !== 'protected')) candidates.push(candidate({ detector: 'seo.robots_noindex', category: 'content', severity: 'medium', confidence: 0.6, url, viewport: ctx.profile.name, title: 'Public page is marked noindex', actual: 'The page tells search engines not to index it.', expected: 'Public pages are indexable unless intentionally hidden.', steps: [`View the source of ${url}`], data: { key: url } }));
 		} catch { /* unreachable pages are reported elsewhere */ }

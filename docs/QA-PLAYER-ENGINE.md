@@ -242,6 +242,21 @@ Each fix below came from reading a real report, not from a test written in advan
 
 \* run alongside another site, with replay of 26 unchanged pages.
 
+## Third review: different kinds of site (17 Dec 2026)
+
+Every doubtful finding was re-checked on the live site in a browser before deciding whether it was the
+engine or the site.
+
+| Site | Kind | What the run exposed, and the fix |
+|---|---|---|
+| gov.uk (30 pages) | large content site | a run hung 19 min on one page (every check, page, journey, suite and site step now has a time limit and is noted when stopped); history check compared typed addresses, not where the browser landed; failed analytics/ad requests (google.co.in ga-audiences) and their console echoes reported as site bugs; consent banner worded "Reject additional cookies" not closed, so its removal counted as layout shift |
+| developer.mozilla.org | docs site | a breadcrumb scrolled out of its sideways-scrolling bar reported as "cannot be clicked" (visible-part geometry); a two-line teaser clamped on purpose reported as "text cut off" (whole-line clamp is design) |
+| automationexercise.com | shop with ads | the tester's laptop sleeping mid-run produced script, image and style errors (discarded and said so); Google ad slots: ad-only animation and sandboxed ad errors dropped, ad-caused overflow and covering labelled low; a grouped sentence read "covered by ;"; on a later run the server answered **HTTP 403** to the test browser and the run *passed* with 1 page (now a blocked run with the reason); one bug in the new network-drop filter crashed a run (fixed, and a failing false-alarm filter now leaves a note instead of failing the run) |
+| saucedemo.com | login wall | correct: asked for an account, tested the public page when told to skip; header findings confirmed live |
+| example.com | single page | findings real (the page was redesigned and has no h1); a planned journey that only leaves the site is no longer attempted |
+| todomvc.com (30 pages) | many SPA frameworks | "no visible heading" on the Lit example, whose h1 is inside a web component (shadow DOM now searched); "no h1" and "no visible h1" both reported (one); the squashed mobile logo, 404 links, missing `lang` and 1.69:1 footer contrast are real |
+| news.ycombinator.com (30 pages) | dense, strict CSP | **~100 false console errors**: the contrast check decoded its screenshot inside the page, which the site's image CSP blocks (now decoded in Node; the check was also silently failing there); upvote arrows named by an inner `title` reported as unnamed; grouped lists read "/item, /item, /item" (query kept). Real: 2.9:1 white-on-orange header, login page without a `<title>`, duplicate comment ids, tight targets that fail WCAG 2.5.8's spacing rule |
+
 ## Known limits
 
 - Sign-in is done once in the first browser; other browsers test the public pages.
