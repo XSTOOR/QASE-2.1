@@ -681,6 +681,17 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		}
 	}
 
+	// WebKit can defer fonts.ready until unrelated resources finish loading.
+	async function waitForFonts(page) {
+		await page.evaluate(async () => {
+			if (!document.fonts?.ready) return;
+			let timer;
+			try {
+				await Promise.race([document.fonts.ready, new Promise(resolve => { timer = setTimeout(resolve, 2000); })]);
+			} finally { clearTimeout(timer); }
+		}).catch(() => {});
+	}
+
 	async function settle(page, { quietMs = 2500, load = false, loadCapMs = 15000 } = {}) {
 		await page.waitForLoadState('load', { timeout: loadCapMs }).catch(() => {});
 		// A fresh document (a navigation, or an action that changed the URL) keeps the
@@ -690,7 +701,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		if (load || settledUrls.get(page) !== url) {
 			const grace = limitPageLoads?.() ? page.waitForTimeout(300).catch(() => {}) : undefined;
 			await page.waitForLoadState('networkidle', { timeout: quietMs + 1000 }).catch(() => {});
-			await page.evaluate(() => document.fonts?.ready?.then(() => true)).catch(() => {});
+			await waitForFonts(page);
 			await (grace ?? page.waitForTimeout(300).catch(() => {}));
 			await scrollStill(page, 2000);
 			settledUrls.set(page, page.url().split('#')[0]);
@@ -724,7 +735,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 			if (!pending && !scrolling && still >= 450 && now - started >= 200) break;
 			await page.waitForTimeout(100).catch(() => {});
 		}
-		await page.evaluate(() => document.fonts?.ready?.then(() => true)).catch(() => {});
+		await waitForFonts(page);
 	}
 
 	/** Runs `work` with non-GET requests blocked (unless writes are authorized). */

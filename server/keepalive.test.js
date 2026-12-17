@@ -28,18 +28,25 @@ test('idle keepalive never pings', async () => {
 	assert.deepEqual(calls, []);
 });
 
-test('keepalive pings healthz while a run is active and stops after quiet period', async () => {
+test('keepalive pings healthz while a run is active and stops after quiet period', async t => {
+	t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 1_000_000 });
 	const { keepalive, calls } = harness();
+	t.after(() => keepalive.stop());
 	keepalive.noteActive();
-	await new Promise(resolve => setTimeout(resolve, 60));
+	t.mock.timers.tick(10);
+	await new Promise(resolve => setImmediate(resolve));
 	assert.ok(calls.length >= 1, 'expected at least one ping while active');
 	// The DoH lookup for an IP literal returns no A record, so every actual
 	// ping must be the plain URL fallback to /healthz.
 	assert.ok(calls.every(url => !String(url).includes('dns.google')), 'no DoH calls counted as pings');
 	assert.ok(calls.every(url => url.endsWith('/healthz')), 'all pings target healthz');
 	// Let the quiet window (25ms) pass; no further pings should occur.
+	t.mock.timers.tick(20);
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(keepalive.isPinging(), false);
 	const before = calls.length;
-	await new Promise(resolve => setTimeout(resolve, 60));
+	t.mock.timers.tick(60);
+	await new Promise(resolve => setImmediate(resolve));
 	assert.equal(calls.length, before, 'pings must stop after the quiet period');
 	keepalive.stop();
 });

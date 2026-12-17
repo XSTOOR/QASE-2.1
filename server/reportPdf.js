@@ -5,6 +5,7 @@ import { buildSqaHtml } from './sqa/report.js';
 import { chromium } from 'playwright';
 import { buildFindingFixPrompt } from './fixPromptBuilder.js';
 import { getDeviceProfile } from './deviceProfiles.js';
+import { DOM_SCOPE_VALUES } from '../public/domScopeCatalog.js';
 import { QA_SCOPE_OPTIONS } from '../public/qaScopeCatalog.js';
 import { formatFeedbackTimestamp } from './displayTime.js';
 import { buildFullReviewHtml, FULL_REVIEW_PDF_STYLES } from './fullReview/pdf.js';
@@ -154,6 +155,30 @@ function plainList(items, heading) {
 		+ '</ul></section>';
 }
 
+function navigationFailureHtml(report) {
+	const nav = report?.navigationFailure;
+	if (!nav?.category) return '';
+	const rows = [
+		['Target URL', nav.targetUrl],
+		['Browser', [nav.browser, nav.browserVersion].filter(Boolean).join(' ') || null],
+		['Engine', nav.engine],
+		['Execution host', nav.executionHost],
+		['Execution stage', nav.executionStage],
+		['Error category', nav.category],
+		['Original error', nav.originalError ? String(nav.originalError).split('\n')[0] : null],
+		['HTTP status', Number.isFinite(nav.httpStatus) ? nav.httpStatus : null],
+		['Retry attempts', Array.isArray(nav.attempts) ? `${nav.attempts.length} (${nav.attempts.map(a => `#${a.attempt} ${a.category}`).join(', ')})` : (nav.attemptCount ?? 0) || null],
+		['Final URL', nav.finalUrl && nav.finalUrl !== nav.targetUrl ? nav.finalUrl : null],
+		['Document readiness', nav.readiness],
+		['Timestamp', nav.ts ? new Date(nav.ts).toISOString() : null]
+	].filter(([, value]) => value !== undefined && value !== null && value !== '');
+	const table = '<table class="bug-report"><tbody>'
+		+ rows.map(([label, value]) => '<tr><th>' + escapeHtml(label) + '</th><td>' + escapeHtml(String(value)) + '</td></tr>').join('')
+		+ '</tbody></table>';
+	const action = nav.recommendedAction ? '<p>' + escapeHtml('Recommended action: ' + nav.recommendedAction) + '</p>' : '';
+	return '<section><h2>Navigation diagnostics</h2>' + (nav.headline ? paragraphs(nav.headline) : '') + table + action + '</section>';
+}
+
 function values(items) {
 	return Array.isArray(items) ? items.filter(item => item !== undefined && item !== null) : [];
 }
@@ -215,15 +240,220 @@ function coverageSelectionHtml(session) {
 	if (!selected || selected.length === 0) return '';
 	const blocks = [];
 	for (const group of [{ key: 'uiux', label: 'UI &amp; User Experience' }, { key: 'other', label: 'Other supported coverage' }]) {
-		const options = QA_SCOPE_OPTIONS.filter(option => option.group === group.key);
+		// Phase 13.1: DOM module scopes are listed in their own block, not
+		// inflated into the UI &amp; User Experience group.
+		const options = QA_SCOPE_OPTIONS.filter(option => option.group === group.key && !DOM_SCOPE_VALUES.includes(option.value));
 		if (options.length === 0 || !options.some(option => selected.includes(option.value))) continue;
 		blocks.push('<h3>' + group.label + '</h3><ul class="coverage">'
 			+ options.map(option => '<li data-on="' + (selected.includes(option.value) ? '1' : '0') + '">'
 				+ '<span class="coverage-mark">' + (selected.includes(option.value) ? '\u2713' : '\u2717') + '</span>'
 				+ escapeHtml(option.friendly) + '</li>').join('') + '</ul>');
 	}
+	const domOptions = QA_SCOPE_OPTIONS.filter(option => DOM_SCOPE_VALUES.includes(option.value) || option.value === 'dom-intelligence');
+	if (domOptions.some(option => selected.includes(option.value))) {
+		blocks.push('<h3>DOM Engine modules</h3><ul class="coverage">'
+			+ domOptions.map(option => '<li data-on="' + (selected.includes(option.value) ? '1' : '0') + '">'
+				+ '<span class="coverage-mark">' + (selected.includes(option.value) ? '\u2713' : '\u2717') + '</span>'
+				+ escapeHtml(option.friendly) + '</li>').join('') + '</ul>');
+	}
+	// PHASE 10N (#24353): Network & Runtime subcategory selection block.
+	if (selected.includes('network-runtime')) {
+		const runtimeOption = QA_SCOPE_OPTIONS.find(option => option.value === 'network-runtime');
+		const subcategories = runtimeOption?.subcategories ?? [];
+		const narrowing = Array.isArray(session?.networkRuntimeSelection) && session.networkRuntimeSelection.length > 0
+			? session.networkRuntimeSelection
+			: null;
+		const items = !narrowing
+			? '<li data-on="1"><span class="coverage-mark">\u2713</span>Full scan \u2014 all 20 subcategories</li>'
+			: subcategories.map(subcategory => '<li data-on="' + (narrowing.includes(subcategory.id) ? '1' : '0') + '">'
+				+ '<span class="coverage-mark">' + (narrowing.includes(subcategory.id) ? '\u2713' : '\u2717') + '</span>'
+				+ escapeHtml(subcategory.label) + '</li>').join('');
+		blocks.push('<h3>Microsoft Edge Network &amp; Runtime Validation</h3><ul class="coverage">' + items + '</ul>');
+	}
+	// UIC-01 (#24543): Cross-Page UI Consistency subcategory selection block.
+	if (selected.includes('cross-page-consistency')) {
+		const uicOption = QA_SCOPE_OPTIONS.find(option => option.value === 'cross-page-consistency');
+		const uicSubcategories = uicOption?.subcategories ?? [];
+		const uicNarrowing = Array.isArray(session?.uiConsistencySelection) && session.uiConsistencySelection.length > 0
+			? session.uiConsistencySelection
+			: null;
+		const uicItems = !uicNarrowing
+			? '<li data-on="1"><span class="coverage-mark">\u2713</span>Full scan \u2014 all 20 subcategories</li>'
+			: uicSubcategories.map(subcategory => '<li data-on="' + (uicNarrowing.includes(subcategory.id) ? '1' : '0') + '">'
+				+ '<span class="coverage-mark">' + (uicNarrowing.includes(subcategory.id) ? '\u2713' : '\u2717') + '</span>'
+				+ escapeHtml(subcategory.label) + '</li>').join('');
+		blocks.push('<h3>Cross-Page UI Consistency</h3><ul class="coverage">' + uicItems + '</ul>');
+	}
 	if (blocks.length === 0) return '';
 	return '<section><h2>What was tested \u2014 selected coverage</h2>' + blocks.join('') + '</section>';
+}
+
+/**
+ * Phase 13.6 — per-module results table for the PDF DOM section. Built from
+ * session.domIntelligence.modules (the orchestrator's stored aggregate —
+ * the same source the live view and report section read). Bounded to 12
+ * modules; honest nulls preserved (checks.total === null → 'not measured').
+ */
+function domModuleResultsHtml(session) {
+	const modules = Array.isArray(session?.domIntelligence?.modules) ? session.domIntelligence.modules : [];
+	if (modules.length === 0) return '';
+	const rows = modules.slice(0, 12).map(module => {
+		const checks = module.checks;
+		const checksText = checks && (checks.total !== null && checks.total !== undefined)
+			? `${checks.passed ?? 0}/${checks.total ?? 0} passed${checks.failed ? `, ${checks.failed} failed` : ''}`
+			: 'not measured';
+		return '<tr><td>' + escapeHtml(String(module.id ?? '')) + '</td>'
+			+ '<td>' + escapeHtml(String(module.status ?? '')) + '</td>'
+			+ '<td>' + escapeHtml(checksText) + '</td>'
+			+ '<td>' + escapeHtml(String(module.findings ?? 0)) + '</td>'
+			+ '</tr>';
+	}).join('');
+	if (!rows) return '';
+	return '<h3>DOM Engine module results</h3><table class="dom-modules"><thead><tr>'
+		+ '<th>Module</th><th>Status</th><th>Checks</th><th>Findings</th>'
+		+ '</tr></thead><tbody>' + rows + '</tbody></table>';
+}
+
+/**
+ * Phase 13.6 — DOM findings summary (counts by severity) + evidence
+ * references for the PDF. Findings counted from the run's published
+ * findings where the DOM modules own them (category 'dom' /
+ * 'accessibility' / 'layout' detector prefixes), evidence references from
+ * the stored dom-engine audit artifact ids. Missing evidence is surfaced
+ * transparently — 'not captured' — never omitted silently.
+ */
+function domFindingsSummaryHtml(session) {
+	const findings = Array.isArray(session?.findings) ? session.findings : [];
+	const domFindings = findings.filter(finding => {
+		const category = String(finding?.category ?? '');
+		return category === 'dom' || category === 'accessibility' || category === 'layout';
+	});
+	const bySeverity = {};
+	for (const finding of domFindings) {
+		const severity = String(finding.severity ?? 'info');
+		bySeverity[severity] = (bySeverity[severity] ?? 0) + 1;
+	}
+	const summary = session?.domIntelligence?.findings;
+	const total = summary?.total ?? domFindings.length;
+	const parts = [];
+	if (total > 0) {
+		const severityText = Object.entries(bySeverity).map(([severity, count]) => `${count} ${severity}`).join(', ');
+		parts.push('<p>DOM Engine modules reported <strong>' + escapeHtml(String(total)) + '</strong> finding' + (total === 1 ? '' : 's')
+			+ (severityText ? ' (' + escapeHtml(severityText) + ')' : '') + '.</p>');
+		const top = domFindings.slice(0, 10).map(finding => '<li>' + escapeHtml(String(finding.title ?? 'untitled')) + '</li>').join('');
+		if (top) parts.push('<ul class="dom-findings">' + top + '</ul>');
+	} else if (session?.domIntelligence?.modules?.length) {
+		parts.push('<p>DOM Engine modules completed with no findings.</p>');
+	}
+	return parts.length ? '<h3>DOM findings summary</h3>' + parts.join('') : '';
+}
+
+/**
+ * Phase 13.6 — evidence references: artifact ids from the stored dom-engine
+ * audit rows (summary.rows[].artifactId). Each is a reference (the artifact
+ * payload stays in the artifact store — never inlined into the PDF).
+ * Rows without an artifact id say so honestly.
+ */
+function domEvidenceReferencesHtml(session) {	const summary = session?.report?.domSummary ?? session?.report?.qaEngine?.domSummary;
+	const rows = Array.isArray(summary?.rows) ? summary.rows : [];
+	const withArtifact = rows.filter(row => row.artifactId);
+	if (rows.length === 0) return '';
+	const items = rows.slice(0, 30).map(row => {
+		const label = String(row.url ?? row.scenarioId ?? 'unknown page');
+		const artifact = row.artifactId
+			? '<code>' + escapeHtml(String(row.artifactId)) + '</code>'
+			: '<span class="muted">evidence not captured</span>';
+		return '<li>' + escapeHtml(label) + ' — ' + artifact + '</li>';
+	}).join('');
+	return '<h3>DOM evidence references</h3><ul class="dom-evidence">' + items + '</ul>'
+		+ (withArtifact.length < rows.length ? '<p class="muted">' + escapeHtml(String(rows.length - withArtifact.length)) + ' page run(s) stored no evidence artifact.</p>' : '');
+}
+
+/**
+ * DOM Engine summary section (Phase 12 T10). Rendered only when the run's
+ * report carries a domSummary — the aggregate of the STORED dom-engine-audit
+ * records. Every count comes from those records, never recomputed. No
+ * domSummary (DOM Engine off) → no section, PDF byte-identical.
+ * Phase 13.6: the section now also carries per-module results (from
+ * session.domIntelligence), the DOM findings summary and evidence
+ * references — still only from stored data.
+ */
+function domSectionHtml(session) {
+	const summary = session?.report?.domSummary ?? session?.report?.qaEngine?.domSummary;
+	if (!summary || typeof summary !== 'object' || !(summary.pages > 0)) return '';
+	const rows = [];
+	const statusCounts = Object.entries(summary.statusCounts ?? {});
+	if (statusCounts.length) {
+		rows.push('<tr><th>Page runs</th><td>' + escapeHtml(statusCounts.map(([status, n]) => `${n} ${status.replace(/-/g, ' ')}`).join(', ')) + '</td></tr>');	}
+	if (Array.isArray(summary.moduleIds) && summary.moduleIds.length) {
+		rows.push('<tr><th>Modules</th><td>' + escapeHtml(summary.moduleIds.join(', ')) + '</td></tr>');
+	}
+	const structure = summary.structure ?? {};
+	if (structure.elements || structure.interactive || structure.forms) {
+		rows.push('<tr><th>Structure observed</th><td>' + escapeHtml(`${structure.elements ?? 0} elements, ${structure.interactive ?? 0} interactive controls, ${structure.forms ?? 0} forms`) + '</td></tr>');
+	}
+	const moduleStatusCounts = Object.entries(summary.moduleStatusCounts ?? {});
+	if (moduleStatusCounts.length) {
+		rows.push('<tr><th>Module outcomes</th><td>' + escapeHtml(moduleStatusCounts.map(([key, n]) => `${n} ${key.replace(':', ' \u2192 ').replace(/-/g, ' ')}`).join(', ')) + '</td></tr>');
+	}
+	let list = '';
+	const incomplete = (Array.isArray(summary.rows) ? summary.rows : []).filter(row => row.status && row.status !== 'completed');
+	if (incomplete.length) {
+		list = '<h3>Pages with non-completed module runs</h3><ul>' + incomplete.slice(0, 20).map(row => {
+			const bad = Object.entries(row.modules ?? {}).filter(([, status]) => status !== 'completed');
+			const reasons = bad.map(([id]) => row.reasons?.[id] ?? 'no reason recorded').join('; ');
+			return '<li><code>' + escapeHtml(String(row.url ?? '')) + '</code>: ' + escapeHtml(bad.map(([id, status]) => `${id} ${status}`).join(', ')) + ' (' + escapeHtml(reasons) + ') \u2014 not reported as successful.</li>';
+		}).join('') + '</ul>';
+	}
+	const reasons = Array.isArray(summary.coverageReasons) ? summary.coverageReasons : [];
+	const reasonList = reasons.length ? '<ul>' + reasons.map(reason => '<li>' + escapeHtml(reason) + '</li>').join('') + '</ul>' : '';
+	return '<section><h2>DOM Engine</h2>'
+		+ '<p>The DOM Engine inspected ' + escapeHtml(String(summary.pages)) + (summary.pages === 1 ? ' page' : ' pages')
+		+ '. All counts are read from the run\u2019s stored audit records.</p>'
+		+ (rows.length ? '<table>' + rows.join('') + '</table>' : '')
+		+ domModuleResultsHtml(session)
+		+ domFindingsSummaryHtml(session)
+		+ domEvidenceReferencesHtml(session)
+		+ list + reasonList + '</section>';
+}
+
+/**
+ * Confirmed bugs section (Phase 12 #22884). Rendered only when the server
+ * injects session.reportedBugs (bugs filed from THIS run's reviewed
+ * findings — the Option A human-review outcome). Every field comes from the
+ * stored bug records; escaping is applied to every string; absent fields
+ * stay absent (never fabricated). No reportedBugs → no section, PDF
+ * byte-identical. Because buildSqaBody/buildFounderBody fall back to
+ * buildQaBody, the section propagates to those reports too.
+ */
+function bugSectionHtml(session) {
+		const bugs = Array.isArray(session?.reportedBugs) ? session.reportedBugs : [];
+		if (!bugs.length) return '';
+		const rows = bugs.slice(0, 20).map(bug => {
+			// Absent fields stay ABSENT — same honesty contract as the markdown
+			// section (never fabricated defaults, pre-migration rows render
+			// only what they actually store).
+			const parts = [
+				'<tr><th>' + escapeHtml(String(bug.bugNumber ?? '')) + '</th>'
+				+ '<td>' + escapeHtml(String(bug.title ?? '')) + '</td></tr>'
+			];
+			if (bug.severity) parts.push('<tr><th>Severity</th><td>' + escapeHtml(String(bug.severity)) + '</td></tr>');
+			if (bug.priority) parts.push('<tr><th>Priority</th><td>' + escapeHtml(String(bug.priority)) + ' (reviewer-set)</td></tr>');
+			if (bug.status) parts.push('<tr><th>Status</th><td>' + escapeHtml(String(bug.status).replace(/_/g, ' ')) + '</td></tr>');
+			if (bug.defectCategory ?? bug.category) parts.push('<tr><th>Category</th><td>' + escapeHtml(String(bug.defectCategory ?? bug.category)) + '</td></tr>');
+			const occurrences = Array.isArray(bug.occurrences) ? bug.occurrences.length : 0;
+			if (occurrences) parts.push('<tr><th>Observed</th><td>' + escapeHtml(String(occurrences)) + ' time' + (occurrences === 1 ? '' : 's') + ' across runs (append-only history)</td></tr>');
+			if (bug.verificationStatus) parts.push('<tr><th>Verification</th><td>' + escapeHtml(String(bug.verificationStatus)) + '</td></tr>');
+			if (bug.sourceModule) parts.push('<tr><th>Source</th><td>' + escapeHtml(String(bug.sourceModule)) + '</td></tr>');
+			return '<table class="bug-report">' + parts.join('') + '</table>';
+		}).join('');
+	const overflow = bugs.length > 20
+		? '<p class="muted">\u2026and ' + escapeHtml(String(bugs.length - 20)) + ' more in the bug tracker.</p>'
+		: '';
+	return '<section><h2>Confirmed bugs</h2>'
+		+ '<p>' + escapeHtml(String(bugs.length)) + ' bug' + (bugs.length === 1 ? ' was' : 's were')
+		+ ' confirmed by review from this run\u2019s findings and filed in the bug tracker. All details are read from the filed bug records.</p>'
+		+ rows + overflow + '</section>';
 }
 
 function buildQaBody(session) {
@@ -242,6 +472,10 @@ function buildQaBody(session) {
 	}
 	parts.push(plainList(report.covered, 'Covered'));
 	parts.push(plainList(report.notCovered, 'Not covered'));
+	parts.push(navigationFailureHtml(report));
+	parts.push(coverageSelectionHtml(session));
+	parts.push(domSectionHtml(session));
+	parts.push(bugSectionHtml(session));
 	parts.push(findingsSection(session.findings ?? [], session));
 	parts.push(plainList(report.recommendations, 'Recommendations'));
 	// DOM Intelligence section (Phase 12, #22038): only when the

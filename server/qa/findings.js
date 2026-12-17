@@ -197,7 +197,7 @@ export function mergeCandidates(items) {
 	// evidence, so verification judges the defect once with all of its evidence.
 	const merged = [];
 	for (const item of byTitle.values()) {
-		const twin = item.source !== 'detector' && merged.find(other => other.source !== 'detector' && other.category === item.category && sameDefect(other.title, item.title));
+		const twin = item.source !== 'detector' && item.source !== 'a11y' && merged.find(other => other.source !== 'detector' && other.source !== 'a11y' && other.engine === item.engine && other.category === item.category && sameDefect(other.title, item.title));
 		if (!twin) { merged.push(item); continue; }
 		twin.occurrences += item.occurrences;
 		for (const id of item.scenarioIds ?? []) if (!twin.scenarioIds.includes(id)) twin.scenarioIds.push(id);

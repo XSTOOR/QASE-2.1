@@ -127,6 +127,9 @@ const publicTests = filesUnder(path.join(root, 'public'), new Set(['.js']))
 
 // The combined test inventory exceeds Windows' 32,767-character process
 // limit. Keep the original ordering and run every file in bounded batches.
+// CI partitions the same ordered list across isolated runners. Direct invocations run all tests.
+const shard = process.argv.slice(2).find(arg => arg.startsWith('--test-shard='));
+const options = shard ? [shard] : [];
 const batches = [[]];
 let length = 0;
 for (const file of [...tests, ...publicTests].map(relative)) {
@@ -139,7 +142,7 @@ for (const file of [...tests, ...publicTests].map(relative)) {
 }
 let exitCode = 0;
 for (const files of batches) {
-	const testRun = spawnSync(process.execPath, ['--test', '--test-concurrency=2', ...files], {
+	const testRun = spawnSync(process.execPath, ['--test', '--test-concurrency=2', ...options, ...files], {
 		cwd: root,
 		stdio: 'inherit'
 	});

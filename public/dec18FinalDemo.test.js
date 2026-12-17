@@ -1,15 +1,7 @@
 'use strict';
 /**
- * Dec-18 (#24848) — final build verification through the LIVE launcher
- * (the production background service on port 5174, i.e. the preview URL's
- * app), against the controlled fixtures served by that same app under
- * /demo/qa-lab.
- *
- * What this run records (the Dec-18 demo record):
- *   1. Launcher health: the production service responds (this file runs
- *      from the repo tree, but the FIXTURES are served by the live app —
- *      http://127.0.0.1:5174/demo/qa-lab/* — so the run goes through the
- *      running build exactly as the browser would).
+ * Dec-18 (#24848) — final navigation checks through the QASE launcher.
+ *   1. Serve the controlled fixtures from the current build or QASE_LIVE_APP_URL.
  *   2. Build SHA + runtime facts.
  *   3. The seeded navigation defect demo: on /navlab the header "Contact"
  *      link is wired to /about. A real click on it must produce exactly
@@ -34,7 +26,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
 
-const APP = process.env.QASE_LIVE_APP_URL || 'http://127.0.0.1:5174';
+import { qaUiTestTarget } from '../scripts/qa-ui-test-target.mjs';
+const APP = await qaUiTestTarget(process.env.QASE_LIVE_APP_URL);
 const LAB = `${APP}/demo/qa-lab`;
 const ENV = { ...process.env, NODE_ENV: 'test', QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1' };
 const SESSION = { id: 'dec18-final-demo', targetUrl: LAB, engine: 'chromium' };

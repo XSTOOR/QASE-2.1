@@ -141,6 +141,15 @@ function sequenceCounter(values) {
 	return async () => ({ ok: true, total: values[Math.min(index, values.length - 1)], zombies: 0, index: index++ });
 }
 
+test('Windows cleanup counts only Edge entries and preserves measurement errors', async () => {
+	const count = stdout => countBrowserProcesses({ platform: 'win32', exec: async () => ({ stdout }) });
+	assert.equal((await count('"msedge.exe","15"\r\n"msedge.exe","26"\r\n')).total, 2);
+	assert.equal((await count('INFO: No tasks are running which match the specified criteria.')).total, 0);
+	assert.equal((await count('unexpected')).total, null);
+	const broken = await countBrowserProcesses({ platform: 'win32', exec: async () => { throw Object.assign(new Error('status 1'), { code: 1 }); } });
+	assert.equal(broken.total, null);
+});
+
 test('countBrowserProcesses on this host is measurable and reports honest counts', { timeout: 15_000 }, async () => {
 	const result = await countBrowserProcesses();
 	assert.equal(result.ok, true, `host measurement should work: ${result.reason ?? ''}`);

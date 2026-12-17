@@ -183,9 +183,9 @@ test('invalid priority via create → 422-shaped BugValidationError', async () =
 	);
 });
 
-test('migration 058 (authored as 055) exists, is forward-only named, and only ADDs columns', () => {
+test('migration 060 (authored as 055) exists, is forward-only named, and only ADDs columns', () => {
 	const sql = fs.readFileSync(
-		path.join(path.dirname(new URL(import.meta.url).pathname), '../../..', 'server/postgres/migrations/060_bug_phase12_provenance.sql'),
+		new URL('../../postgres/migrations/060_bug_phase12_provenance.sql', import.meta.url),
 		'utf8'
 	);
 	assert.match(sql, /ADD COLUMN IF NOT EXISTS fingerprint text/);

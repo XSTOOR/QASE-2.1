@@ -14,8 +14,15 @@
 export const EDGE_CLEANUP_WATCHER_VERSION = '1.0.0';
 
 /** Live browser process count on this host (honest null when unmeasurable). */
-export async function countBrowserProcesses({ exec = defaultExec } = {}) {
+export async function countBrowserProcesses({ exec = defaultExec, platform = process.platform } = {}) {
 	try {
+		if (platform === 'win32') {
+			const { stdout } = await exec('tasklist.exe', ['/FO', 'CSV', '/NH', '/FI', 'IMAGENAME eq msedge.exe']);
+			const rows = String(stdout).trim().split(/\r?\n/);
+			if (rows.length === 1 && /^INFO:/i.test(rows[0])) return { ok: true, total: 0, zombies: 0 };
+			if (!rows.every(row => /^"msedge\.exe",/i.test(row))) throw new Error('Unexpected tasklist output');
+			return { ok: true, total: rows.length, zombies: 0 };
+		}
 		const { stdout } = await exec('pgrep', ['-a', 'msedge']);
 		// Count non-zombie entries; any brand suffices for a general count
 		// but the split is reported so callers can see composition.
@@ -29,7 +36,7 @@ export async function countBrowserProcesses({ exec = defaultExec } = {}) {
 		// pgrep exits 1 when nothing matched — that is a count of zero,
 		// not a measurement failure.
 		const message = String(error?.message ?? error);
-		if (message.includes('status 1')) return { ok: true, total: 0, zombies: 0 };
+		if (platform !== 'win32' && error?.code === 1) return { ok: true, total: 0, zombies: 0 };
 		return { ok: false, total: null, zombies: null, reason: `process count unmeasurable: ${message}` };
 	}
 }

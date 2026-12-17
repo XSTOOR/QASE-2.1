@@ -94,6 +94,7 @@ function fakeCdp() {
 async function buildLayer(env = {}, deps = fakeDeps()) {
 	return createEdgeLayer({
 		env: { QASE_EDGE_ENABLED: 'true', ...env },
+		canExecute: file => file === '/workspace/.local-browsers/edge/opt/microsoft/msedge/microsoft-edge',
 		registryEntry: deps.registryEntry,
 		playwright: deps.playwright,
 		logger: { info: () => {}, error: () => {}, warn: () => {}, debug: () => {} },

@@ -3,13 +3,14 @@ on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
-  verify:
+  checks:
     runs-on: ubuntu-24.04
-    # Installation, browser regressions, image build and image smoke share this
-    # finite CI deadline. It does not change any agent execution budget.
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, browser]
     env:
-      QASE_IMAGE: qase:sha-${{ github.sha }}
       # Disposable CI services only; production secrets are never supplied here.
       QASE_TEST_DATABASE_URL: postgresql://qase_test:qase_test_only@127.0.0.1:15432/qase_test
       QASE_TEST_CONTROL_DATABASE_URL: postgresql://qase_test:qase_test_only@127.0.0.1:15432/qase_test
@@ -56,52 +57,63 @@ jobs:
         run: |
           set -o pipefail
           npx playwright install --with-deps chromium firefox webkit 2>&1 | tee "$RUNNER_TEMP/qase-browser-installation.log"
-      - name: Verify source and regression suite
+      - if: matrix.shard != 'browser'
+        name: Verify source and regression suite
         shell: bash
         run: |
           set -o pipefail
-          npm run verify 2>&1 | tee "$RUNNER_TEMP/qase-verification.log"
+          npm run verify -- --test-shard=${{ matrix.shard }}/4 2>&1 | tee "$RUNNER_TEMP/qase-verification.log"
       - name: Retain verification diagnostics
-        if: ${{ always() }}
+        if: ${{ always() && matrix.shard != 'browser' }}
         uses: actions/upload-artifact@v4
         with:
-          name: qase-verification-${{ github.sha }}
+          name: qase-verification-${{ github.sha }}-${{ matrix.shard }}
           path: |
             ${{ runner.temp }}/qase-browser-installation.log
             ${{ runner.temp }}/qase-verification.log
           if-no-files-found: warn
           retention-days: 7
-      - name: Verify the QA engine end to end against the seeded-defect QA Lab
+      - if: matrix.shard == 'browser'
+        name: Verify the QA engine end to end against the seeded-defect QA Lab
         run: node --test server/qa/engine.integration.test.js
-      - name: Verify the adaptive QA engine (sign-in, UI walk, vision check, generalization)
+      - if: matrix.shard == 'browser'
+        name: Verify the adaptive QA engine (sign-in, UI walk, vision check, generalization)
         run: node --test --test-concurrency=1 server/qa/adaptive.integration.test.js
-      - name: Verify cross-user isolation of runs and device sessions
+      - if: matrix.shard == 'browser'
+        name: Verify cross-user isolation of runs and device sessions
         run: node scripts/test-run-isolation.mjs
-      - name: Verify runs saved by earlier versions still open (API, reports, dashboard)
+      - if: matrix.shard == 'browser'
+        name: Verify runs saved by earlier versions still open (API, reports, dashboard)
         run: node scripts/test-legacy-runs.mjs
-      - name: Verify account access and one-use recovery without external services
+      - if: matrix.shard == 'browser'
+        name: Verify account access and one-use recovery without external services
         run: |
           node scripts/test-auth-browser.mjs
           node scripts/test-reset-browser.mjs
-      - name: Verify quality verdict, device management and report accessibility in all engines
+      - if: matrix.shard == 'browser'
+        name: Verify quality verdict, device management and report accessibility in all engines
         shell: bash
         run: |
           set -euo pipefail
           for browser in chromium firefox webkit; do
             node scripts/test-ui-followup-browser.mjs --browser "$browser"
           done
-      - name: Verify mode launchers
+      - if: matrix.shard == 'browser'
+        name: Verify mode launchers
         run: node scripts/qualify-system-ui.mjs --launch-only
-      - name: Verify every device and browser combination in QA, SQA and Founder
+      - if: matrix.shard == 'browser'
+        name: Verify every device and browser combination in QA, SQA and Founder
         run: node scripts/test-device-matrix.mjs --require-all --output-dir test-results/device-matrix
-      - name: Verify the Founder business review end to end in all engines
+      - if: matrix.shard == 'browser'
+        name: Verify the Founder business review end to end in all engines
         shell: bash
         run: |
           set -euo pipefail
           for browser in chromium firefox webkit; do
             node scripts/test-founder-browser.mjs --browser "$browser" --output-dir "test-results/phase8/founder-$browser"
           done
-      - name: Verify SQA compliance testing end to end in all engines
+      - if: matrix.shard == 'browser'
+        name: Verify SQA compliance testing end to end in all engines
         shell: bash
         run: |
           set -euo pipefail
@@ -109,7 +121,7 @@ jobs:
             node scripts/test-sqa-browser.mjs --browser "$browser" --output-dir "test-results/phase8/sqa-$browser"
           done
       - name: Retain mode browser diagnostics
-        if: ${{ always() }}
+        if: ${{ always() && matrix.shard == 'browser' }}
         uses: actions/upload-artifact@v4
         with:
           name: qase-mode-browser-${{ github.sha }}
@@ -128,8 +140,22 @@ jobs:
             test-results/device-matrix/results.json
           if-no-files-found: warn
           retention-days: 7
+
+  production-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      QASE_IMAGE: qase:sha-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
       - name: Verify release content when using the delivered snapshot
         run: node scripts/verify-release.mjs
+      - run: npm run audit:dependencies
       - name: Validate production image
         run: |
           RELEASE_ID=$(node -p "JSON.parse(require('fs').readFileSync('public/release.json')).releaseId")
@@ -153,6 +179,23 @@ jobs:
             qase-image-${{ github.sha }}.json
           if-no-files-found: error
           retention-days: 7
+
+  verify:
+    needs: [checks, production-image]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Require every regression, browser and image check
+        run: test "${{ needs.checks.result }}" = success && test "${{ needs.production-image.result }}" = success
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Verify release content when using the delivered snapshot
+        run: node scripts/verify-release.mjs
       - name: Package reviewed source
         run: npm run package
       - uses: actions/upload-artifact@v4

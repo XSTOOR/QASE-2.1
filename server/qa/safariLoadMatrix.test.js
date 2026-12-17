@@ -71,18 +71,25 @@ test('SAF-LOAD-005: SSL certificate failure classifies ssl_certificate — no by
 	assert.match(src, /ignoreHTTPSErrors:\s*false/);
 });
 
-test('SAF-LOAD-006: slow-loading site — DOM-accessibility gate passes without networkidle (bounded)', async () => {
+test('SAF-LOAD-006: slow-loading site — DOM-accessibility gate passes without networkidle (bounded)', async t => {
+	let pending = false;
 	const server = http.createServer((req, res) => {
-		if (req.url === '/slow.png') { setTimeout(() => res.end(), 60_000); return; }
+		if (req.url === '/slow.png') {
+			pending = true;
+			const timer = setTimeout(() => { pending = false; res.end(); }, 60_000);
+			res.once('close', () => clearTimeout(timer));
+			return;
+		}
 		res.setHeader('Content-Type', 'text/html');
 		res.end('<html><body><h1>Slow site</h1><img src="/slow.png"><p>content</p></body></html>');
 	});
 	await new Promise(r => server.listen(0, '127.0.0.1', r));
-	test.after(() => server.close());
+	t.after(() => { server.close(); server.closeAllConnections(); });
 	const t0 = Date.now();
 	const { status, dom, log } = await openTargetPage('http://127.0.0.1:' + server.address().port + '/');
 	assert.equal(status, 200);
 	assert.ok(log.domAccessibility?.accessible, 'DOM accessible while slow subresource still pending');
+	assert.ok(pending, 'the slow request started and its response did not finish');
 	assert.ok(Date.now() - t0 < 40_000, 'bounded, no 60s hang on the pending subresource');
 	assert.ok(dom.els > 0);
 });

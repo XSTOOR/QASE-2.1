@@ -2452,9 +2452,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			// The run's fan-out engines (or the default matrix) — the primary
 			// engine leads. Safari always rides along so its row is present
 			// (honest BLOCKED unless a real SafariDriver is configured).
+			const crossBrowserFanout = createCrossBrowserFanout({ session, env });
 			const requested = Array.from(new Set([
 				browser.engine,
-				...createCrossBrowserFanout({ session, env }).engines,
+				...crossBrowserFanout.engines,
 				'safari'
 			].filter(Boolean)));
 			const result = await verifyRuntime({ engines: requested, env });

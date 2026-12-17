@@ -142,6 +142,7 @@ test('EDGE-AVL-004 explicit override pointing at a missing file → NOT_CONFIGUR
 
 test('EDGE-AVL-005 registry executable detected → AVAILABLE at executable_detected tier', async () => {
 	const verdict = await detectEdgeAvailability({
+		canExecute: file => file === '/workspace/.local-browsers/edge/opt/microsoft/msedge/microsoft-edge',
 		config: { enabled: true, channel: 'msedge', executablePath: '' },
 		registryEntry: async () => ({ status: 'present', executablePath: '/workspace/.local-browsers/edge/opt/microsoft/msedge/microsoft-edge', version: '124.0.2478.67' }),
 	});

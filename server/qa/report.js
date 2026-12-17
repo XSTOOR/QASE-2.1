@@ -285,6 +285,25 @@ export function adaptiveReport({ session, findings, dismissed, coverage, limitat
 			[event.classification, event.method, event.url, event.status, event.reason,
 				event.performance && (event.durationMs ?? event.observedMs) + ' ms', event.id].filter(Boolean).join(' · '))
 	] : [];
+	// Phase 10: runtime vocabulary counts from the domIntelligence stash
+	// (additive — only when the runtime module produced a report).
+	const runtimeModule = session.domIntelligence?.modules?.find(m => m.id === 'runtime');
+	const runtimeVocabulary = runtimeModule?.checks?.confidenceCounts ? [
+		'Network & runtime correlation confidence — ' + Object.entries(runtimeModule.checks.confidenceCounts).map(([level, n]) => `${level} ${n}`).join(', ') + (runtimeModule.checks.repeats ? `; ${runtimeModule.checks.repeats} repeated failed/slow target(s) flagged for verification` : ''),
+		...(Object.entries(runtimeModule.checks.requestLifecycleCounts ?? {}).map(([state, n]) => `Request lifecycle ${state}: ${n}`)),
+		...(runtimeModule.checks.monitoringSessionId ? [`Monitoring session ${runtimeModule.checks.monitoringSessionId} (${runtimeModule.checks.monitoringStatus ?? 'status not recorded'})`] : []),
+		...(runtimeModule.checks.reproSteps ? [`${runtimeModule.checks.reproSteps} reproduction-step record(s) captured for network/runtime findings`] : []),
+		// Phase 10 Safari SFN5 (#23333): slow-API bands, security
+		// observations, Layer-1 monitor coverage — only from real data.
+		...(runtimeModule.checks.slowApiBands ? [Object.entries(runtimeModule.checks.slowApiBands).filter(([, n]) => n > 0).map(([band, n]) => `slow-API ${band}: ${n}`).join(' · ') || 'slow-API: all observable responses passed their bands'] : []),
+		...(runtimeModule.checks.securityObservations ? [
+			`Security observations: ${runtimeModule.checks.securityObservations}` + (runtimeModule.checks.securitySummary ? ` (mixed-content ${runtimeModule.checks.securitySummary.mixedContentState ?? 'not-observable'}; CSP ${runtimeModule.checks.securitySummary.cspViolations ?? 0}; SRI ${runtimeModule.checks.securitySummary.sriViolations ?? 0})` : ''),
+		] : []),
+		...(runtimeModule.checks.monitor ? [
+			`Network/runtime monitor: ${runtimeModule.checks.monitor.drained ? 'drained' : runtimeModule.checks.monitor.attached ? 'attached' : 'not attached'}${runtimeModule.checks.monitor.cycles ? `, ${runtimeModule.checks.monitor.cycles} cycle(s)` : ''}` + (runtimeModule.checks.monitor.coverage?.requests ? `; coverage requests ${runtimeModule.checks.monitor.coverage.requests.aggregate}` : ''),
+			...(runtimeModule.checks.monitor.limitations ?? []).map(l => `monitor limitation: ${l}`),
+		] : []),
+	] : [];
 	const sections = [
 		section('summary', '1. Executive summary', [`Verdict: ${verdict}. Completion gate: ${gate.status}.`, `${findings.length} confirmed finding(s); ${counts.passed} of ${coverageRows.length} categories passed, ${counts.failed} failed.`]),
 		section('gate', '2. Completion gate', gate.checks.map(check => `${check.ok ? '✓' : '✗'} ${check.id}: ${check.detail}`)),
@@ -297,7 +316,7 @@ export function adaptiveReport({ session, findings, dismissed, coverage, limitat
 		section('capabilities', coverage.selectedTools ? '9. Selected check coverage' : `9. Capability matrix (${CAPABILITY_COUNT} categories)`, [`${Object.entries(counts).map(([state, n]) => `${STATE_LABEL[state]} ${n}`).join(' · ')}`]),
 		section('severity', '10. Findings by severity', SEVERITIES.map(severity => `${severity}: ${findings.filter(item => item.severity === severity).length}`)),
 		section('findings', '11. Findings', findings.slice(0, 40).map(findingLine)),
-		section('evidence', '12. Evidence index', [...runtimeIndex, ...findings.slice(0, 40).map(item => `${item.title}: ${item.artifactId ? `screenshot ${item.artifactId}; ` : ''}${(item.steps ?? []).length} step(s); ${String(item.evidence ?? '').split('\n')[0].slice(0, 160)}`)]),
+		section('evidence', '12. Evidence index', [...runtimeIndex, ...runtimeVocabulary, ...findings.slice(0, 40).map(item => `${item.title}: ${item.artifactId ? `screenshot ${item.artifactId}; ` : ''}${(item.steps ?? []).length} step(s); ${String(item.evidence ?? '').split('\n')[0].slice(0, 160)}`)]),
 		// DOM integrity is reported with motion and interaction: both come from watching the page change.
 		...['functional', 'layout', 'motion', 'a11y', 'performance', 'security'].map((group, index) => {
 			const groups = group === 'motion' ? ['motion', 'dom'] : [group];

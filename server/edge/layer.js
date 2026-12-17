@@ -120,6 +120,7 @@ export async function createEdgeLayer(options = {}) {
 		const availability = await detectEdgeAvailability({
 			config,
 			registryEntry: registry !== undefined ? () => registry : undefined,
+			canExecute: options.canExecute,
 			...(options.launchProbe ? { launchProbe: options.launchProbe } : {}),
 		});
 		const adapterInfo = adapter.connectionInfo();
@@ -492,6 +493,7 @@ export async function createEdgeLayer(options = {}) {
 		const availability = await detectEdgeAvailability({
 			config,
 			registryEntry: registry !== undefined ? () => registry : undefined,
+			canExecute: options.canExecute,
 			...(options.launchProbe ? { launchProbe: options.launchProbe } : {}),
 		});
 		const channelDiscovery = await channels();
