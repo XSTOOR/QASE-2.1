@@ -36,7 +36,7 @@ async function launch(page, base, url, tests, scopes, goal = '') {
 	]);
 	const session = await created.json();
 	if (tests) assert.deepEqual([...session.selectedTests].sort(), [...tests].sort());
-	if (scopes) assert.deepEqual(session.scopeSelection.filter(s => s !== 'browser-compatibility').sort(), [...scopes].sort());
+	if (scopes) assert.deepEqual([...session.scopeSelection].sort(), [...scopes].sort());
 	const api = base + '/api/sessions/' + session.id;
 	let run;
 	for (let i = 0; i < 780; i++) {
@@ -164,10 +164,8 @@ async function verifyDefaultLaunch(t, rehearsal, { outage = false } = {}) {
 	page.setDefaultTimeout(20000);
 	const run = await launch(page, runtime.base, target + (rehearsal ? '/about-first' : '/'));
 	const qa = run.report.qaEngine;
-	// The default launch selects every available standard test in the catalog.
-	// The catalog grew to 9 when the Microsoft Edge interaction check landed
-	// (ca308a4); the count follows the catalog, not a hard-coded list.
-	assert.equal(run.selectedTests.length, 9);
+	assert.deepEqual(run.selectedTests, ['navigation', 'forms', 'authentication', 'search', 'responsive', 'console_health', 'broken_links', 'media']);
+	assert.ok(!run.scopeSelection.includes('browser-compatibility'));
 	assert.deepEqual(qa.selectedCoverage.map(item => item.id), run.selectedTests);
 	if (outage) {
 		assert.equal(run.report.verdict, 'partial');
@@ -529,4 +527,57 @@ test('launcher runs only saved tools, with per-check evidence and browser witnes
 		JSON.stringify(all.map(c => [c.id, c.state, c.reason])));
 	assert.equal(events.filter(e => e.includes('/invalid/')).length, 1);
 	assert.ok(!events.some(event => /write|search|POST/.test(event)), JSON.stringify(events));
+});
+
+test('scope guidance preserves browser, access, and edits when reviewing a launch', { timeout: 90000 }, async t => {
+	const dir = await mkdtemp(join(tmpdir(), 'qa-launch-scope-'));
+	const runtime = await createSqaTestServer(dir, { env: { QASE_API_KEY: 'fixture' } });
+	t.after(async () => { await runtime.stop(); await rm(dir, { recursive: true, force: true }); });
+	await runtime.start();
+	const browser = await launchSqaTestBrowser('chromium');
+	t.after(() => browser.close());
+	const page = await browser.newPage();
+	await page.addLocatorHandler(page.locator('#feedback-modal[open]'), () => page.click('#feedback-close'));
+	await page.goto(runtime.base + '/#/runs');
+	await page.waitForFunction(() => document.body.dataset.page && !document.body.dataset.pageLoading);
+	if (!await page.locator('#qa-start[open]').count()) await page.click('#sidebar-new-run');
+	await page.fill('#qa-target-url', 'https://example.com/');
+	await page.locator('.qa-launch-options > summary').click();
+	const account = { username: 'scope-test@example.test', password: 'fixture-password', authorized: true };
+	await page.fill('#qa-account-username', account.username);
+	await page.fill('#qa-account-password', account.password);
+	await page.check('#qa-account-consent');
+	await page.check('#qa-allow-test-writes');
+	await page.click('#journey-next');
+	await page.click('#journey-custom');
+	await page.click('[data-picker-focus="browser-firefox"]');
+	await page.fill('#qa-matrix-search', 'Surface Laptop 5');
+	await page.locator('.mp-device').filter({ hasText: 'Surface Laptop 5' }).first().click();
+	await page.click('#journey-back');
+	await page.fill('#qa-goal', 'Only test navigation');
+	await page.click('#journey-next');
+	if (!await page.locator('#qa-customize[open]').count()) await page.click('#qa-customize > summary');
+	assert.deepEqual(await page.locator('input[name="qa-test"]:checked').evaluateAll(inputs => inputs.map(input => input.value)), ['navigation']);
+	await page.check('input[name="qa-test"][value="forms"]');
+	assert.equal(await page.isChecked('.qa-scope[value="forms"]'), true);
+	await page.click('#journey-back');
+	await page.fill('#qa-goal', 'Only test navigation.');
+	await page.click('#journey-next');
+	await page.click('#journey-next');
+	assert.equal(await page.locator('#journey-review-checks').innerText(), 'Navigation & links, Forms & validation');
+	assert.equal(await page.locator('#journey-review-goal-row').isVisible(), false);
+	assert.match(await page.locator('#journey-review-devices').innerText(), /Firefox.*Surface Laptop 5/);
+	assert.match(await page.locator('#journey-review-access').innerText(), /Test account provided.*marked test records/);
+	await page.route(runtime.base + '/api/sessions', route => route.fulfill({ status: 400, json: { error: 'Captured test request' } }));
+	const [request] = await Promise.all([
+		page.waitForRequest(req => req.url() === runtime.base + '/api/sessions' && req.method() === 'POST'),
+		page.click('#qa-submit')
+	]);
+	const body = request.postDataJSON();
+	assert.deepEqual(body.selectedTests, ['navigation', 'forms']);
+	assert.deepEqual([...body.scopeSelection].sort(), ['forms', 'navigation']);
+	assert.equal(body.engine, 'firefox');
+	assert.match(body.environmentId, /SURFLAP5/);
+	assert.equal(body.allowTestWrites, true);
+	assert.deepEqual(body.testAccount, account);
 });

@@ -655,6 +655,10 @@
       "sha256": "06748a37b1eddbabf6321748968ce97fa81a232bed22bc26a81b73b0735d2171"
     },
     {
+      "path": "docs/qa-handover/journey-replay-pilot.md",
+      "sha256": "277c2cfbab9960e2e8d7c2521504b055e5da3b65726b3a3a52159a0ee4effec1"
+    },
+    {
       "path": "docs/qa-handover/phase-6.3.md",
       "sha256": "88a59340500383daa52db6ea4e03ee05f84ee961cb2b3e7b9b7c6ba9ac373a9c"
     },
@@ -824,7 +828,7 @@
     },
     {
       "path": "public/app.js",
-      "sha256": "c73083f61b9dd4e537be1b8f4e35f216ee27dd9b37c1f483854506284fccf8b1"
+      "sha256": "83cf06e643c2de2922c90e4f5a1aeb1e393b4e2b61dddcbdc5ef6f0a151094a8"
     },
     {
       "path": "public/auth.css",
@@ -1488,11 +1492,11 @@
     },
     {
       "path": "public/qaEvidence.css",
-      "sha256": "4629c9d283e7d5fb2634320525723cd95ebf352f70dc308fd73fdadfd66c0fc7"
+      "sha256": "0735cdcb9476f1c6d0027da696167201e166b8b44d7ff5ea402e5629d05b8412"
     },
     {
       "path": "public/qaEvidenceView.js",
-      "sha256": "8c6ca2c1241bebd5d479a6158dd4c6c88a37f16bf8e8c62b0157a025f0051cc3"
+      "sha256": "0f79063c2a91fabf6414c57dd238006b8f155675bf7d2e0d0816ca2a4aa295c9"
     },
     {
       "path": "public/qaEvidenceView.navigationFailure.render.test.js",
@@ -1532,15 +1536,19 @@
     },
     {
       "path": "public/qaJourney.js",
-      "sha256": "40261e31c937a81a7b2276ef76b845ad430484619e7dc1e83fd30f8a219db93e"
+      "sha256": "33c8c19eb877c7f27f00c628dfc32b354b572f2abd8aef881829ce8832e4c5e2"
     },
     {
       "path": "public/qaJourney.test.js",
-      "sha256": "ab34dddb0ef26e0dff517921a7bbe201a28ba2dcd6610c7459997b192d07639d"
+      "sha256": "a22544a5f536ed9361085687e0bc2ef177aba93c35b82cb72e150578f616cdad"
     },
     {
       "path": "public/qaJourneyBlockedClick.test.js",
       "sha256": "6640750133bed98c51fbcfda9c7b0a1ba21e2e077b7e8be759c63577372be07d"
+    },
+    {
+      "path": "public/qaJourneyReplay.js",
+      "sha256": "23737699c305a62c3a830748ff9b3a62ebd0df399b13457a07c0225c1925b2dc"
     },
     {
       "path": "public/qaKickoff.js",
@@ -1967,6 +1975,10 @@
       "sha256": "cb2afab77034fa4c4d3bfc82767f9fa4570b02068f8b7787dd8314364e03a6a3"
     },
     {
+      "path": "scripts/demo-qa-replay.mjs",
+      "sha256": "01e4bafa350c6b92a16c9a21718ca41b2694f4afe5d91c5b36a08281988512c8"
+    },
+    {
       "path": "scripts/e2e-sweep.sh",
       "sha256": "d57a3d2d67da40132c1b655f9bd576063787d7fdbd58a74ecd4c7621d2a9ee7d"
     },
@@ -2316,7 +2328,7 @@
     },
     {
       "path": "server/app.js",
-      "sha256": "3c051a9d595e1da9b9b865f3c92eb7908e770b67b0a370265366fe5d9c3071a9"
+      "sha256": "bf3680990069d7dc4ded006f9c93a4e9a36526aede895f44c93b76266668a9ba"
     },
     {
       "path": "server/app.test.js",
@@ -6324,7 +6336,7 @@
     },
     {
       "path": "server/qa/browser.js",
-      "sha256": "60968431385abb9ead9fb6b099ee9645d9708ec403086c0a1421af81c11154ac"
+      "sha256": "cbfefd7a829b85a596181bf97089b41a76e85cd96379c91ea9b22f7878768558"
     },
     {
       "path": "server/qa/browser.test.js",
@@ -7204,11 +7216,31 @@
     },
     {
       "path": "server/qa/jevLauncher.browser.test.js",
-      "sha256": "534fdd5155d3558cb1d1a9d0c682ce31f8675b2ec578e0dc9010b89909e9caa8"
+      "sha256": "b2647dca33bb31104b2fb077a205124c4166a826996c9fe99cef9c2be139bca2"
     },
     {
       "path": "server/qa/journeyAction.js",
       "sha256": "18130c02154e93b53d8b1d2bf366539c5b213ca58cd15ec2838784149ad12e22"
+    },
+    {
+      "path": "server/qa/journeyApi.js",
+      "sha256": "4cc606f81b9f1897e877246a00c87a23b89c3a565ecc1e291a52fdfd0e0376cc"
+    },
+    {
+      "path": "server/qa/journeyApi.test.js",
+      "sha256": "45389f7b5c243c90740dbd5a0af0ac847d0afba779f1fd184ea221cd64dc7c82"
+    },
+    {
+      "path": "server/qa/journeyDashboard.browser.test.js",
+      "sha256": "2c2e5ce10a8478afaf421a85dc8a1ab5d3054af00d5d9fd22941f7d697076ca4"
+    },
+    {
+      "path": "server/qa/journeyReplay.js",
+      "sha256": "0084f6cc533ee2402009bb1bad657b683ae05becf3fda20d6a4d6af078d47d8d"
+    },
+    {
+      "path": "server/qa/journeyReplay.test.js",
+      "sha256": "d7a1d32107df1d1fbf745d44448f53d1b66006d05c47d399c5bc2f7f44125ab6"
     },
     {
       "path": "server/qa/keyboardDeadline.test.js",
@@ -7308,7 +7340,7 @@
     },
     {
       "path": "server/qa/navigationTool.js",
-      "sha256": "653b1fbb85e90415fd13e4537d7b61aba11145628cf75d3385cd1bb4064a305f"
+      "sha256": "3f5a10950999339c00a0af2eb1a08e89424d48dde61e55397714b02c11b4ab61"
     },
     {
       "path": "server/qa/navigationWiring.test.js",

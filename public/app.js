@@ -67,7 +67,7 @@ import { runCompletedAtOf, finishedRunMs } from './runTiming.js';
 import { formatTokens, hostOf, list, markdown, miniSummaryText, paragraph, relativeTime, section, tokenSummaryText, truncate } from './uiPrimitives.js';
 import { createPageRouter, routeHash } from './pageRouter.js';
 import { blockedRunReason, preferredResultTab, runPresentationLabel, runPresentationStatus } from './runPresentation.js';
-import { createQaJourney, normalizeWebsite } from './qaJourney.js';
+import { createQaJourney, normalizeWebsite, qaGoalSelection } from './qaJourney.js';
 import { createQaEvidenceWorkspace, isQaEvidenceRun } from './qaEvidenceView.js';
 import { isQaConversationMessage, renderQaMessageBody } from './qaConversation.js';
 import { complianceBadge, isSqaComplianceRun, renderComplianceView, fillA11yScans } from './sqaComplianceView.js';
@@ -5825,12 +5825,6 @@ function selectedQaScopeValues() {
 	const values = [...qaUi.scopeOptions.querySelectorAll('.qa-scope')]
 		.filter(box => box.checked)
 		.map(box => box.value);
-	// Browser compatibility is a UI alias for the configuration matrix: reflect
-	// it in the persisted selection when at least one configuration is chosen.
-	if (qaMatrixState.selectedEnvIds.length > 0 && !values.includes('browser-compatibility')) {
-		values.push('browser-compatibility');
-	}
-	syncQaSelectionSummary();
 	return values;
 }
 
@@ -6350,7 +6344,10 @@ function syncQaSelectionSummary() {
 
 function qaTestOption(test) {
 	const label = document.createElement('label');
-	const isAvailable = test.availability?.available !== false;
+	const unavailableReason = test.id === 'edge_interaction'
+		? 'Available through the dedicated Edge interaction workflow.'
+		: test.availability?.available === false ? test.availability.reason : null;
+	const isAvailable = test.id !== 'edge_interaction' && test.availability?.available !== false;
 	label.className = `sqa-option${isAvailable ? '' : ' is-unavailable'}`;
 	const input = document.createElement('input');
 	input.type = 'checkbox';
@@ -6373,10 +6370,10 @@ function qaTestOption(test) {
 	const description = document.createElement('small');
 	description.textContent = test.description;
 	copy.append(heading, description);
-	if (!isAvailable && test.availability?.reason) {
+	if (!isAvailable && unavailableReason) {
 		const reason = document.createElement('em');
 		reason.className = 'qa-unavailable-reason';
-		reason.textContent = test.availability.reason;
+		reason.textContent = unavailableReason;
 		copy.append(reason);
 	}
 	label.append(input, copy);
@@ -6394,17 +6391,39 @@ function paintQaTestCatalog(catalog) {
 		const bucket = byCategory.get(test.category ?? 'standard');
 		if (bucket) bucket.push(test);
 	}
+	const existing = qaUi.testOptions.childElementCount ? new Set(qaCheckedTests()) : null;
 	qaUi.testOptions.replaceChildren(...byCategory.get('standard').map(qaTestOption));
 	if (qaUi.securityOptions) {
 		qaUi.securityOptions.replaceChildren(...byCategory.get('security').map(qaTestOption));
 		qaUi.securityCategory.hidden = byCategory.get('security').length === 0;
 	}
-	qaUi.selectedTests = new Set(qaSelectableInputs().filter(input => input.checked).map(input => input.value));
-	qaUi.selectedTests.catalogSize = qaCatalogSize();
+	if (existing) {
+		for (const input of qaSelectableInputs()) input.checked = existing.has(input.value);
+	}
 	qaUi.testsState.hidden = true;
 	qaUi.testsFieldset.disabled = false;
-	syncQaSecurityGate();
-	syncQaSubmitState();
+	applyQaGoalSelection();
+}
+
+let qaGoalDraft;
+
+function applyQaGoalSelection() {
+	const next = qaGoalSelection($('qa-goal').value);
+	const key = next?.join(',');
+	if (qaSelectableInputs().length && key !== qaGoalDraft?.key) {
+		const previous = qaGoalDraft?.previous ?? { tests: qaCheckedTests(), scope: selectedQaScopeValues() };
+		const tests = new Set(next ?? previous.tests);
+		const scope = new Set(next ?? previous.scope);
+		for (const input of qaSelectableInputs()) input.checked = tests.has(input.value);
+		for (const input of qaUi.scopeOptions.querySelectorAll('.qa-scope')) {
+			const checked = scope.has(input.value);
+			if (input.checked === checked) continue;
+			input.checked = checked;
+			input.dispatchEvent(new Event('change', { bubbles: true }));
+		}
+		qaGoalDraft = key ? { key, previous } : undefined;
+	}
+	refreshQaSelection();
 }
 
 function refreshQaSelection() {
@@ -6481,6 +6500,10 @@ if (qaUi.testOptions) {
 		grid.addEventListener('change', event => {
 			const input = event.target;
 			if (input?.name !== 'qa-test') return;
+			if (qaGoalDraft && ['navigation', 'forms'].includes(input.value)) {
+				const scope = qaUi.scopeOptions.querySelector(`.qa-scope[value="${input.value}"]`);
+				scope.checked = input.checked;
+			}
 			refreshQaSelection();
 		});
 	}
@@ -6613,6 +6636,8 @@ function showQaStartPage() {
 	}, getState: () => ({
 		config: { ...state.config, model: qaLauncherModeLabel(qaUi.executionMode?.value, state.config) },
 		checks: qaUi.selectedTests.size,
+		checkNames: qaSelectableInputs().filter(input => input.checked).map(input => input.parentElement.querySelector('strong')?.textContent ?? input.value),
+		signIn: Boolean($('qa-account-username').value.trim() && $('qa-account-password').value && $('qa-account-consent').checked),
 		environmentLabel: (() => {
 			const row = qaMatrixState.index.find(r => qaMatrixState.selectedEnvIds.includes(r.envId));
 			return row ? [[row.browser || row.browserCode, row.browserVersion].filter(Boolean).join(' '), row.device, '1 run'].filter(Boolean).join(' · ') : null;
@@ -6636,12 +6661,16 @@ function showQaStartPage() {
 	// (the checkboxes live inside this form) — snapshot and restore them so
 	// coverage configuration persists across dialog re-opens and steps.
 	const draftChecks = [...qaUi.selectedTests];
+	const draftScope = selectedQaScopeValues();
 	qaUi.form.reset();
 	const selectedMode = $('qa-selected-agent'); if (selectedMode) selectedMode.textContent = qaLauncherModeLabel(qaUi.executionMode?.value, state.config);
 	if (draft.url) qaUi.targetUrl.value = draft.url;
 	if (draft.goal) $('qa-goal').value = draft.goal;
 	for (const input of qaSelectableInputs()) input.checked = draftChecks.includes(input.value);
-	refreshQaSelection();
+	if (draft.goal && draftScope) {
+		for (const input of qaUi.scopeOptions.querySelectorAll('.qa-scope')) input.checked = draftScope.includes(input.value);
+	}
+	applyQaGoalSelection();
 	// Studio context prefill first, then the matrix top bar's target URL wins
 	// if set (M4 #14423): applied AFTER reset() so it survives it.
 	applyStudioTarget(qaUi.targetUrl);
@@ -6771,6 +6800,13 @@ if (qaUi.dialog) {
 		qaMatrixRender();
 		$('qa-customize').open = false;
 	});
+	qaUi.scopeOptions?.addEventListener('change', event => {
+		const box = event.target;
+		if (!qaGoalDraft || !box.matches('.qa-scope') || !['navigation', 'forms'].includes(box.value)) return;
+		const test = qaSelectableInputs().find(input => input.value === box.value);
+		if (test) test.checked = box.checked;
+		refreshQaSelection();
+	});
 	for (const control of [qaUi.deviceSelect, qaUi.engineOptions, qaUi.scopeOptions]) {
 		control?.addEventListener('change', syncQaSelectionSummary);
 	}
@@ -6779,6 +6815,7 @@ if (qaUi.dialog) {
 	}, true);
 	// URL typing re-evaluates Start gating live (#15013).
 	qaUi.targetUrl?.addEventListener('input', () => syncQaSubmitState());
+	$('qa-goal').addEventListener('input', applyQaGoalSelection);
 	$('qa-allow-test-writes')?.addEventListener('change', syncQaSelectionSummary);
 	qaUi.close.onclick = () => closeQaStart();
 	qaUi.cancel.onclick = () => closeQaStart();
@@ -7090,7 +7127,8 @@ if (qaUi.dialog) {
 		const device = activeTestEnvStore?.get?.()?.device || pendingDeviceId();
 		const deviceLandscape = (qaUi.deviceLandscape?.checked) === true;
 		const goal = $('qa-goal')?.value.trim();
-		const kickoffText = [targetUrl, scopeMessage, goal ? `User focus for this run: ${goal}` : ''].filter(Boolean).join('\n');
+		const workflow = qaGoalSelection(goal) ? '' : goal;
+		const kickoffText = [targetUrl, scopeMessage, workflow ? `User focus for this run: ${workflow}` : ''].filter(Boolean).join('\n');
 		// QA matrix (#15013): the run set is the selected device–OS–browser–version
 		// configurations. At least one configuration must be selected and validated.
 		const automatic = qaJourneySelectionMode === 'quick';

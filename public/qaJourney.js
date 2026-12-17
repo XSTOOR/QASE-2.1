@@ -10,6 +10,14 @@ export function normalizeWebsite(value) {
 	} catch { return ''; }
 }
 
+/** Recognize scope-only instructions. Keep open-ended workflows as written. */
+export function qaGoalSelection(goal) {
+	const text = String(goal ?? '').trim().toLowerCase().replace(/[.!]$/, '').replace(/[^\S\r\n]+/g, ' ');
+	const match = /^(?:only )?(?:test |check )?(navigation|forms?)(?: (?:and|&) (navigation|forms?))?(?: only)?$/.exec(text);
+	if (!match) return undefined;
+	return [...new Set(match.slice(1).filter(Boolean).map(name => name === 'navigation' ? name : 'forms'))].sort();
+}
+
 export function createQaJourney({ document, getState, changed, onBlocked }) {
 	const $ = id => document.getElementById(id);
 	const form = $('qa-form');
@@ -73,14 +81,20 @@ export function createQaJourney({ document, getState, changed, onBlocked }) {
 		submit.hidden = step === 1;
 		submit.disabled = Boolean(state.busy || !ready || blocked || !normalized);
 		$('journey-review-url').textContent = normalized || 'Add a website';
-		$('journey-review-checks').textContent = `${state.checks} selected`;
+		$('journey-review-checks').textContent = state.checkNames?.join(', ') || `${state.checks} selected`;
 		$('journey-review-devices').textContent = state.environmentLabel || state.browserLabel || 'Choose one browser and one device';
 		$('journey-review-model').textContent = state.config?.model || 'Provided by Qase';
 		const writes = $('qa-allow-test-writes');
-		if ($('journey-review-access')) $('journey-review-access').textContent = writes?.checked ? 'Reads, local input checks and marked test records (up to 10 submissions)' : 'Reads and local input checks; no test-record submissions';
+		if ($('journey-review-access')) {
+			const access = writes?.checked
+				? 'Reads, local input checks and marked test records (up to 10 submissions)'
+				: 'Reads and local input checks; no test-record submissions';
+			$('journey-review-access').textContent = state.signIn ? 'Test account provided. ' + access : access;
+		}
 		const goal = $('qa-goal').value.trim();
-		$('journey-review-goal-row').hidden = !goal;
-		$('journey-review-goal').textContent = goal;
+		const workflow = qaGoalSelection(goal) ? '' : goal;
+		$('journey-review-goal-row').hidden = !workflow;
+		$('journey-review-goal').textContent = workflow;
 		const reason = state.busy ? 'Creating your run…'
 			: blocked || (!ready ? 'Qase’s model service is unavailable. Your test setup is preserved.'
 				: step === 1 ? 'One browser configuration will run.'

@@ -257,11 +257,12 @@ export function emulatedTouchDetected(facts) {
 		|| (facts.launchedEngineId === 'chromium' && facts.maxTouchPoints > 0);
 }
 
-export async function createQaBrowser({ session, allowWrites = false, publishFrame, onBlocked, onScreenMismatch, limitPageLoads, diagnostics = createRuntimeDiagnostics({ session }), runId, logger, trustedOrigins = [], env = process.env, headless = env.QASE_HEADLESS !== 'false' } = {}) {
+export async function createQaBrowser({ session, localOnly = false, allowWrites = false, publishFrame, onBlocked, onScreenMismatch, limitPageLoads, diagnostics = createRuntimeDiagnostics({ session }), runId, logger, trustedOrigins = [], env = process.env, headless = env.QASE_HEADLESS !== 'false' } = {}) {
 	// One plan for every mode: the engine follows the selected browser, an
 	// unrunnable selection is refused, a branded binary or device farm is used
 	// when available (server/runRuntime.js).
 	const plan = await runtimePlan(session);
+	if (localOnly && plan.remote) throw new Error('This operation requires a local browser.');
 	const engine = plan.remote ? { id: plan.engineId, launch: {} } : await resolveEngine(plan.engineId);
 	if (!plan.remote && !plan.brandedExecutablePath && !engine.available) throw Object.assign(new Error(engine.reason ?? `The ${engine.id} browser is not available.`), { code: 'ENGINE_UNAVAILABLE' });
 	let brandedLaunchError;
@@ -633,7 +634,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		return { accessible: false, readiness };
 	}
 
-	async function goto(page, url, log, { timeoutMs = 30000, quietMs, restoringLinks = false } = {}) {
+	async function goto(page, url, log, { timeoutMs = 30000, quietMs, restoringLinks = false, resolveEntryAlias = true } = {}) {
 		let response;
 		if (log) {
 			delete log.navigationError;
@@ -643,7 +644,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		}
 		try {
 			const requested = new URL(url);
-			if (entry.protocol === 'https:' && !entry.port && (requested.href === entry.href || secureEntryRedirect(entry, url))) {
+			if (resolveEntryAlias && entry.protocol === 'https:' && !entry.port && (requested.href === entry.href || secureEntryRedirect(entry, url))) {
 				entryRedirect ??= resolveEntryRedirect(page, timeoutMs).catch(() => undefined);
 				const alias = await entryRedirect;
 				if (alias && requested.href === entry.href) url = alias.href;

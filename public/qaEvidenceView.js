@@ -6,6 +6,7 @@
  * the candidates triage dismissed. Data comes from the session (pushed over
  * SSE) plus GET /api/sessions/:id/qa-evidence for the finding index.
  */
+import { journeyPanel } from './qaJourneyReplay.js';
 import { runPresentationLabel } from './runPresentation.js';
 import { buildFindingFixPrompt } from './fixPromptBuilder.js';
 import { appendDomSnapshotCard } from './domSnapshotView.js';
@@ -247,7 +248,7 @@ export function checkIdsOfFinding(finding) {
 // Phase 2.3 merge: keep BOTH sides — Phase 1.3 mapping helpers (HEAD) and
 // DEV's extended present() signature (network runtime / edge dynamic /
 // UI consistency filters + comparison). The two helpers sit above present().
-function present(root, session, evidence, { live, error, retry, onFinding, onFindings, onActivity, domSnapshotData, layoutData, a11yData, dynamicData, runtimeData, domCompareData, safariDefectData, crossBrowserData, crossBrowserComparison, findingFilters, networkRuntimeFilters, edgeDynamicFilters, uiConsistencyFilters, onNetworkRuntimeIssueStatus, onNetworkRuntimeRerun, onEdgeDynamicIssueStatus, onEdgeDynamicRerun, rerender }) {
+function present(root, session, evidence, { api, live, error, retry, onFinding, onFindings, onActivity, domSnapshotData, layoutData, a11yData, dynamicData, runtimeData, domCompareData, safariDefectData, crossBrowserData, crossBrowserComparison, findingFilters, networkRuntimeFilters, edgeDynamicFilters, uiConsistencyFilters, onNetworkRuntimeIssueStatus, onNetworkRuntimeRerun, onEdgeDynamicIssueStatus, onEdgeDynamicRerun, rerender }) {
 	const doc = root.ownerDocument;
 	const create = (tag, className, text) => {
 		const node = doc.createElement(tag);
@@ -385,6 +386,11 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 		filter: previous?.querySelector('.rs-filter.is-on')?.dataset.outcome,
 		open: [...(previous?.querySelectorAll('.rs-row details[open]') ?? [])].map(node => node.closest('.rs-row').dataset.checkId)
 	});
+	if (api && session.status === 'done' && session.mode === 'qa' &&
+		session.report?.qaEngine?.plan?.scenarios?.some(check => check.navigation?.controls?.length)) {
+		const old = root.querySelector?.('.qa-journeys');
+		workspace.append(old?.dataset?.run === session.id ? old : journeyPanel(doc, api, session.id));
+	}
 	if (summaryView) workspace.append(summaryView);
 
 	// Metrics.
@@ -1152,7 +1158,7 @@ export function createQaEvidenceWorkspace({ api, plan, report, ...actions }) {
 			]);
 		if (snapshot === signature) return;
 		signature = snapshot;
-		const options = { ...actions, error, retry: () => schedule(0) };
+		const options = { api, ...actions, error, retry: () => schedule(0) };
 		presentPlan(plan, session, options);
 			present(report, session, evidence, { ...options, ...actions, live: false, domSnapshotData, layoutData, a11yData, dynamicData, runtimeData, domCompareData, safariDefectData, crossBrowserData: evidence?.crossBrowser ?? session.crossBrowser, crossBrowserComparison: evidence?.crossBrowserComparison ?? report?.crossBrowserComparison, findingFilters, networkRuntimeFilters, edgeDynamicFilters, uiConsistencyFilters, rerender: () => { signature = undefined; render(); } });
 	}

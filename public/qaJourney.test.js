@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createQaJourney, normalizeWebsite } from './qaJourney.js';
+import { createQaJourney, normalizeWebsite, qaGoalSelection } from './qaJourney.js';
 import { workflowStatus } from './workflowStatus.js';
 
 for (const ready of [true, false]) test(`platform model readiness (${ready}) never requires provider setup`, () => {
@@ -27,6 +27,15 @@ for (const ready of [true, false]) test(`platform model readiness (${ready}) nev
 	assert.equal(nodes.has('journey-configure'), false);
 	assert.doesNotMatch(node('journey-footer-hint').textContent, /API key|[Cc]onnect|[Ss]ettings/);
 	if (!ready) assert.match(node('journey-footer-hint').textContent, /model service is unavailable/);
+});
+
+test('scope-only instructions select checks and leave workflows intact', () => {
+	assert.deepEqual(qaGoalSelection(' Only test navigation. '), ['navigation']);
+	assert.deepEqual(qaGoalSelection('Check navigation and forms only'), ['forms', 'navigation']);
+	assert.deepEqual(qaGoalSelection('Test forms & navigation'), ['forms', 'navigation']);
+	for (const goal of ['', 'Test navigation after signing in', 'Contact us -> /contact', 'Navigation\nCheck the Pricing link']) {
+		assert.equal(qaGoalSelection(goal), undefined);
+	}
 });
 
 test('a bare domain becomes a valid HTTPS target while explicit HTTP is preserved', () => {

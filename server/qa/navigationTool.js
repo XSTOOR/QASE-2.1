@@ -128,7 +128,7 @@ function navigationError(error) {
 	return 'browser error';
 }
 
-export function navigationAdapter({ browser, save, request, isSignInPage, dialogProof, visitedLinks, deferNavigation, parallelLinks }) {
+export function navigationAdapter({ browser, save, request, isSignInPage, dialogProof, visitedLinks, deferNavigation, parallelLinks, replayTarget }) {
 	async function follow(first, selection, { page, deadline, signal, current = () => true, inventory, phase }) {
 		const { sourceUrl, runId, checkId } = selection;
 		const unresolved = reason => ({ runId, checkId, verdict: 'inconclusive', reason });
@@ -352,8 +352,12 @@ export function navigationAdapter({ browser, save, request, isSignInPage, dialog
 	return async (selection, options) => {
 		const { page, deadline, signal } = options;
 		const { section, sourceUrl, runId, checkId } = selection;
-		const { links, truncated } = await page.evaluate(navigationSections, { inventory: true, label: request.label });
+		const inventory = await page.evaluate(navigationSections, { inventory: true, label: request.label });
+		const { truncated } = inventory;
+		const links = replayTarget ? inventory.links.filter(link => link.section === section) : inventory.links;
 		const unresolved = reason => ({ runId, checkId, verdict: 'inconclusive', reason });
+		if (replayTarget && (truncated || links.length !== 1 || links[0].href !== replayTarget))
+			return unresolved('The recorded target changed before replay.');
 		if (!links.some(link => link.section === section)) return unresolved('The selected links changed before the click.');
 		if (request.label && new Set(links.map(link => link.href)).size > 1) return unresolved('Several links have this label and different destinations.');
 		// Keep JEV's first choice, but spend a short slice on new destinations

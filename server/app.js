@@ -1,4 +1,5 @@
 import * as path from 'node:path';
+import { registerJourneyRoutes } from './qa/journeyApi.js';
 import * as fs from 'node:fs';
 import { chooseAutomaticBrowser } from './automaticBrowser.js';
 import { createSingleRunAdmission } from './singleRunAdmission.js';
@@ -4224,6 +4225,8 @@ export function createApplication(options = {}) {
 			serverNow: Date.now()
 		});
 	});
+
+	registerJourneyRoutes(app, { services, environment, requireSession, requireDeveloperPlusGuarded });
 
 	app.get('/api/sessions/:id/qa-evidence', async (request, response) => {
 		const session = await requireSession(request, response);
