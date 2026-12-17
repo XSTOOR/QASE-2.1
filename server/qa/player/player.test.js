@@ -562,3 +562,10 @@ test('a planned journey that ends on another site is not attempted', async () =>
 	assert.equal(leavesSite('Open the pricing page and compare plans', 'https://shop.test/'), false);
 	assert.equal(leavesSite('Go to docs.shop.test and open the API guide', 'https://shop.test/'), false, 'a subdomain is the same site');
 });
+
+test('grouped findings name query-routed pages by their query, not "/item, /item"', async () => {
+	const { groupSimilar } = await import('./polish.js');
+	const finding = id => ({ detector: 'page.duplicate_ids', category: 'accessibility', severity: 'low', url: `https://news.test/item?id=${id}`, title: `${id % 7 + 2} duplicate element ids`, actual: 'Repeated ids.' });
+	const [grouped] = groupSimilar([finding(1), finding(2), finding(3)]);
+	assert.match(grouped.actual, /\/item\?id=1, \/item\?id=2, \/item\?id=3/);
+});

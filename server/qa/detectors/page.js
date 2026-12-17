@@ -3,6 +3,7 @@
  * content, console, network and performance. One call audits one page in one
  * viewport, scrolling through it so below-the-fold content is measured too.
  */
+import { renderedContrast } from './png.js';
 import { candidate } from '../findings.js';
 import { pageAudit } from './pageAudit.js';
 
@@ -119,23 +120,8 @@ async function measureRenderedContrast(page, selector) {
 	try {
 		const locator = page.locator(selector).first();
 		const bytes = await locator.screenshot({ type: 'png', timeout: 3000, animations: 'disabled' });
-		return await page.evaluate(async base64 => {
-			const image = new Image();
-			image.src = `data:image/png;base64,${base64}`;
-			await image.decode();
-			const canvas = document.createElement('canvas');
-			canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
-			const context = canvas.getContext('2d', { willReadFrequently: true });
-			context.drawImage(image, 0, 0);
-			const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
-			const channel = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
-			const values = [];
-			for (let i = 0; i < data.length; i += 4) values.push(0.2126 * channel(data[i]) + 0.7152 * channel(data[i + 1]) + 0.0722 * channel(data[i + 2]));
-			if (values.length < 16) return undefined;
-			values.sort((a, b) => a - b);
-			const low = values[Math.floor(values.length * 0.03)], high = values[Math.floor(values.length * 0.97)];
-			return Math.round(((high + 0.05) / (low + 0.05)) * 100) / 100;
-		}, bytes.toString('base64'));
+		// Decoded here, not in the page: the site never sees the check (see png.js).
+		return renderedContrast(bytes);
 	} catch { return undefined; }
 }
 

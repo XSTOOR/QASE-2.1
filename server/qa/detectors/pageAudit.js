@@ -400,6 +400,9 @@ export function pageAudit(options = {}) {
 		if ((element.getAttribute('aria-label') || element.getAttribute('title') || '').trim()) return true;
 		if ((element.innerText || '').trim()) return true;
 		if ([...element.querySelectorAll('img[alt],svg title,svg[aria-label]')].some(item => (item.getAttribute('alt') || item.textContent || item.getAttribute('aria-label') || '').trim())) return true;
+		// The name is computed from the content, and an inner element's aria-label or title is part of it
+		// (Hacker News: <a><div class="votearrow" title="upvote"></div></a> is announced as "upvote").
+		if ([...element.querySelectorAll('[aria-label],[title]')].some(item => !item.closest('[aria-hidden="true"]') && (item.getAttribute('aria-label') || item.getAttribute('title') || '').trim())) return true;
 		if (element.tagName === 'INPUT' && ['submit', 'button', 'reset'].includes(element.type) && element.value) return true;
 		return false;
 	};

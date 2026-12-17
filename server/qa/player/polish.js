@@ -27,6 +27,9 @@ const trailingFile = /: (\S+\.[a-z0-9]{2,5})$/i;
 const measured = /\s*\(([^()]*\d[^()]*)\)\s*$/; // "(CLS 0.337)", "(4.2 s)"
 const examplesOf = finding => { const title = String(finding.title ?? ''); const quotes = [...title.matchAll(quoted)].map(match => match[0]); const file = title.match(trailingFile)?.[1]; const value = title.match(measured)?.[1]; return quotes.length ? quotes : file ? [file] : value ? [value] : []; };
 
+/** A page's address for a list: its path, plus the query when the site routes by query (/item?id=1). */
+const shortUrl = url => { try { const parsed = new URL(url); return `${parsed.pathname}${parsed.search.length > 1 && parsed.search.length <= 40 ? parsed.search : ''}`; } catch { return url; } };
+
 export function groupSimilar(findings, { min = 3 } = {}) {
 	const groups = new Map();
 	for (const finding of findings) {
@@ -62,7 +65,7 @@ export function groupSimilar(findings, { min = 3 } = {}) {
 		const viewports = [...new Set(list.flatMap(item => item.viewports ?? []))];
 		const counted = /^\d+ /.test(String(first.title));
 		const base = (counted ? String(first.title).replace(/^\d+ /, '').replace(/^(\w+?)s\b/, '$1') : String(first.title).replace(measured, '').split(':')[0].replace(quoted, '')).replace(/\s+/g, ' ').trim() || first.title;
-		const where = examples.length ? `Seen at ${examples.slice(0, 8).join(', ')}${examples.length > 8 ? ` and ${examples.length - 8} more` : ''}${urls.length > 1 ? ` on ${urls.length} pages` : ''}.` : `Seen on ${urls.length} pages: ${urls.slice(0, 6).map(url => { try { return new URL(url).pathname; } catch { return url; } }).join(', ')}${urls.length > 6 ? '…' : ''}.`;
+		const where = examples.length ? `Seen at ${examples.slice(0, 8).join(', ')}${examples.length > 8 ? ` and ${examples.length - 8} more` : ''}${urls.length > 1 ? ` on ${urls.length} pages` : ''}.` : `Seen on ${urls.length} pages: ${urls.slice(0, 6).map(shortUrl).join(', ')}${urls.length > 6 ? '…' : ''}.`;
 		out.push({
 			...first,
 			title: counted ? `${base.charAt(0).toUpperCase()}${base.slice(1)} (${urls.length > 1 ? `${urls.length} pages` : `${list.length} places`})` : `${base} (${urls.length > 1 ? `${urls.length} pages` : `${list.length} places`})`,

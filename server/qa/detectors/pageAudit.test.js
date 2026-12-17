@@ -149,3 +149,36 @@ test('a heading rendered inside a web component (shadow DOM) counts as the page 
 		assert.ok(kinds(await tab.evaluate(pageAudit, {})).includes('missing_h1'), 'a page with no heading anywhere is still reported');
 	} finally { await browser.close(); }
 });
+
+test('rendered contrast is measured outside the page: exact WCAG values, and no errors on a page whose CSP blocks data: images', { timeout: 60_000 }, async () => {
+	const { renderedContrast } = await import('./png.js');
+	const browser = await chromium.launch();
+	try {
+		const tab = await browser.newPage();
+		const measure = async (fg, bg, head = '') => { await tab.setContent(`${head}<p id=t style="font:bold 40px sans-serif;color:${fg};background:${bg};padding:10px;margin:0;display:inline-block">Contrast</p>`); return renderedContrast(await tab.locator('#t').screenshot({ type: 'png' })); };
+		assert.equal(await measure('#000', '#fff'), 21);
+		assert.equal(await measure('#777', '#fff'), 4.48);
+		assert.equal(await measure('#bfbfbf', '#f5f5f5'), 1.69);
+		const errors = [];
+		tab.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+		assert.ok(await measure('#767676', '#fff', `<meta http-equiv="Content-Security-Policy" content="img-src 'self'">`) > 4);
+		assert.deepEqual(errors, [], 'the check leaves no trace in the page');
+		assert.equal(renderedContrast(Buffer.from('not a png')), undefined);
+	} finally { await browser.close(); }
+});
+
+test('a link named by an inner element\'s title or aria-label has a name; an empty one does not', { timeout: 60_000 }, async () => {
+	const browser = await chromium.launch();
+	try {
+		const tab = await browser.newPage();
+		await tab.setContent(`<!doctype html><html lang="en"><head><title>T</title></head><body><main><h1>List</h1>
+			<a id="up_1" href="/vote?id=1"><div class="votearrow" title="upvote" style="width:10px;height:10px;background:#999"></div></a>
+			<a id="up_2" href="/vote?id=2"><span aria-label="upvote" style="display:inline-block;width:10px;height:10px;background:#999"></span></a>
+			<a id="bare" href="/x"><span aria-hidden="true" title="decor" style="display:inline-block;width:10px;height:10px;background:#999"></span></a></main></body></html>`);
+		const result = await tab.evaluate(pageAudit, {});
+		const unnamed = (result.issues ?? result).find(issue => issue.kind === 'control_no_name');
+		assert.ok(unnamed, 'the bare link is still reported');
+		assert.match(unnamed.title, /^1 button or link has/);
+		assert.match(unnamed.selector, /#bare/);
+	} finally { await browser.close(); }
+});
