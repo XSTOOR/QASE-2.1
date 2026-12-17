@@ -12,7 +12,7 @@ import { UNTRUSTED_CONTENT_RULE } from '../untrustedContent.js';
 import { CAPABILITIES, applicability } from './capabilities.js';
 
 export const SCENARIO_STATES = ['pending', 'running', 'passed', 'failed', 'blocked', 'inconclusive', 'not_applicable', 'unsupported', 'not_executed'];
-const MULTI_PAGE = new Set(['dom_idle', 'viewports', 'keyboard', 'history', 'persistence', 'hover', 'reduced_motion', 'dark_mode', 'injection', 'performance', 'offline', 'slow_network', 'memory', 'storage', 'seo', 'i18n', 'permissions', 'authz', 'roles']);
+const MULTI_PAGE = new Set(['accessibility', 'dom_engine', 'dom_idle', 'viewports', 'keyboard', 'history', 'persistence', 'hover', 'reduced_motion', 'dark_mode', 'injection', 'performance', 'offline', 'slow_network', 'memory', 'storage', 'seo', 'i18n', 'permissions', 'authz', 'roles']);
 export const TERMINAL = new Set(SCENARIO_STATES.filter(state => !['pending', 'running'].includes(state)));
 
 const UNIT_TITLES = {
@@ -23,11 +23,15 @@ const UNIT_TITLES = {
 	keyboard: 'Keyboard navigation and structure', history: 'Back/forward navigation', persistence: 'Reload and session persistence', offline: 'Offline and third-party failure',
 	slow_network: 'Slow network', performance: 'Performance timings', memory: 'Memory growth', seo: 'Search-engine metadata', pwa: 'Web app manifest',
 	i18n: 'Language and translation keys', media: 'Media captions and autoplay', permissions: 'Permission prompts on load', websocket: 'WebSocket health',
-	storage: 'Browser storage', search: 'Search, filters, sorting and pagination', authz: 'Signed-out access to signed-in pages', roles: 'Role restrictions', dark_mode: 'Dark colour scheme'
+	storage: 'Browser storage', search: 'Search, filters, sorting and pagination', authz: 'Signed-out access to signed-in pages', roles: 'Role restrictions', dark_mode: 'Dark colour scheme',
+	navigation_checks: 'Navigation destination validation (real link clicks)',
+	scrolling_checks: 'Scrolling behavior validation (real scroll execution)',
+	rca_checks: 'Issue reproduction workflow (reproduce → inspect → diagnose → fix → retest)',
+	runtime_verification_checks: 'Browser runtime verification (real per-engine launch probes)'
 };
 
 // Lower is earlier. Authorization and core flows first, broad review last.
-const PRIORITY = { authz: 1, roles: 1, explore: 2, search: 2, forms: 2, interactions: 3, viewports: 3, keyboard: 3, injection: 3, security_origin: 3, persistence: 4, history: 4, redirects: 4, links: 4, performance: 4, offline: 5, slow_network: 5, storage: 5, seo: 5, pwa: 5, i18n: 5, media: 4, permissions: 5, websocket: 4, hover: 4, reduced_motion: 4, dom_idle: 4, dark_mode: 5, memory: 6, visual: 7 };
+const PRIORITY = { authz: 1, roles: 1, explore: 2, search: 2, forms: 2, interactions: 3, viewports: 3, keyboard: 3, injection: 3, security_origin: 3, persistence: 4, history: 4, redirects: 4, links: 4, performance: 4, offline: 5, slow_network: 5, storage: 5, seo: 5, pwa: 5, i18n: 5, media: 4, permissions: 5, websocket: 4, hover: 4, reduced_motion: 4, dom_idle: 4, dark_mode: 5, memory: 6, visual: 7, navigation_checks: 4, scrolling_checks: 4, rca_checks: 5, runtime_verification_checks: 6 };
 
 /**
  * The scenario contract: why it exists (the observed feature), what it does, what
@@ -156,9 +160,50 @@ export function scenariosFromGraph({ graph: model, start, signedInUrl, signedIn,
 	add('dom_idle', [...new Set([signedInUrl, ...key].filter(Boolean))].slice(0, 3));
 	add('dark_mode', key.slice(0, 2));
 	add('security_origin', []);
+	// Phase 07.A (restored after the upstream merge dropped it): the
+	// accessibility sweep is scope-gated on options.scopeSelection —
+	// undefined → full sweep (Phase 6 default), array → only when
+	// 'accessibility' or 'dom-intelligence' is selected, honest skip marker
+	// otherwise. Mirrors the DOM Engine's deriveDomEngineCoverage contract.
+	const a11yScope = options.scopeSelection;
+	if (a11yScope === undefined) {
+		add('accessibility', key.slice(0, 3));
+	} else {
+		const scopes = Array.isArray(a11yScope) ? a11yScope : [];
+		const a11ySelected = scopes.includes('accessibility') || scopes.includes('dom-intelligence');
+		if (a11ySelected) {
+			add('accessibility', key.slice(0, 3), { title: `Accessibility sweep — selected by coverage (${scopes.join(', ')})` });
+		} else {
+			// Honest skip: the plan records WHY there is no a11y scenario.
+			out.push({
+				id: 'accessibility:skipped',
+				unit: 'accessibility',
+				title: 'Accessibility sweep skipped — not in the selected scope',
+				targets: [],
+				capabilities: [],
+				priority: 5,
+				sideEffects: false,
+				skipped: true,
+				skipReason: scopes.length
+					? `Coverage selection (${scopes.join(', ')}) does not include accessibility — the accessibility sweep stayed off.`
+					: 'No coverage selection — the accessibility sweep stayed off.',
+			});
+		}
+	}
 	add('injection', ranked.filter(url => new URL(url).search || (graph.pages[url]?.features?.search ?? 0) > 0 || (graph.pages[url]?.features?.forms ?? 0) > 0).slice(0, 6).concat(start).filter((url, index, list) => list.indexOf(url) === index).slice(0, 6));
 	add('redirects', []);
 	add('links', []);
+	// Phase 12 unified DOM Engine: one orchestrator unit over the same core
+	// pages. DEFAULT OFF — the scenario exists only when the session opted in.
+	if (options.domEngine) add('dom_engine', key.slice(0, 3));
+	// Navigation Testing Engine (#24509): click-validate the header/nav links
+	// of the run's key pages — real clicks, real destinations.
+	add('navigation_checks', key.slice(0, 2));
+	add('scrolling_checks', [ranked[0]]);
+	// Phase 5 (#24596): RCA reproduction workflow — DEFAULT OFF.
+	if (options.rcaEnabled) add('rca_checks', [ranked[0]]);
+	// Phase 6 (#24601): runtime verification matrix — DEFAULT OFF.
+	if (options.runtimeVerificationEnabled) add('runtime_verification_checks', []);
 	add('performance', key.slice(0, 3));
 	add('offline', [ranked[0]]);
 	add('slow_network', [ranked[0]]);
@@ -179,11 +224,23 @@ export function scenariosFromGraph({ graph: model, start, signedInUrl, signedIn,
 }
 
 /** Ask the reasoner which journeys matter for this application (optional). */
-export async function proposeJourneys({ models, model, focus, signal, max = 3 }) {
+export function authorizedSaveJourney(model, allowWrites) {
+	if (allowWrites !== true) return undefined;
+	const entry = Object.entries(model.graph.pages).find(([, page]) => page.features?.recordForm > 0 && !page.login && !page.features.checkout && (page.status ?? 200) < 400);
+	if (!entry) return undefined;
+	const [start, page] = entry;
+	const url = new URL(start);
+	const path = url.pathname + (url.hash.startsWith('#/') ? url.hash.split('?')[0] : '');
+	const form = page.features.recordForm;
+	return { start, goal: `On ${path}, test the record creation form (form ${form}). Submit it empty, observe validation, then correct it with ordinary synthetic test data. Submit once and verify its receipt. Finish this journey before exploring other pages.`,
+		saveTarget: { path, form }, priority: 1, origin: 'graph' };
+}
+
+export async function proposeJourneys({ models, model, focus, signal, max = 3, reservedSave }) {
 	if (!models.reasonerAvailable()) return { journeys: [], source: 'none' };
 	const result = await models.json([
 		{ role: 'system', content: 'You plan exploratory QA for a web application you have just observed. Together, your journeys must cover EVERY feature area listed (each screen and each panel/tab/dialog reached by clicking): give each area its own journey that opens it, exercises its sub-features (tabs, menus, buttons, filters, settings, empty and error states) and checks the results. Journeys are read-only (writes are blocked) and achievable in about 20 browser actions; say in the goal which controls to use to get there (e.g. click "Projects" in the sidebar). Do not plan journeys about the sign-in page when the session is signed in. Journeys run in one desktop browser window: do not plan viewport/mobile/resize journeys (responsive layout, accessibility audits, security headers and performance are covered by separate automated checks); spend journeys on behaviour inside the app, going into sub-features (tabs inside panels, list items, settings sections). Answer JSON only: {"journeys":[{"goal":"…","start":"/path","why":"…","priority":1}]} ' + UNTRUSTED_CONTENT_RULE },
-		{ role: 'user', content: `${model.summary(40)}${focus ? `\nOwner's focus: ${focus}` : ''}\nPropose up to ${max} journeys covering every feature area, most important first.` }
+		{ role: 'user', content: `${model.summary(40)}${focus ? `\nOwner's focus: ${focus}` : ''}${reservedSave ? `\nA separate authorized journey handles one record save on ${reservedSave.path}. Leave that form to that journey.` : ''}\nPropose up to ${max} journeys covering every feature area, most important first.` }
 	], { maxTokens: 1500, signal, purpose: 'planning' }).catch(() => undefined);
 	const journeys = (Array.isArray(result?.journeys) ? result.journeys : [])
 		.filter(item => typeof item?.goal === 'string' && item.goal.trim())
@@ -236,6 +293,12 @@ export function revisePlan(plan, derived, { trigger, journeys = [] } = {}) {
 		const id = `explore:${journey.goal.slice(0, 60)}`;
 		if (known.has(id) || plan.scenarios.some(item => item.id === id)) continue;
 		plan.scenarios.push({ ...(journey.phase ? { phase: journey.phase } : {}), id, unit: 'explore', title: `Journey — ${journey.goal}`, goal: journey.goal, feature: journey.why ?? journey.goal, objective: journey.goal, expected: ['Each step of the journey behaves as a user would expect'], evidenceRequired: ['step trail with what each action changed', 'screenshots of new screens'], completion: 'The model reached the goal, or its step/time budget ended (recorded)', start: journey.start, why: journey.why, targets: [], capabilities: capabilitiesFor('explore'), priority: journey.priority ?? 2, sideEffects: false, state: 'pending', origin: journey.origin ?? 'reasoner', revision });
+		// b23a070 contract (dropped by the upstream merge): an authorized save
+		// journey carries its saveTarget onto the planned scenario.
+		if (journey.saveTarget) Object.assign(plan.scenarios.at(-1), {
+			saveTarget: journey.saveTarget, sideEffects: true,
+			completion: 'Validation, corrected submission and a verified receipt from the planned form.'
+		});
 		added.push(id);
 	}
 	if (!added.length) return undefined;
@@ -319,6 +382,15 @@ export function unitOutcomes(plan, extra = {}) {
 	}
 	for (const [unit, ran] of Object.entries(extra)) if (ran) bump(unit, 'executed');
 	return units;
+}
+
+/** Share the available calls across journeys while leaving a tenth of the total
+ * (up to 25 calls) for verification and reporting. Retries count as calls. */
+export function journeyCallBudget(total, used, pendingJourneys) {
+	const reserve = Math.min(25, Math.floor(total / 10));
+	const available = total - used - reserve;
+	const allocation = available > 0 ? Math.max(1, Math.floor(available / Math.max(1, pendingJourneys))) : 0;
+	return { reserve, allocation };
 }
 
 export function planSummary(plan) {

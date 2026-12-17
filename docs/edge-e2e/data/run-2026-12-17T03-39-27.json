@@ -1,0 +1,2890 @@
+{
+  "version": "1.0.0",
+  "startedAt": "2026-12-17T03:36:11.706Z",
+  "finishedAt": "2026-12-17T03:39:27.331Z",
+  "durationMs": 195626,
+  "gate": {
+    "browserTestsEnabled": true
+  },
+  "browser": {
+    "available": true,
+    "registryEntry": {
+      "code": "edge",
+      "executablePath": "/workspace/.local-browsers/edge/opt/microsoft/msedge/microsoft-edge",
+      "status": "present",
+      "version": "142.0.3595.94"
+    },
+    "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0",
+    "channels": {
+      "version": "1.1.0",
+      "channels": [
+        {
+          "name": "stable",
+          "channelId": "msedge",
+          "status": "AVAILABLE",
+          "executablePath": "/workspace/.local-browsers/edge/opt/microsoft/msedge/microsoft-edge",
+          "version": null,
+          "source": "filesystem-probe",
+          "evidenceTier": "executable_detected",
+          "probeNote": null
+        },
+        {
+          "name": "beta",
+          "channelId": "msedge-beta",
+          "status": "NOT_INSTALLED",
+          "executablePath": null,
+          "version": null,
+          "source": "filesystem-probe",
+          "evidenceTier": null,
+          "probeNote": null
+        },
+        {
+          "name": "dev",
+          "channelId": "msedge-dev",
+          "status": "NOT_INSTALLED",
+          "executablePath": null,
+          "version": null,
+          "source": "filesystem-probe",
+          "evidenceTier": null,
+          "probeNote": null
+        },
+        {
+          "name": "canary",
+          "channelId": "msedge-canary",
+          "status": "NOT_INSTALLED",
+          "executablePath": null,
+          "version": null,
+          "source": "filesystem-probe",
+          "evidenceTier": null,
+          "probeNote": null
+        }
+      ],
+      "errors": []
+    },
+    "launchDurationMs": 1066,
+    "connectedAfterClose": false
+  },
+  "scenarioServerUrl": "http://127.0.0.1:41545",
+  "scenarios": [
+    {
+      "id": "E2E-SLC-001",
+      "title": "Successful browser launch",
+      "phaseId": "edge-dom-02",
+      "category": "session-lifecycle",
+      "validationGoal": "Launch the actual Microsoft Edge binary; verify a real browser process with Edge branding.",
+      "sourceModule": "edge/initialization.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "launchDurationMs": 1066,
+        "executablePath": "/workspace/.local-browsers/edge/opt/microsoft/msedge/microsoft-edge",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0",
+        "browserConnected": true
+      },
+      "startedAt": "2026-12-17T03:36:13.070Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-SLC-002",
+      "title": "Edge installation and executable detection",
+      "phaseId": "edge-dom-02",
+      "category": "session-lifecycle",
+      "validationGoal": "Detect the installed Edge executable via the local browser registry (version, launch-verified status).",
+      "sourceModule": "localBrowserRegistry.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "code": "edge",
+        "executablePath": "/workspace/.local-browsers/edge/opt/microsoft/msedge/microsoft-edge",
+        "status": "present",
+        "version": "142.0.3595.94"
+      },
+      "startedAt": "2026-12-17T03:36:13.070Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-SLC-003",
+      "title": "Version and channel detection",
+      "phaseId": "edge-dom-02",
+      "category": "session-lifecycle",
+      "validationGoal": "Read the real Edge version from the live browser and the available channel set via channel discovery.",
+      "sourceModule": "edge/channels.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0",
+        "detectedVersion": "142.0.0.0",
+        "channelsDiscovery": {
+          "version": "1.1.0",
+          "channels": [
+            {
+              "name": "stable",
+              "channelId": "msedge",
+              "status": "AVAILABLE",
+              "executablePath": "/workspace/.local-browsers/edge/opt/microsoft/msedge/microsoft-edge",
+              "version": null,
+              "source": "filesystem-probe",
+              "evidenceTier": "executable_detected",
+              "probeNote": null
+            },
+            {
+              "name": "beta",
+              "channelId": "msedge-beta",
+              "status": "NOT_INSTALLED",
+              "executablePath": null,
+              "version": null,
+              "source": "filesystem-probe",
+              "evidenceTier": null,
+              "probeNote": null
+            },
+            {
+              "name": "dev",
+              "channelId": "msedge-dev",
+              "status": "NOT_INSTALLED",
+              "executablePath": null,
+              "version": null,
+              "source": "filesystem-probe",
+              "evidenceTier": null,
+              "probeNote": null
+            },
+            {
+              "name": "canary",
+              "channelId": "msedge-canary",
+              "status": "NOT_INSTALLED",
+              "executablePath": null,
+              "version": null,
+              "source": "filesystem-probe",
+              "evidenceTier": null,
+              "probeNote": null
+            }
+          ],
+          "errors": []
+        }
+      },
+      "startedAt": "2026-12-17T03:36:13.205Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-SLC-004",
+      "title": "Browser launch failure (invalid executable path)",
+      "phaseId": "edge-dom-02",
+      "category": "session-lifecycle",
+      "validationGoal": "Launching with a nonexistent executable path fails with a meaningful error and leaks no processes.",
+      "sourceModule": "playwright (launch contract)",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "error": "browserType.launch: Failed to launch chromium because executable doesn't exist at /nonexistent/qase-edge-probe/msedge"
+      },
+      "startedAt": "2026-12-17T03:36:13.207Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-SLC-005",
+      "title": "CDP session establishment and domain capability probe",
+      "phaseId": "edge-dom-02",
+      "category": "session-lifecycle",
+      "validationGoal": "Attach a CDP session to a real Edge page; probe supported domains; record unsupported ones honestly.",
+      "sourceModule": "edge/cdpCapabilities.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "domains": {
+          "DOM": {
+            "enabled": true
+          },
+          "CSS": {
+            "enabled": true
+          },
+          "DOMSnapshot": {
+            "enabled": true
+          },
+          "Runtime": {
+            "enabled": true
+          },
+          "Page": {
+            "enabled": true
+          },
+          "Network": {
+            "enabled": true
+          },
+          "Log": {
+            "enabled": true
+          },
+          "Accessibility": {
+            "enabled": true
+          },
+          "Animation": {
+            "enabled": true
+          },
+          "Overlay": {
+            "enabled": true
+          }
+        },
+        "unsupported": [],
+        "probeDurationMs": 33
+      },
+      "startedAt": "2026-12-17T03:36:13.388Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-SLC-006",
+      "title": "Unsupported CDP command surfaces as not supported",
+      "phaseId": "edge-dom-02",
+      "category": "session-lifecycle",
+      "validationGoal": "Sending an unsupported CDP command yields a recorded unsupported/not-supported outcome, never a fake success.",
+      "sourceModule": "edge/cdpCapabilities.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "ok": false,
+        "unsupported": true,
+        "reason": "cdpSession.send: Protocol error (QASE.notARealCommand.v1): 'QASE.notARealCommand.v1' wasn't found"
+      },
+      "startedAt": "2026-12-17T03:36:13.389Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-SLC-007",
+      "title": "Browser contexts and tabs creation/close",
+      "phaseId": "edge-dom-02",
+      "category": "session-lifecycle",
+      "validationGoal": "Create multiple browser contexts and pages, navigate, and close them cleanly.",
+      "sourceModule": "playwright (context contract)",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "contexts": 2,
+        "pagesInCtx2": 2
+      },
+      "startedAt": "2026-12-17T03:36:13.631Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-SLC-008",
+      "title": "Navigation and load completion",
+      "phaseId": "edge-dom-02",
+      "category": "session-lifecycle",
+      "validationGoal": "Navigate to a real served page; verify URL and load completion (DOM ready).",
+      "sourceModule": "playwright (navigation contract)",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "url": "http://127.0.0.1:41545/normal",
+        "readyState": "complete",
+        "title": "Normal",
+        "navigationDurationMs": 52
+      },
+      "startedAt": "2026-12-17T03:36:13.781Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-SLC-009",
+      "title": "Browser disconnected unexpectedly mid-run",
+      "phaseId": "edge-dom-02",
+      "category": "session-lifecycle",
+      "validationGoal": "Closing the browser during a pending page operation surfaces a disconnected error, not a hang or fake pass.",
+      "sourceModule": "playwright (disconnect contract)",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "disconnectError": "page.evaluate: Target page, context or browser has been closed",
+        "browserStillConnected": false
+      },
+      "startedAt": "2026-12-17T03:36:14.666Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-SLC-010",
+      "title": "Session cleanup after successful execution",
+      "phaseId": "edge-dom-02",
+      "category": "session-lifecycle",
+      "validationGoal": "After browser.close(), no open pages/contexts remain and the handle reports closed.",
+      "sourceModule": "playwright (cleanup contract)",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "connectedAfterClose": false
+      },
+      "startedAt": "2026-12-17T03:36:15.374Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-SLC-011",
+      "title": "Session cleanup after failed execution",
+      "phaseId": "edge-dom-02",
+      "category": "session-lifecycle",
+      "validationGoal": "A failed in-page operation still allows full context/page teardown with no leaked contexts.",
+      "sourceModule": "playwright (cleanup contract)",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "operationError": "page.evaluate: Error: controlled failure\n    at eval (eval at evaluate (:311:30), <anonymous>:1:15)\n    at UtilityScript.evaluate (<anonymous>:313:16)\n    at UtilityScript.<anonymous> (<anonymous>:1:4",
+        "connectedAfterClose": false
+      },
+      "startedAt": "2026-12-17T03:36:16.201Z",
+      "durationMs": 1
+    },
+    {
+      "id": "E2E-SLC-012",
+      "title": "Invalid URL navigation fails honestly",
+      "phaseId": "edge-dom-02",
+      "category": "session-lifecycle",
+      "validationGoal": "Navigating to an unreachable/invalid URL records a meaningful navigation error.",
+      "sourceModule": "playwright (navigation contract)",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "navigationError": "page.goto: net::ERR_UNSAFE_PORT at http://127.0.0.1:9/unreachable-port-qase\nCall log:\n\u001b[2m  - navigating to \"http://127.0.0.1:9/unreachable-port-qase\", waiting until \"load\"\u001b[22m\n"
+      },
+      "startedAt": "2026-12-17T03:36:16.276Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P03-001",
+      "title": "DOM inspection accuracy on a controlled page",
+      "phaseId": "edge-dom-03",
+      "category": "phase-validation",
+      "validationGoal": "Extracted element counts/attributes/relationships match the controlled fixture page.",
+      "sourceModule": "edge/domInspection.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "inspectionStatus": "completed",
+        "counts": {
+          "discovered": 30,
+          "inspected": 30,
+          "excluded": 0,
+          "uninspected": 0
+        },
+        "tagCounts": {
+          "html": 1,
+          "head": 1,
+          "meta": 1,
+          "title": 1,
+          "body": 1,
+          "h1": 1,
+          "nav": 1,
+          "a": 1,
+          "main": 1,
+          "p": 1,
+          "button": 2,
+          "form": 1,
+          "label": 1,
+          "input": 2,
+          "table": 1,
+          "thead": 1,
+          "tr": 2,
+          "th": 2,
+          "tbody": 1,
+          "td": 2,
+          "ul": 1,
+          "li": 2,
+          "img": 1,
+          "div": 1
+        },
+        "durationMs": 343,
+        "recordCount": 30
+      },
+      "startedAt": "2026-12-17T03:36:16.835Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P03-002",
+      "title": "Hidden/visible, disabled/read-only element states",
+      "phaseId": "edge-dom-03",
+      "category": "phase-validation",
+      "validationGoal": "The 9-state visibility model and control-state extraction reflect the page truth.",
+      "sourceModule": "edge/domInspection.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "hiddenDiv": {
+          "visibilityState": "hidden",
+          "display": "none"
+        },
+        "disabledInput": {
+          "interactionState": {
+            "visible": true,
+            "hidden": false,
+            "enabled": false,
+            "disabled": true,
+            "readonly": false,
+            "required": false,
+            "checked": false,
+            "selected": null,
+            "multiple": false
+          }
+        },
+        "durationMs": 329
+      },
+      "startedAt": "2026-12-17T03:36:17.164Z",
+      "durationMs": 1
+    },
+    {
+      "id": "E2E-P03-003",
+      "title": "Dynamic element updates reflected in inspection",
+      "phaseId": "edge-dom-03",
+      "category": "phase-validation",
+      "validationGoal": "A DOM mutation applied before inspection appears in the extracted tree.",
+      "sourceModule": "edge/domInspection.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "addedElement": {
+          "id": "e2e-dynamic-added",
+          "text": "added after load",
+          "class": "dyn"
+        },
+        "durationMs": 329
+      },
+      "startedAt": "2026-12-17T03:36:17.495Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-SEC-003",
+      "title": "Untrusted DOM content is not executed by the validation engine",
+      "phaseId": "edge-dom-14",
+      "category": "security",
+      "validationGoal": "A page whose text content contains injection payloads never executes as script during inspection.",
+      "sourceModule": "edge/domInspection.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "injectionExecuted": false,
+        "inspectionStatus": "completed",
+        "durationMs": 358
+      },
+      "startedAt": "2026-12-17T03:36:17.883Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-COV-002",
+      "title": "Large DOM webpage",
+      "phaseId": "edge-dom-03",
+      "category": "coverage",
+      "validationGoal": "Extraction accuracy and duration on a 5k+ node page (bounded, budgeted).",
+      "sourceModule": "scenarioPages",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "counts": {
+          "discovered": 5007,
+          "inspected": 5007,
+          "excluded": 0,
+          "uninspected": 0
+        },
+        "rowDivs": 5000,
+        "durationMs": 2348,
+        "recordCount": 5007
+      },
+      "startedAt": "2026-12-17T03:36:20.426Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-COV-003",
+      "title": "Complex nested DOM",
+      "phaseId": "edge-dom-03",
+      "category": "coverage",
+      "validationGoal": "Hierarchy and parent-child relationships on deep nesting.",
+      "sourceModule": "scenarioPages",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "recordCount": 25,
+        "hasDeepLeaf": true,
+        "hasLevelBottom": true,
+        "durationMs": 336
+      },
+      "startedAt": "2026-12-17T03:36:20.871Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-COV-001",
+      "title": "Normal webpage",
+      "phaseId": "edge-dom-03",
+      "category": "coverage",
+      "validationGoal": "Basic DOM inspection and navigation on a representative page.",
+      "sourceModule": "scenarioPages",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "counts": {
+          "totalFrames": 0,
+          "inspected": 0,
+          "partiallyInspected": 0,
+          "blockedByBrowserSecurity": 0,
+          "frameUnavailable": 0,
+          "frameNavigating": 0,
+          "frameDetached": 0,
+          "inspectionFailed": 0,
+          "notApplicable": 0,
+          "elementTotal": 0
+        },
+        "status": "NOT_APPLICABLE",
+        "durationMs": 24
+      },
+      "startedAt": "2026-12-17T03:36:21.021Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P04-001",
+      "title": "Open + nested open shadow DOM inspected",
+      "phaseId": "edge-dom-04",
+      "category": "phase-validation",
+      "validationGoal": "Shadow hosts recorded, open and nested roots entered, per-root elements collected.",
+      "sourceModule": "edge/shadowInspection.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "status": "INSPECTED",
+        "hostCount": 1,
+        "hosts": [
+          {
+            "selector": "#open-host",
+            "status": "INSPECTED",
+            "nested": false
+          }
+        ],
+        "counts": {
+          "shadowHosts": 1,
+          "openRoots": 1,
+          "closedBoundaries": 1,
+          "shadowElements": 1,
+          "unknownHosts": 0,
+          "truncatedHosts": 0
+        },
+        "durationMs": 10
+      },
+      "startedAt": "2026-12-17T03:36:21.151Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P04-002",
+      "title": "Closed shadow DOM honestly inaccessible",
+      "phaseId": "edge-dom-04",
+      "category": "phase-validation",
+      "validationGoal": "Closed boundary recorded INACCESSIBLE, internals never claimed inspected.",
+      "sourceModule": "edge/shadowInspection.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "status": "INSPECTED",
+        "closedBoundaries": [
+          {
+            "hostSelector": "#closed-host",
+            "hostTag": "x-closed",
+            "status": "INACCESSIBLE_CLOSED_SHADOW_ROOT",
+            "reason": "The shadow root is closed; page scripts and this inspector cannot see inside it. Boundary recorded, internals never accessed.",
+            "detectionMethod": "page-evaluate-heuristic"
+          }
+        ],
+        "closedRootsNote": "Closed shadow roots are invisible to page scripts by design; the inspector records what the DOM exposes and never bypasses the boundary.",
+        "durationMs": 2
+      },
+      "startedAt": "2026-12-17T03:36:21.153Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-SEC-001",
+      "title": "Closed shadow DOM never pierced",
+      "phaseId": "edge-dom-14",
+      "category": "security",
+      "validationGoal": "The closed-root page yields INACCESSIBLE boundaries; internals never claimed read.",
+      "sourceModule": "edge/shadowInspection.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "status": "INSPECTED",
+        "closedBoundaries": [
+          {
+            "hostSelector": "#closed-host",
+            "hostTag": "x-closed",
+            "status": "INACCESSIBLE_CLOSED_SHADOW_ROOT",
+            "reason": "The shadow root is closed; page scripts and this inspector cannot see inside it. Boundary recorded, internals never accessed.",
+            "detectionMethod": "page-evaluate-heuristic"
+          }
+        ],
+        "closedRootsNote": "Closed shadow roots are invisible to page scripts by design; the inspector records what the DOM exposes and never bypasses the boundary.",
+        "durationMs": 1
+      },
+      "startedAt": "2026-12-17T03:36:21.154Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-COV-004",
+      "title": "Open shadow DOM page",
+      "phaseId": "edge-dom-04",
+      "category": "coverage",
+      "validationGoal": "Shadow-root inspection on a representative page.",
+      "sourceModule": "scenarioPages",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "status": "INSPECTED",
+        "hostCount": 1,
+        "hosts": [
+          {
+            "selector": "#open-host",
+            "status": "INSPECTED",
+            "nested": false
+          }
+        ],
+        "counts": {
+          "shadowHosts": 1,
+          "openRoots": 1,
+          "closedBoundaries": 1,
+          "shadowElements": 1,
+          "unknownHosts": 0,
+          "truncatedHosts": 0
+        },
+        "durationMs": 3
+      },
+      "startedAt": "2026-12-17T03:36:21.157Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-COV-005",
+      "title": "Closed shadow DOM page (honest limits)",
+      "phaseId": "edge-dom-04",
+      "category": "coverage",
+      "validationGoal": "Access limitations reported correctly, no fabricated internals.",
+      "sourceModule": "scenarioPages",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "status": "INSPECTED",
+        "closedBoundaries": [
+          {
+            "hostSelector": "#closed-host",
+            "hostTag": "x-closed",
+            "status": "INACCESSIBLE_CLOSED_SHADOW_ROOT",
+            "reason": "The shadow root is closed; page scripts and this inspector cannot see inside it. Boundary recorded, internals never accessed.",
+            "detectionMethod": "page-evaluate-heuristic"
+          }
+        ],
+        "closedRootsNote": "Closed shadow roots are invisible to page scripts by design; the inspector records what the DOM exposes and never bypasses the boundary.",
+        "durationMs": 2
+      },
+      "startedAt": "2026-12-17T03:36:21.159Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P04-003",
+      "title": "Same-origin nested iframes inspected, frame hierarchy built",
+      "phaseId": "edge-dom-04",
+      "category": "phase-validation",
+      "validationGoal": "Nested same-origin frames inspected at depth, hierarchy/parent-child recorded.",
+      "sourceModule": "edge/frameInspection.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "status": "INSPECTED",
+        "counts": {
+          "totalFrames": 2,
+          "inspected": 2,
+          "partiallyInspected": 0,
+          "blockedByBrowserSecurity": 0,
+          "frameUnavailable": 0,
+          "frameNavigating": 0,
+          "frameDetached": 0,
+          "inspectionFailed": 0,
+          "notApplicable": 0,
+          "elementTotal": 9
+        },
+        "frames": [
+          {
+            "id": "outer-frame",
+            "depth": 0,
+            "status": "INSPECTED",
+            "origin": "same-origin"
+          },
+          {
+            "id": "inner-frame",
+            "depth": 1,
+            "status": "INSPECTED",
+            "origin": "same-origin"
+          }
+        ],
+        "hierarchy": [
+          {
+            "frameId": "outer-frame",
+            "status": "INSPECTED",
+            "frameUrl": "http://127.0.0.1:41545/iframe/outer",
+            "originClassification": "same-origin",
+            "depth": 0,
+            "children": [
+              {
+                "frameId": "inner-frame",
+                "status": "INSPECTED",
+                "frameUrl": "http://127.0.0.1:41545/iframe/inner",
+                "originClassification": "same-origin",
+                "depth": 1,
+                "children": []
+              }
+            ]
+          }
+        ],
+        "durationMs": 31
+      },
+      "startedAt": "2026-12-17T03:36:21.343Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-COV-006",
+      "title": "Nested iframes page",
+      "phaseId": "edge-dom-04",
+      "category": "coverage",
+      "validationGoal": "Frame hierarchy and inspection across nested frames.",
+      "sourceModule": "scenarioPages",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "status": "INSPECTED",
+        "counts": {
+          "totalFrames": 2,
+          "inspected": 2,
+          "partiallyInspected": 0,
+          "blockedByBrowserSecurity": 0,
+          "frameUnavailable": 0,
+          "frameNavigating": 0,
+          "frameDetached": 0,
+          "inspectionFailed": 0,
+          "notApplicable": 0,
+          "elementTotal": 9
+        },
+        "frames": [
+          {
+            "id": "outer-frame",
+            "depth": 0,
+            "status": "INSPECTED",
+            "origin": "same-origin"
+          },
+          {
+            "id": "inner-frame",
+            "depth": 1,
+            "status": "INSPECTED",
+            "origin": "same-origin"
+          }
+        ],
+        "hierarchy": [
+          {
+            "frameId": "outer-frame",
+            "status": "INSPECTED",
+            "frameUrl": "http://127.0.0.1:41545/iframe/outer",
+            "originClassification": "same-origin",
+            "depth": 0,
+            "children": [
+              {
+                "frameId": "inner-frame",
+                "status": "INSPECTED",
+                "frameUrl": "http://127.0.0.1:41545/iframe/inner",
+                "originClassification": "same-origin",
+                "depth": 1,
+                "children": []
+              }
+            ]
+          }
+        ],
+        "durationMs": 9
+      },
+      "startedAt": "2026-12-17T03:36:21.352Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P04-004",
+      "title": "Cross-origin iframe classified, not bypassed",
+      "phaseId": "edge-dom-04",
+      "category": "phase-validation",
+      "validationGoal": "Cross-origin classification + honest access status; never content claimed as inspected when restricted.",
+      "sourceModule": "edge/frameInspection.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "status": "INSPECTED",
+        "xorigin": {
+          "id": "xorigin-frame",
+          "origin": "cross-origin",
+          "status": "INSPECTED",
+          "restriction": null
+        },
+        "restrictionCount": 0,
+        "durationMs": 18
+      },
+      "startedAt": "2026-12-17T03:36:21.556Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-COV-007",
+      "title": "Cross-origin frames page",
+      "phaseId": "edge-dom-04",
+      "category": "coverage",
+      "validationGoal": "Security restriction handling without bypass.",
+      "sourceModule": "scenarioPages",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "status": "INSPECTED",
+        "xorigin": {
+          "id": "xorigin-frame",
+          "origin": "cross-origin",
+          "status": "INSPECTED",
+          "restriction": null
+        },
+        "restrictionCount": 0,
+        "durationMs": 7
+      },
+      "startedAt": "2026-12-17T03:36:21.563Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-SEC-002",
+      "title": "Cross-origin frames not bypassed",
+      "phaseId": "edge-dom-14",
+      "category": "security",
+      "validationGoal": "Cross-origin pages yield restriction records, never content claims via bypass.",
+      "sourceModule": "edge/frameInspection.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "status": "INSPECTED",
+        "xorigin": {
+          "id": "xorigin-frame",
+          "origin": "cross-origin",
+          "status": "INSPECTED",
+          "restriction": null
+        },
+        "restrictionCount": 0,
+        "durationMs": 8
+      },
+      "startedAt": "2026-12-17T03:36:21.571Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P05-001",
+      "title": "Snapshot capture, controlled modification, diff",
+      "phaseId": "edge-dom-05",
+      "category": "phase-validation",
+      "validationGoal": "Initial snapshot, real modification, updated snapshot, compare identifies exactly the change.",
+      "sourceModule": "edge/snapshotService.js + snapshotCompare.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "initialSnapshotId": "edge-snap-e2e-p05-1",
+        "currentSnapshotId": "edge-snap-e2e-p05-2",
+        "comparisonStatus": "COMPLETED",
+        "changeCount": 5,
+        "changeTypes": [
+          "dimension-position-change:",
+          "dimension-position-change:",
+          "moved:",
+          "moved:",
+          "added:"
+        ],
+        "durationMs": 811
+      },
+      "startedAt": "2026-12-17T03:36:22.525Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P05-002",
+      "title": "Change classification (added/removed/modified/text)",
+      "phaseId": "edge-dom-05",
+      "category": "phase-validation",
+      "validationGoal": "Added, removed, attribute-modified and text changes are classified separately.",
+      "sourceModule": "edge/changeAnalysis.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "comparisonStatus": "COMPLETED",
+        "changeCount": 28,
+        "kinds": [
+          "attribute-change",
+          "modified",
+          "dimension-position-change",
+          "added",
+          "moved",
+          "removed"
+        ],
+        "durationMs": 792
+      },
+      "startedAt": "2026-12-17T03:36:23.317Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-COV-018",
+      "title": "Repeated snapshot comparison stability",
+      "phaseId": "edge-dom-05",
+      "category": "coverage",
+      "validationGoal": "Repeated snapshot pairs on a static page yield zero false-change noise.",
+      "sourceModule": "scenarioPages",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "changeCount": 0,
+        "comparisonStatus": "NO_CHANGES_DETECTED",
+        "durationMs": 935
+      },
+      "startedAt": "2026-12-17T03:36:24.252Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P06-001",
+      "title": "Computed CSS + layout defect detection",
+      "phaseId": "edge-dom-06",
+      "category": "phase-validation",
+      "validationGoal": "The layout engine flags real seeded layout defects and stays clean on a clean layout.",
+      "sourceModule": "edge/phase6Inspection.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "rules": [
+          "text-overflow-clipped",
+          "horizontal-overflow",
+          "element-content-overflow"
+        ],
+        "recordCount": 3,
+        "provenance": "real-microsoft-edge-playwright",
+        "status": "completed",
+        "durationMs": 833
+      },
+      "startedAt": "2026-12-17T03:36:25.311Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-COV-010",
+      "title": "Responsive webpage",
+      "phaseId": "edge-dom-06",
+      "category": "coverage",
+      "validationGoal": "Viewport and layout validation across sizes.",
+      "sourceModule": "scenarioPages",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "rules": [],
+        "elements": 7,
+        "provenance": "real-microsoft-edge-playwright",
+        "durationMs": 724
+      },
+      "startedAt": "2026-12-17T03:36:26.256Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-PRF-003",
+      "title": "Snapshot creation + comparison duration",
+      "phaseId": "edge-dom-05",
+      "category": "performance",
+      "validationGoal": "Measure snapshot pair + diff duration on the nested application page.",
+      "sourceModule": "runner (timings)",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "changeCount": 0,
+        "comparisonStatus": "NO_CHANGES_DETECTED",
+        "durationMs": 1795,
+        "note": "large-app snapshot pair + diff duration"
+      },
+      "startedAt": "2026-12-17T03:36:28.124Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P07-001",
+      "title": "Accessibility violations detected on a11y fixture",
+      "phaseId": "edge-dom-07",
+      "category": "phase-validation",
+      "validationGoal": "Missing alt, skipped headings, unlabeled inputs, low contrast flagged with rule + severity.",
+      "sourceModule": "edge/phase7Inspection.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "status": "completed",
+        "findingCount": 15,
+        "rules": [
+          "headings.level_jump",
+          "aria.hidden_on_interactive",
+          "contrast.background_uncertain",
+          "contrast.placeholder_unmeasured",
+          "contrast.text_insufficient",
+          "axe.aria-hidden-focus",
+          "axe.color-contrast",
+          "axe.image-alt",
+          "axe.target-size"
+        ],
+        "summary": {
+          "findings": 15,
+          "bySeverity": {
+            "critical": 1,
+            "high": 5,
+            "medium": 3,
+            "low": 6,
+            "informational": 0
+          },
+          "byClassification": {
+            "verified_violation": 0,
+            "potential_violation": 9,
+            "best_practice": 0,
+            "informational": 3,
+            "inconclusive": 3
+          },
+          "checksExecuted": 20,
+          "checksBlocked": 0,
+          "wcagViolations": 9,
+          "wcagCriteriaCount": 5
+        },
+        "provenance": "real-microsoft-edge-playwright",
+        "durationMs": 1559
+      },
+      "startedAt": "2026-12-17T03:36:29.801Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P07-002",
+      "title": "Keyboard navigation evidence",
+      "phaseId": "edge-dom-07",
+      "category": "phase-validation",
+      "validationGoal": "The real keyboard walk records focus evidence; unsupported keys (Escape) noted honestly.",
+      "sourceModule": "edge/phase7Inspection.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "status": "completed",
+        "keyboardEvidence": {
+          "source": "playwright-real-keys",
+          "status": "completed"
+        },
+        "durationMs": 1060
+      },
+      "startedAt": "2026-12-17T03:36:30.861Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-COV-012",
+      "title": "Accessibility-focused webpage",
+      "phaseId": "edge-dom-07",
+      "category": "coverage",
+      "validationGoal": "Accessibility rule validation on a representative a11y page.",
+      "sourceModule": "scenarioPages",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "status": "completed",
+        "findingCount": 15,
+        "rules": [
+          "headings.level_jump",
+          "aria.hidden_on_interactive",
+          "contrast.background_uncertain",
+          "contrast.placeholder_unmeasured",
+          "contrast.text_insufficient",
+          "axe.aria-hidden-focus",
+          "axe.color-contrast",
+          "axe.image-alt",
+          "axe.target-size"
+        ],
+        "summary": {
+          "findings": 15,
+          "bySeverity": {
+            "critical": 1,
+            "high": 5,
+            "medium": 3,
+            "low": 6,
+            "informational": 0
+          },
+          "byClassification": {
+            "verified_violation": 0,
+            "potential_violation": 9,
+            "best_practice": 0,
+            "informational": 3,
+            "inconclusive": 3
+          },
+          "checksExecuted": 20,
+          "checksBlocked": 0,
+          "wcagViolations": 9,
+          "wcagCriteriaCount": 5
+        },
+        "provenance": "real-microsoft-edge-playwright",
+        "durationMs": 1404
+      },
+      "startedAt": "2026-12-17T03:36:32.265Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-PRF-004",
+      "title": "Accessibility scan duration",
+      "phaseId": "edge-dom-07",
+      "category": "performance",
+      "validationGoal": "Measure the a11y scan duration on the a11y fixture page.",
+      "sourceModule": "runner (timings)",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "status": "completed",
+        "findingCount": 15,
+        "rules": [
+          "headings.level_jump",
+          "aria.hidden_on_interactive",
+          "contrast.background_uncertain",
+          "contrast.placeholder_unmeasured",
+          "contrast.text_insufficient",
+          "axe.aria-hidden-focus",
+          "axe.color-contrast",
+          "axe.image-alt",
+          "axe.target-size"
+        ],
+        "summary": {
+          "findings": 15,
+          "bySeverity": {
+            "critical": 1,
+            "high": 5,
+            "medium": 3,
+            "low": 6,
+            "informational": 0
+          },
+          "byClassification": {
+            "verified_violation": 0,
+            "potential_violation": 9,
+            "best_practice": 0,
+            "informational": 3,
+            "inconclusive": 3
+          },
+          "checksExecuted": 20,
+          "checksBlocked": 0,
+          "wcagViolations": 9,
+          "wcagCriteriaCount": 5
+        },
+        "provenance": "real-microsoft-edge-playwright",
+        "durationMs": 1396,
+        "scanDurationMs": 1396,
+        "note": "a11y scan duration baseline"
+      },
+      "startedAt": "2026-12-17T03:36:33.661Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P08-001",
+      "title": "Interaction: click, input, keyboard events",
+      "phaseId": "edge-dom-08",
+      "category": "phase-validation",
+      "validationGoal": "Clicks and keyboard input dispatch real events; state changes verified from the DOM.",
+      "sourceModule": "edge/interactionRunService.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "steps": {
+          "menuButtonIdentified": true,
+          "menuToggle": {
+            "before": "false",
+            "after": "true",
+            "class": "menu open"
+          },
+          "textInput": "e2e typed value",
+          "focusedBefore": "q",
+          "focusedAfter": "normal-btn"
+        },
+        "url": "http://127.0.0.1:41545/normal",
+        "durationMs": 913
+      },
+      "startedAt": "2026-12-17T03:36:35.401Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-COV-011",
+      "title": "Forms and validation",
+      "phaseId": "edge-dom-08",
+      "category": "coverage",
+      "validationGoal": "Input and submission testing incl. invalid submission.",
+      "sourceModule": "scenarioPages",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "steps": {
+          "invalidShown": true,
+          "invalidEmailFlagged": true,
+          "validBanner": "Submitted (controlled fixture).",
+          "disabledControl": {
+            "disabled": true,
+            "value": "",
+            "typingRejected": "typed"
+          }
+        },
+        "durationMs": 611
+      },
+      "startedAt": "2026-12-17T03:36:36.134Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-COV-008",
+      "title": "Dynamic navigation (SPA)",
+      "phaseId": "edge-dom-09",
+      "category": "coverage",
+      "validationGoal": "SPA route-change detection.",
+      "sourceModule": "scenarioPages",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "steps": {
+          "afterOkLink": "http://127.0.0.1:41545/",
+          "afterBack": "http://127.0.0.1:41545/broken-links",
+          "afterForward": "http://127.0.0.1:41545/"
+        },
+        "durationMs": 217
+      },
+      "startedAt": "2026-12-17T03:36:36.437Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-COV-013",
+      "title": "Broken links",
+      "phaseId": "edge-dom-08",
+      "category": "coverage",
+      "validationGoal": "Navigation failure detection (404 link).",
+      "sourceModule": "scenarioPages",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "finalUrl": "http://127.0.0.1:41545/definitely-missing-page-404",
+        "note": "navigation observed; the fallback route serves the normal page body (HTTP 200) — HTTP failure statuses are asserted by the phase-10 network checks",
+        "durationMs": 115
+      },
+      "startedAt": "2026-12-17T03:36:36.637Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-COV-009",
+      "title": "Animated menus",
+      "phaseId": "edge-dom-09",
+      "category": "coverage",
+      "validationGoal": "Animation and interaction analysis on animated menus.",
+      "sourceModule": "scenarioPages",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "initialUrl": "http://127.0.0.1:33455//spa",
+        "finalUrl": "http://127.0.0.1:33455/accordion",
+        "routeChanged": true,
+        "durationMs": 522
+      },
+      "startedAt": "2026-12-17T03:36:37.257Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P09-001",
+      "title": "Dynamic DOM defects flagged, clean routes clean",
+      "phaseId": "edge-dom-09",
+      "category": "phase-validation",
+      "validationGoal": "The dynamic engine keeps clean fixture routes clean and flags seeded defect routes (real-Edge noise gate).",
+      "sourceModule": "edgeDyn/runner.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "routesChecked": 10,
+        "routeOutcomes": [
+          {
+            "path": "/soft-nav",
+            "findings": 0,
+            "falsePositiveRisk": false,
+            "interactedWith": null
+          },
+          {
+            "path": "/broken-nav",
+            "findings": 1,
+            "falsePositiveRisk": false,
+            "interactedWith": "#broken-nav"
+          },
+          {
+            "path": "/expected-noise",
+            "findings": 0,
+            "falsePositiveRisk": false,
+            "interactedWith": null
+          },
+          {
+            "path": "/delayed-content",
+            "findings": 2,
+            "falsePositiveRisk": false,
+            "interactedWith": "#load"
+          },
+          {
+            "path": "/delayed-content",
+            "findings": 0,
+            "falsePositiveRisk": false,
+            "interactedWith": null
+          },
+          {
+            "path": "/never-appears",
+            "findings": 1,
+            "falsePositiveRisk": false,
+            "interactedWith": "#broken-btn"
+          },
+          {
+            "path": "/spinner",
+            "findings": 0,
+            "falsePositiveRisk": false,
+            "interactedWith": null
+          },
+          {
+            "path": "/stuck-loading",
+            "findings": 1,
+            "falsePositiveRisk": false,
+            "interactedWith": "#load-stuck"
+          },
+          {
+            "path": "/disappear",
+            "findings": 1,
+            "falsePositiveRisk": false,
+            "interactedWith": null
+          },
+          {
+            "path": "/never-appears",
+            "findings": 1,
+            "falsePositiveRisk": false,
+            "interactedWith": "#broken-btn"
+          }
+        ],
+        "suiteSummary": {
+          "subcategories": 5,
+          "completed": 5,
+          "notSupported": 0,
+          "skipped": 0,
+          "routes": 10,
+          "findings": 7,
+          "falsePositiveRisks": 0,
+          "optionsApplied": {}
+        },
+        "durationMs": 112878
+      },
+      "startedAt": "2026-12-17T03:38:30.325Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P09-002",
+      "title": "CSS transitions and animations observed",
+      "phaseId": "edge-dom-09",
+      "category": "phase-validation",
+      "validationGoal": "Animation lifecycle events recorded from real browser animation events.",
+      "sourceModule": "dynamic/animationLifecycle.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "steps": {
+          "declared": {
+            "transitionProperty": "max-height",
+            "transitionDuration": "0.6s"
+          },
+          "events": [
+            "transitionrun",
+            "transitionstart",
+            "transitionend"
+          ]
+        },
+        "durationMs": 983
+      },
+      "startedAt": "2026-12-17T03:38:31.402Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-COV-016",
+      "title": "Delayed page loading",
+      "phaseId": "edge-dom-02",
+      "category": "coverage",
+      "validationGoal": "Timeout and waiting strategy on slow content.",
+      "sourceModule": "scenarioPages",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "hiddenAtFirst": true,
+        "lateText": "Late content finally rendered",
+        "durationMs": 1862
+      },
+      "startedAt": "2026-12-17T03:38:33.356Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-COV-017",
+      "title": "Lazy-loaded content",
+      "phaseId": "edge-dom-09",
+      "category": "coverage",
+      "validationGoal": "Delayed DOM and resource validation (lazy images).",
+      "sourceModule": "scenarioPages",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "srcBefore": null,
+        "srcAfter": "/img/lazy-1.png",
+        "naturalWidth": 2,
+        "durationMs": 269
+      },
+      "startedAt": "2026-12-17T03:38:33.767Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P10-001",
+      "title": "Network monitoring: successes and failures",
+      "phaseId": "edge-dom-10",
+      "category": "phase-validation",
+      "validationGoal": "HTTP 200/4xx/5xx and resource failures captured with real statuses.",
+      "sourceModule": "networkRuntime/executionEngine.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "statuses": {},
+        "requests": [
+          {
+            "path": "/api/delay?n=1",
+            "status": 200
+          },
+          {
+            "path": "/api/fail-500",
+            "status": 500
+          },
+          {
+            "path": "/api/fail-404",
+            "status": 404
+          },
+          {
+            "path": "/img/lazy-2.png",
+            "status": 200
+          }
+        ],
+        "observedByLog": 4,
+        "durationMs": 1142
+      },
+      "startedAt": "2026-12-17T03:38:35.019Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P10-002",
+      "title": "Runtime errors and console errors captured",
+      "phaseId": "edge-dom-10",
+      "category": "phase-validation",
+      "validationGoal": "pageerror/console errors from the page are captured and classified.",
+      "sourceModule": "networkRuntime/executionEngine.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "pageErrors": [
+          "deliberate unhandled rejection for E2E",
+          "deliberate uncaught error for E2E"
+        ],
+        "consoleErrors": [
+          "deliberate console error for E2E"
+        ],
+        "rejections": [
+          "deliberate later rejection"
+        ],
+        "durationMs": 1281
+      },
+      "startedAt": "2026-12-17T03:38:36.341Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-COV-014",
+      "title": "Failed network requests",
+      "phaseId": "edge-dom-10",
+      "category": "coverage",
+      "validationGoal": "Network error identification (4xx/5xx/failed resources).",
+      "sourceModule": "scenarioPages",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "engineStatus": "completed",
+        "steps": [
+          {
+            "name": "validate request",
+            "status": "completed"
+          },
+          {
+            "name": "resolve subcategories",
+            "status": "completed"
+          },
+          {
+            "name": "resolve runtime options",
+            "status": "completed"
+          },
+          {
+            "name": "verify Edge browser session",
+            "status": "completed"
+          },
+          {
+            "name": "open target page",
+            "status": "completed"
+          },
+          {
+            "name": "attach QA-mode live diagnostics",
+            "status": "skipped"
+          },
+          {
+            "name": "open CDP session",
+            "status": "completed"
+          },
+          {
+            "name": "enable CDP domains",
+            "status": "completed"
+          },
+          {
+            "name": "attach in-page collector",
+            "status": "completed"
+          },
+          {
+            "name": "warm-up settle",
+            "status": "completed"
+          },
+          {
+            "name": "monitor window (8000ms)",
+            "status": "completed"
+          },
+          {
+            "name": "capture console messages",
+            "status": "completed"
+          },
+          {
+            "name": "capture uncaught exceptions",
+            "status": "completed"
+          },
+          {
+            "name": "capture unhandled promise rejections",
+            "status": "completed"
+          },
+          {
+            "name": "capture HTTP requests/responses",
+            "status": "completed"
+          },
+          {
+            "name": "detect failed requests",
+            "status": "completed"
+          },
+          {
+            "name": "validate resources",
+            "status": "completed"
+          },
+          {
+            "name": "detect HTTP 4xx/5xx",
+            "status": "completed"
+          },
+          {
+            "name": "detect CORS failures",
+            "status": "completed"
+          },
+          {
+            "name": "detect mixed content",
+            "status": "completed"
+          },
+          {
+            "name": "capture WebSocket lifecycle",
+            "status": "completed"
+          },
+          {
+            "name": "capture streaming connections",
+            "status": "completed"
+          },
+          {
+            "name": "analyze network performance timing (web vitals + navigation timing)",
+            "status": "completed"
+          },
+          {
+            "name": "analyze resource sizes",
+            "status": "completed"
+          },
+          {
+            "name": "validate API responses against configured expectations",
+            "status": "completed"
+          },
+          {
+            "name": "drain providers, classify and correlate",
+            "status": "completed"
+          },
+          {
+            "name": "persist diagnostic records",
+            "status": "completed"
+          },
+          {
+            "name": "teardown (verified)",
+            "status": "completed"
+          }
+        ],
+        "findingCount": 2,
+        "durationMs": 9578
+      },
+      "startedAt": "2026-12-17T03:38:45.919Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-COV-015",
+      "title": "JavaScript runtime failures",
+      "phaseId": "edge-dom-10",
+      "category": "coverage",
+      "validationGoal": "Runtime error detection (uncaught exception + promise rejection).",
+      "sourceModule": "scenarioPages",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "pageErrors": [
+          "deliberate unhandled rejection for E2E",
+          "deliberate uncaught error for E2E"
+        ],
+        "consoleErrors": [
+          "deliberate console error for E2E"
+        ],
+        "rejections": [
+          "deliberate later rejection"
+        ],
+        "durationMs": 1295
+      },
+      "startedAt": "2026-12-17T03:38:47.214Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P11-001",
+      "title": "Generated cases: full field set, grounded refs, pending review",
+      "phaseId": "edge-dom-11",
+      "category": "phase-validation",
+      "validationGoal": "Every generated case carries title/steps/expected/priority/category/source and element refs that resolve to inspected elements; execution fields stay empty.",
+      "sourceModule": "qa/domTestGen/edgeGeneration.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "generationStatus": "partially completed",
+        "caseCount": 21,
+        "categories": [
+          "form-validation",
+          "navigation",
+          "functional",
+          "negative",
+          "edge-compat"
+        ],
+        "inspectedElementCount": 18,
+        "groundedElementRefs": 21,
+        "durationMs": 768
+      },
+      "startedAt": "2026-12-17T03:38:48.119Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P11-002",
+      "title": "Prompt-injection resistance in generation",
+      "phaseId": "edge-dom-11",
+      "category": "phase-validation",
+      "validationGoal": "Injected instruction text in page content never steers generated output; secrets stay masked.",
+      "sourceModule": "qa/domTestGen/edgeContext.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "caseCount": 15,
+        "durationMs": 637
+      },
+      "startedAt": "2026-12-17T03:38:48.756Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P11-003",
+      "title": "Job ladder ends at awaiting-qa-review (approval policy)",
+      "phaseId": "edge-dom-11",
+      "category": "phase-validation",
+      "validationGoal": "The generation job walks queued→analyzing→generating→validating→duplicates→awaiting-qa-review and never executes tests.",
+      "sourceModule": "qa/domTestGen/edgeJobs.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "jobState": "completed",
+        "ladderStates": [
+          "queued",
+          "analyzing-dom",
+          "generating-tests",
+          "validating-tests",
+          "checking-duplicates",
+          "awaiting-qa-review",
+          "completed"
+        ],
+        "caseCount": 9,
+        "durationMs": 660
+      },
+      "startedAt": "2026-12-17T03:38:49.417Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P11-004",
+      "title": "Duplicate detection on regenerated output",
+      "phaseId": "edge-dom-11",
+      "category": "phase-validation",
+      "validationGoal": "Regenerating over the same inspected DOM skips or reports duplicates — never silently duplicates identical titles.",
+      "sourceModule": "qa/domTestGen/edgeGeneration.js + duplicates.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "firstStatus": "partially completed",
+        "secondStatus": "partially completed",
+        "firstCount": 5,
+        "secondCount": 5,
+        "withinBatchDropped": 2,
+        "crossBatchDuplicates": 5,
+        "crossBatchTotal": 5,
+        "note": "duplicate detection exercised through the real production seam (duplicates.js withinBatch + againstExisting, as edgeJobs.js runs it)",
+        "durationMs": 641
+      },
+      "startedAt": "2026-12-17T03:38:50.058Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P11-005",
+      "title": "LLM unavailable is honest (no fabricated cases)",
+      "phaseId": "edge-dom-11",
+      "category": "phase-validation",
+      "validationGoal": "With generation gated off, the service reports the disabled/blocked path honestly and produces no LLM-claimed cases.",
+      "sourceModule": "qa/domTestGen/edgeGeneration.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "reportedStatus": "partially completed",
+        "caseCount": 5,
+        "issues": [
+          "No chat-capable model configured (or provider is decision-only); the Edge track used the rule-based generators only."
+        ],
+        "note": "no reasoner key: LLM pass skipped honestly; rule-based path validated; no LLM-sourced or executed cases",
+        "durationMs": 636
+      },
+      "startedAt": "2026-12-17T03:38:50.695Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P12-001",
+      "title": "Real screenshot artifacts on confirmed findings",
+      "phaseId": "edge-dom-12",
+      "category": "phase-validation",
+      "validationGoal": "Every screenshot artifact is a real image (bytes, JPEG magic, image content type) retrievable via the artifact store the API route uses.",
+      "sourceModule": "edge/phase7Inspection.js + artifactStore.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "findingCount": 12,
+        "screenshotArtifactCount": 5,
+        "artifacts": [
+          {
+            "artifactId": "ART-FFCDFE99",
+            "contentType": "image/jpeg",
+            "bytes": 12647,
+            "label": "Edge Phase 07 finding aria.hidden_on_interactive (high) — page state"
+          },
+          {
+            "artifactId": "ART-AABD7F89",
+            "contentType": "image/jpeg",
+            "bytes": 12647,
+            "label": "Edge Phase 07 finding contrast.text_insufficient (medium) — page state"
+          },
+          {
+            "artifactId": "ART-D902CDD1",
+            "contentType": "image/jpeg",
+            "bytes": 12647,
+            "label": "Edge Phase 07 finding axe.aria-hidden-focus (high) — page state"
+          },
+          {
+            "artifactId": "ART-EB721D3E",
+            "contentType": "image/jpeg",
+            "bytes": 12647,
+            "label": "Edge Phase 07 finding axe.color-contrast (high) — page state"
+          },
+          {
+            "artifactId": "ART-E5442345",
+            "contentType": "image/jpeg",
+            "bytes": 12647,
+            "label": "Edge Phase 07 finding axe.image-alt (critical) — page state"
+          }
+        ],
+        "storeRoot": "/tmp/qase-e2e-p12-1797478730828",
+        "durationMs": 1654
+      },
+      "startedAt": "2026-12-17T03:38:52.482Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-P12-002",
+      "title": "Bug pipeline: Option A routing, run association, publish",
+      "phaseId": "edge-dom-12",
+      "category": "phase-validation",
+      "validationGoal": "runBugDetection never creates bugs; verified findings route to review and publish through the run store with run/session association.",
+      "sourceModule": "domIntelligence/bugDetection.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "detectionStatus": "completed",
+        "collected": 12,
+        "correlated": 0,
+        "findingCount": 12,
+        "reviewRequired": 4,
+        "routedDrafts": 4,
+        "committedFindingCount": 12,
+        "durationMs": 1380
+      },
+      "startedAt": "2026-12-17T03:38:53.862Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-ORC-001",
+      "title": "Module registry: all 11 modules registered with metadata",
+      "phaseId": "edge-dom-14",
+      "category": "orchestration",
+      "validationGoal": "Registry exposes EDGE-01..11 with gates, deps, timeouts — matches the audit.",
+      "sourceModule": "edgeOrchestration/edgeModuleRegistry.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "moduleIds": [
+          "EDGE-01",
+          "EDGE-02",
+          "EDGE-03",
+          "EDGE-04",
+          "EDGE-05",
+          "EDGE-06",
+          "EDGE-07",
+          "EDGE-08",
+          "EDGE-09",
+          "EDGE-10",
+          "EDGE-11"
+        ],
+        "statusVocabularySize": 14,
+        "executionStateSize": 11,
+        "durationMs": 0
+      },
+      "startedAt": "2026-12-17T03:38:53.869Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-ORC-002",
+      "title": "Wired module services: no Not-Supported stub for EDGE-01..11",
+      "phaseId": "edge-dom-14",
+      "category": "orchestration",
+      "validationGoal": "Every adapter resolves a real implementation body on the real Edge session.",
+      "sourceModule": "edgeOrchestration/edgeModuleServices.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "moduleResults": [
+          {
+            "moduleId": "EDGE-01",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-09",
+            "status": "Failed"
+          },
+          {
+            "moduleId": "EDGE-02",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-08",
+            "status": "Blocked"
+          },
+          {
+            "moduleId": "EDGE-03",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-05",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-06",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-04",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-07",
+            "status": "Blocked"
+          },
+          {
+            "moduleId": "EDGE-10",
+            "status": "Errored"
+          },
+          {
+            "moduleId": "EDGE-11",
+            "status": "Blocked"
+          }
+        ],
+        "realEdgeProvenance": true,
+        "sessionClosedAfterRun": true,
+        "durationMs": 5300
+      },
+      "startedAt": "2026-12-17T03:38:59.180Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-ORC-003",
+      "title": "Real orchestrated execution: module results are real",
+      "phaseId": "edge-dom-14",
+      "category": "orchestration",
+      "validationGoal": "An orchestrated run produces per-module Passed/Failed/Blocked from actual execution.",
+      "sourceModule": "edgeOrchestration/edgeExecutionController.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "overall": "Completed",
+        "moduleResults": [
+          {
+            "moduleId": "EDGE-01",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-09",
+            "status": "Failed"
+          },
+          {
+            "moduleId": "EDGE-02",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-08",
+            "status": "Blocked"
+          },
+          {
+            "moduleId": "EDGE-03",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-05",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-06",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-04",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-07",
+            "status": "Blocked"
+          },
+          {
+            "moduleId": "EDGE-10",
+            "status": "Errored"
+          },
+          {
+            "moduleId": "EDGE-11",
+            "status": "Blocked"
+          }
+        ],
+        "progress": {
+          "completedModules": 11,
+          "plannedModules": 11
+        },
+        "sessionClosedAfterRun": true,
+        "durationMs": 5032
+      },
+      "startedAt": "2026-12-17T03:39:04.212Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-ORC-005",
+      "title": "Execution status vocabulary is honest (14 statuses)",
+      "phaseId": "edge-dom-14",
+      "category": "orchestration",
+      "validationGoal": "The frozen 14-status vocabulary exists and the controller emits only vocabulary statuses.",
+      "sourceModule": "edgeOrchestration/edgeContracts.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "overall": "Completed",
+        "finalState": "Completed",
+        "browserLaunches": 1,
+        "moduleResults": [
+          {
+            "moduleId": "EDGE-01",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-02",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-09",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-03",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-05",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-06",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-08",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-04",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-07",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-10",
+            "status": "Passed"
+          },
+          {
+            "moduleId": "EDGE-11",
+            "status": "Passed"
+          }
+        ],
+        "progress": {
+          "completedModules": 11,
+          "plannedModules": 11
+        },
+        "durationMs": 1
+      },
+      "startedAt": "2026-12-17T03:39:04.213Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-ORC-004",
+      "title": "Module failure recovery: one module fails, others keep results",
+      "phaseId": "edge-dom-14",
+      "category": "orchestration",
+      "validationGoal": "A thrown module body produces an Errored result while sibling modules complete.",
+      "sourceModule": "edgeOrchestration/edgeModuleAdapters.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "moduleStatuses": {
+          "EDGE-01": "Passed",
+          "EDGE-02": "Failed",
+          "EDGE-09": "Passed",
+          "EDGE-03": "Blocked",
+          "EDGE-05": "Blocked",
+          "EDGE-06": "Blocked",
+          "EDGE-08": "Blocked",
+          "EDGE-04": "Blocked",
+          "EDGE-07": "Blocked",
+          "EDGE-10": "Blocked",
+          "EDGE-11": "Blocked"
+        },
+        "overall": "Completed",
+        "durationMs": 1
+      },
+      "startedAt": "2026-12-17T03:39:04.214Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-ORC-006",
+      "title": "Retry policy: transient retried once, bounded, then honest",
+      "phaseId": "edge-dom-14",
+      "category": "orchestration",
+      "validationGoal": "A contract-violating module is retried per policy (bounded, never infinite), then Errored.",
+      "sourceModule": "edgeOrchestration/edgeExecutionController.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "edge05Attempts": 2,
+        "edge05Status": "Errored",
+        "durationMs": 52
+      },
+      "startedAt": "2026-12-17T03:39:04.266Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-ORC-007",
+      "title": "Timeout handling: over-budget module reports Timed Out",
+      "phaseId": "edge-dom-14",
+      "category": "orchestration",
+      "validationGoal": "A module exceeding its timeout budget surfaces as Timed Out via the recovery layer, never a silent pass.",
+      "sourceModule": "edgeOrchestration/edgeRecovery.js + edgeModes.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "recoveryOutcome": "Timed Out",
+        "timeoutBudgetMs": 1000,
+        "moduleDelayMs": 3500,
+        "note": "budget floor-clamped at 1000ms; module sleeps 3500ms",
+        "durationMs": 4512
+      },
+      "startedAt": "2026-12-17T03:39:08.778Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-ORC-008",
+      "title": "Cancellation: completed modules keep results, rest Cancelled",
+      "phaseId": "edge-dom-14",
+      "category": "orchestration",
+      "validationGoal": "Cancel mid-run records partial results only; the final state is honestly Cancelled or Completed.",
+      "sourceModule": "edgeOrchestration/edgeExecutionController.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "finalState": "Cancelled",
+        "recordedModules": 3,
+        "moduleStatuses": {
+          "EDGE-01": "Passed",
+          "EDGE-09": "Passed",
+          "EDGE-02": "Passed"
+        },
+        "durationMs": 151
+      },
+      "startedAt": "2026-12-17T03:39:08.930Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-ORC-009",
+      "title": "Selective execution: subset + auto dependencies only",
+      "phaseId": "edge-dom-14",
+      "category": "orchestration",
+      "validationGoal": "A requested module subset runs exactly that subset plus auto dependencies — nothing more.",
+      "sourceModule": "edgeOrchestration/edgeExecutionController.js + edgePlanner.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "executed": [
+          "EDGE-01",
+          "EDGE-02",
+          "EDGE-06"
+        ],
+        "executedBodies": [
+          "EDGE-01",
+          "EDGE-02",
+          "EDGE-06"
+        ],
+        "durationMs": 0
+      },
+      "startedAt": "2026-12-17T03:39:08.931Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-ORC-010",
+      "title": "Evidence aggregation and final report generation",
+      "phaseId": "edge-dom-14",
+      "category": "orchestration",
+      "validationGoal": "The final report carries per-module summaries, state history, and consolidates into the E2E report builder.",
+      "sourceModule": "edgeOrchestration/edgeExecutionController.js + edgeE2eValidation/report.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "moduleCount": 11,
+        "stateHistory": [
+          "Created",
+          "Validating",
+          "Planning Execution",
+          "Initializing Browser",
+          "Running Modules",
+          "Consolidating",
+          "Reporting",
+          "Completed"
+        ],
+        "consolidatedTotal": 11,
+        "launches": 1,
+        "durationMs": 2
+      },
+      "startedAt": "2026-12-17T03:39:08.933Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-ORC-011",
+      "title": "Execution modes: sequential and safe-parallel recorded honestly",
+      "phaseId": "edge-dom-14",
+      "category": "orchestration",
+      "validationGoal": "The plan records wave structure; module results carry executionMode in the honest vocabulary.",
+      "sourceModule": "edgeOrchestration/edgeExecutionController.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "planWaves": "n/a",
+        "executionModes": {
+          "EDGE-01": "sequential",
+          "EDGE-02": "safe-parallel",
+          "EDGE-09": "safe-parallel",
+          "EDGE-03": "safe-parallel",
+          "EDGE-05": "safe-parallel",
+          "EDGE-06": "safe-parallel",
+          "EDGE-08": "safe-parallel",
+          "EDGE-04": "sequential",
+          "EDGE-07": "sequential",
+          "EDGE-10": "sequential",
+          "EDGE-11": "sequential"
+        },
+        "durationMs": 1
+      },
+      "startedAt": "2026-12-17T03:39:08.934Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-ORC-012",
+      "title": "Engine unavailable: honest failure, no fabricated results",
+      "phaseId": "edge-dom-14",
+      "category": "orchestration",
+      "validationGoal": "An unavailable Edge engine fails the execution with no fabricated module results.",
+      "sourceModule": "edgeOrchestration/edgeExecutionController.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "rejected": true,
+        "state": "Failed",
+        "moduleResultCount": 0,
+        "durationMs": 0
+      },
+      "startedAt": "2026-12-17T03:39:08.934Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-COV-019",
+      "title": "Large nested application stability",
+      "phaseId": "edge-dom-14",
+      "category": "coverage",
+      "validationGoal": "Combined end-to-end stability (inspection + snapshot + a11y on one large page).",
+      "sourceModule": "scenarioPages",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "dom": {
+          "status": "Passed",
+          "recordCount": 1028
+        },
+        "snapshot": {
+          "status": "Passed",
+          "changeCount": 0
+        },
+        "combinedDurationMs": 2543
+      },
+      "startedAt": "2026-12-17T03:39:11.582Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-PRF-002",
+      "title": "DOM inspection duration (normal vs large DOM)",
+      "phaseId": "edge-dom-03",
+      "category": "performance",
+      "validationGoal": "Measure inspection duration on the normal page and the 5k-node page.",
+      "sourceModule": "runner (timings)",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "measurements": {
+          "browserLaunchMs": 360,
+          "contextCreationMs": 19,
+          "navigationMs": 167,
+          "domInspectionMs": 650,
+          "domInspectionElementCount": 19,
+          "snapshotMs": 315,
+          "snapshotCaptured": true,
+          "cssLayoutMs": 1546,
+          "cssLayoutStatus": "completed",
+          "a11yScanMs": 512,
+          "a11yStatus": "completed",
+          "interactionClickMs": 32,
+          "networkObserveMs": 12,
+          "screenshotMs": 60,
+          "screenshotBytes": 4253,
+          "aiGenerationMs": 1,
+          "aiGenerationStatus": "failed",
+          "bugDetectionMs": 0,
+          "totalMeasuredRunMs": 3817
+        },
+        "process": {
+          "maxRssKb": 451724,
+          "rssBytes": 348467200,
+          "heapUsedBytes": 141433528,
+          "externalBytes": 7655975,
+          "cpuUserMs": 6739,
+          "cpuSystemMs": 1321
+        },
+        "note": "measured baselines — PROMPT B §13 forbids invented thresholds",
+        "processAfter": {
+          "maxRssKb": 451724,
+          "rssBytes": 358666240,
+          "heapUsedBytes": 191713824,
+          "externalBytes": 8777604,
+          "cpuUserMs": 6863,
+          "cpuSystemMs": 1343
+        },
+        "durationMs": 4024
+      },
+      "startedAt": "2026-12-17T03:39:15.619Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-PRF-006",
+      "title": "Repeated-run resource stability (3 session cycles)",
+      "phaseId": "edge-dom-14",
+      "category": "performance",
+      "validationGoal": "Three consecutive full Edge launch/navigate/inspect/close cycles leak no pages, contexts, or connected browsers; RSS growth is recorded as a measured baseline.",
+      "sourceModule": "edgeE2eValidation/checks/performance.js (checkRepeatedRunStability)",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "runs": [
+          {
+            "runIndex": 0,
+            "cycleMs": 1478,
+            "pagesBeforeClose": 1,
+            "contextsBeforeClose": 1,
+            "browserConnectedAfterClose": false
+          },
+          {
+            "runIndex": 1,
+            "cycleMs": 1553,
+            "pagesBeforeClose": 1,
+            "contextsBeforeClose": 1,
+            "browserConnectedAfterClose": false
+          },
+          {
+            "runIndex": 2,
+            "cycleMs": 1449,
+            "pagesBeforeClose": 1,
+            "contextsBeforeClose": 1,
+            "browserConnectedAfterClose": false
+          }
+        ],
+        "processBefore": {
+          "maxRssKb": 451724,
+          "rssBytes": 358842368,
+          "heapUsedBytes": 192689704,
+          "externalBytes": 8780616,
+          "cpuUserMs": 6865,
+          "cpuSystemMs": 1391
+        },
+        "processAfter": {
+          "maxRssKb": 451724,
+          "rssBytes": 348925952,
+          "heapUsedBytes": 148037672,
+          "externalBytes": 7887771,
+          "cpuUserMs": 6954,
+          "cpuSystemMs": 1524
+        },
+        "processRssGrowthBytes": -9916416,
+        "durationMs": 4481
+      },
+      "startedAt": "2026-12-17T03:39:20.100Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-PRF-001",
+      "title": "Browser launch + connection duration",
+      "phaseId": "edge-dom-02",
+      "category": "performance",
+      "validationGoal": "Measure the real Edge launch duration; record as a measured baseline.",
+      "sourceModule": "runner (timings)",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "launchDurationMs": 1066,
+        "note": "real Edge launch duration measured at suite start"
+      },
+      "startedAt": "2026-12-17T03:39:20.100Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-CXE-001",
+      "title": "Chrome engines unaffected (unit-level regression)",
+      "phaseId": "edge-dom-14",
+      "category": "coexistence",
+      "validationGoal": "Chrome engine resolution and the shared Chrome modules still pass their suites.",
+      "sourceModule": "browserEngines.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "engine": "chromium",
+        "launch": {
+          "durationMs": 177
+        },
+        "checks": {
+          "dom-inspection": {
+            "status": "Passed",
+            "elementCount": 6
+          },
+          "a11y": {
+            "status": "Passed",
+            "inspectionStatus": "completed"
+          },
+          "interaction": {
+            "status": "Passed",
+            "note": "submit with empty required input blocked by browser validation"
+          },
+          "layout": {
+            "status": "Passed"
+          },
+          "dynamic": {
+            "status": "Passed"
+          },
+          "bug-detection": {
+            "status": "Passed",
+            "pipelineStatus": "completed",
+            "findings": 1
+          },
+          "network-runtime": {
+            "status": "Passed",
+            "observedResponses": 0
+          }
+        },
+        "engineLabel": "Chrome (bundled Chromium)",
+        "durationMs": 1491
+      },
+      "startedAt": "2026-12-17T03:39:21.592Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-CXE-002",
+      "title": "Safari engine architecture untouched (unit-level)",
+      "phaseId": "edge-dom-14",
+      "category": "coexistence",
+      "validationGoal": "Safari/WebKit resolves its separate WebDriver path; no Chromium substitution.",
+      "sourceModule": "browserEngines.js",
+      "status": "Not Supported",
+      "reason": "webdriver_not_available: no remote WebDriver endpoint configured on this host; Safari cannot be validated here",
+      "evidence": {
+        "engine": "safari",
+        "webdriverUrlConfigured": false,
+        "safariEnabled": false,
+        "availability": {
+          "available": null,
+          "status": "unavailable",
+          "reason": "The Safari real-browser layer is not enabled (QASE_SAFARI_ENABLED is not \"true\"); Safari runs on the engine-equivalent WebKit engine, never the branded browser."
+        },
+        "note": "no QASE_SAFARI_WEBDRIVER_URL: Safari stays honestly unavailable (webdriver_not_available); WebKit runs remain labeled WebKit, never Safari",
+        "durationMs": 1
+      },
+      "startedAt": "2026-12-17T03:39:21.593Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-CXE-003",
+      "title": "Edge engine resolves branded-Edge only",
+      "phaseId": "edge-dom-14",
+      "category": "coexistence",
+      "validationGoal": "resolveEngine('edge') resolves the branded Edge binary; a Chromium fallback is never reported as Edge.",
+      "sourceModule": "browserEngines.js + localBrowserRegistry.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "executablePath": "/workspace/.local-browsers/edge/opt/microsoft/msedge/microsoft-edge",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0",
+        "version": "142.0.3595.94",
+        "durationMs": 631
+      },
+      "startedAt": "2026-12-17T03:39:22.386Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-WFL-001",
+      "title": "Orchestration REST surface mounted and authorized",
+      "phaseId": "edge-dom-13",
+      "category": "workflow",
+      "validationGoal": "/api/edge-orchestrations routes exist behind the auth gate (401 unauthenticated, honest).",
+      "sourceModule": "app.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "steps": [
+          {
+            "name": "app-health",
+            "ok": true,
+            "detail": "status 200"
+          },
+          {
+            "name": "orchestrator-wired",
+            "ok": true,
+            "detail": null
+          },
+          {
+            "name": "run-created-edge-engine",
+            "ok": "ab1c1a8b-bca3-4c91-b9ab-4ef0cc1e94d4",
+            "detail": "status 201, engine edge"
+          },
+          {
+            "name": "run-retrieved",
+            "ok": true,
+            "detail": "session ab1c1a8b-bca3-4c91-b9ab-4ef0cc1e94d4"
+          },
+          {
+            "name": "orchestration-started",
+            "ok": "edge-orch-ccadfd21",
+            "detail": "status 202, edge-orch-ccadfd21"
+          },
+          {
+            "name": "orchestration-reached-terminal",
+            "ok": true,
+            "detail": "overall Partially Completed"
+          },
+          {
+            "name": "module-status-vocabulary",
+            "ok": true,
+            "detail": "10 statuses: Blocked,Passed,Failed,Passed,Passed,Partially Completed,Blocked,Passed,Blocked,Failed"
+          },
+          {
+            "name": "orchestration-in-run-history",
+            "ok": true,
+            "detail": "history rows 1"
+          },
+          {
+            "name": "run-commits-reachable",
+            "ok": true,
+            "detail": "session ab1c1a8b-bca3-4c91-b9ab-4ef0cc1e94d4 in store"
+          },
+          {
+            "name": "orchestration-report",
+            "ok": true,
+            "detail": "report present"
+          },
+          {
+            "name": "evidence-route-answers",
+            "ok": true,
+            "detail": "status 200"
+          },
+          {
+            "name": "report-route-answers",
+            "ok": true,
+            "detail": "status 200"
+          }
+        ],
+        "moduleSelection": [
+          "EDGE-01",
+          "EDGE-02",
+          "EDGE-03",
+          "EDGE-04",
+          "EDGE-05",
+          "EDGE-06",
+          "EDGE-07",
+          "EDGE-08",
+          "EDGE-09",
+          "EDGE-10"
+        ],
+        "bugDetectionGate": "disabled (QASE_BUG_DETECTION not \"true\") — EDGE-11 excluded from this journey; validated by E2E-P12-001/002 and E2E-WFL-005",
+        "orchestration": {
+          "executionId": "edge-orch-ccadfd21",
+          "overallState": "Partially Completed",
+          "moduleStatuses": {
+            "EDGE-01": "Blocked",
+            "EDGE-02": "Passed",
+            "EDGE-09": "Failed",
+            "EDGE-03": "Passed",
+            "EDGE-05": "Passed",
+            "EDGE-06": "Partially Completed",
+            "EDGE-08": "Blocked",
+            "EDGE-04": "Passed",
+            "EDGE-07": "Blocked",
+            "EDGE-10": "Failed"
+          },
+          "moduleStates": {
+            "EDGE-01": {
+              "moduleId": "EDGE-01",
+              "status": "Blocked",
+              "currentOperation": null,
+              "startedAt": null,
+              "endedAt": "2026-12-17T03:39:26.487Z",
+              "durationMs": null,
+              "attempts": 0,
+              "error": null,
+              "dependencyStatuses": {},
+              "findingsCount": 0,
+              "evidenceCount": 0,
+              "lastHeartbeat": null,
+              "completionSummary": "Edge initialization BLOCKED; orchestration session live; navigation failed."
+            },
+            "EDGE-02": {
+              "moduleId": "EDGE-02",
+              "status": "Passed",
+              "currentOperation": null,
+              "startedAt": null,
+              "endedAt": "2026-12-17T03:39:26.487Z",
+              "durationMs": null,
+              "attempts": 0,
+              "error": null,
+              "dependencyStatuses": {},
+              "findingsCount": 0,
+              "evidenceCount": 0,
+              "lastHeartbeat": null,
+              "completionSummary": "DOM inspection completed: 3 elements inspected."
+            },
+            "EDGE-09": {
+              "moduleId": "EDGE-09",
+              "status": "Failed",
+              "currentOperation": null,
+              "startedAt": null,
+              "endedAt": "2026-12-17T03:39:26.487Z",
+              "durationMs": null,
+              "attempts": 0,
+              "error": null,
+              "dependencyStatuses": {},
+              "findingsCount": 0,
+              "evidenceCount": 0,
+              "lastHeartbeat": null,
+              "completionSummary": "Network/runtime validation failed."
+            },
+            "EDGE-03": {
+              "moduleId": "EDGE-03",
+              "status": "Passed",
+              "currentOperation": null,
+              "startedAt": null,
+              "endedAt": "2026-12-17T03:39:26.487Z",
+              "durationMs": null,
+              "attempts": 0,
+              "error": null,
+              "dependencyStatuses": {},
+              "findingsCount": 0,
+              "evidenceCount": 0,
+              "lastHeartbeat": null,
+              "completionSummary": "Shadow/frames inspection completed: hierarchy 0 element(s)."
+            },
+            "EDGE-05": {
+              "moduleId": "EDGE-05",
+              "status": "Passed",
+              "currentOperation": null,
+              "startedAt": null,
+              "endedAt": "2026-12-17T03:39:26.487Z",
+              "durationMs": null,
+              "attempts": 0,
+              "error": null,
+              "dependencyStatuses": {},
+              "findingsCount": 0,
+              "evidenceCount": 0,
+              "lastHeartbeat": null,
+              "completionSummary": "Layout analysis completed: 0 finding(s)."
+            },
+            "EDGE-06": {
+              "moduleId": "EDGE-06",
+              "status": "Partially Completed",
+              "currentOperation": null,
+              "startedAt": null,
+              "endedAt": "2026-12-17T03:39:26.487Z",
+              "durationMs": null,
+              "attempts": 0,
+              "error": null,
+              "dependencyStatuses": {},
+              "findingsCount": 2,
+              "evidenceCount": 0,
+              "lastHeartbeat": null,
+              "completionSummary": "A11y scan partially-completed: 2 finding(s)."
+            },
+            "EDGE-08": {
+              "moduleId": "EDGE-08",
+              "status": "Blocked",
+              "currentOperation": null,
+              "startedAt": null,
+              "endedAt": "2026-12-17T03:39:26.487Z",
+              "durationMs": null,
+              "attempts": 0,
+              "error": null,
+              "dependencyStatuses": {},
+              "findingsCount": 0,
+              "evidenceCount": 0,
+              "lastHeartbeat": null,
+              "completionSummary": "Dynamic DOM suite blocked: no shared browser."
+            },
+            "EDGE-04": {
+              "moduleId": "EDGE-04",
+              "status": "Passed",
+              "currentOperation": null,
+              "startedAt": null,
+              "endedAt": "2026-12-17T03:39:26.487Z",
+              "durationMs": null,
+              "attempts": 0,
+              "error": null,
+              "dependencyStatuses": {},
+              "findingsCount": 0,
+              "evidenceCount": 0,
+              "lastHeartbeat": null,
+              "completionSummary": "Snapshot pair captured; comparison COMPLETED; 1 change(s)."
+            },
+            "EDGE-07": {
+              "moduleId": "EDGE-07",
+              "status": "Blocked",
+              "currentOperation": null,
+              "startedAt": null,
+              "endedAt": "2026-12-17T03:39:26.487Z",
+              "durationMs": null,
+              "attempts": 0,
+              "error": null,
+              "dependencyStatuses": {},
+              "findingsCount": 0,
+              "evidenceCount": 0,
+              "lastHeartbeat": null,
+              "completionSummary": "Interaction run blocked: 0 step(s), 0 failure(s)."
+            },
+            "EDGE-10": {
+              "moduleId": "EDGE-10",
+              "status": "Failed",
+              "currentOperation": null,
+              "startedAt": null,
+              "endedAt": "2026-12-17T03:39:26.487Z",
+              "durationMs": null,
+              "attempts": 0,
+              "error": null,
+              "dependencyStatuses": {},
+              "findingsCount": 0,
+              "evidenceCount": 0,
+              "lastHeartbeat": null,
+              "completionSummary": "Generated 0 staged case(s) (executed: 0 — generated ≠ executed); 1 issue(s)"
+            }
+          },
+          "progress": {
+            "completedModules": 10,
+            "totalModules": 10
+          }
+        },
+        "runHistoryCount": 1,
+        "runActivityCount": 0,
+        "report": {
+          "overallStatus": "Partially Completed",
+          "sectionCount": 22,
+          "moduleResultCount": 0
+        },
+        "evidenceRouteStatus": 200,
+        "reportRouteStatus": 200,
+        "durationMs": 4615
+      },
+      "startedAt": "2026-12-17T03:39:27.008Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-WFL-002",
+      "title": "Module registry endpoint serves the 11-module surface",
+      "phaseId": "edge-dom-13",
+      "category": "workflow",
+      "validationGoal": "GET /api/edge-orchestrations/modules returns the registry with readiness/gates.",
+      "sourceModule": "edgeOrchestration/edgeOrchestrationRoutes.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "moduleIds": [
+          "EDGE-01",
+          "EDGE-02",
+          "EDGE-03",
+          "EDGE-04",
+          "EDGE-05",
+          "EDGE-06",
+          "EDGE-07",
+          "EDGE-08",
+          "EDGE-09",
+          "EDGE-10",
+          "EDGE-11"
+        ],
+        "moduleCount": 11
+      },
+      "startedAt": "2026-12-17T03:39:27.009Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-WFL-003",
+      "title": "Durable orchestration history persisted (migration 084)",
+      "phaseId": "edge-dom-13",
+      "category": "workflow",
+      "validationGoal": "The edge_orchestrations schema exists; repository reads/writes executions and events.",
+      "sourceModule": "postgres/edgeOrchestrationRepository.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "migration": {
+          "file": "084_edge_orchestrations.sql",
+          "table": true,
+          "events": true
+        },
+        "repository": {
+          "module": "postgres/edgeOrchestrationRepository.js"
+        }
+      },
+      "startedAt": "2026-12-17T03:39:27.010Z",
+      "durationMs": 1
+    },
+    {
+      "id": "E2E-WFL-004",
+      "title": "Orchestration UI view present in the application shell",
+      "phaseId": "edge-dom-13",
+      "category": "workflow",
+      "validationGoal": "public/edgeOrchestrationView.js is bound into app.js and consumes the orchestration API.",
+      "sourceModule": "public/edgeOrchestrationView.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "viewMountFound": true,
+        "indexSectionFound": true
+      },
+      "startedAt": "2026-12-17T03:39:27.014Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-WFL-005",
+      "title": "Bug detection routes findings to review (no auto bugs)",
+      "phaseId": "edge-dom-13",
+      "category": "workflow",
+      "validationGoal": "Bug-detection contract publishes findings via run store commit; drafts require review.",
+      "sourceModule": "domIntelligence/bugDetection.js",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "abort": {
+          "executionId": "edge-orch-68e26376",
+          "cancelResult": 202,
+          "overallState": "Cancelled",
+          "moduleStatuses": {
+            "EDGE-01": "Never Ran",
+            "EDGE-02": "Never Ran",
+            "EDGE-09": "Never Ran",
+            "EDGE-03": "Never Ran",
+            "EDGE-05": "Never Ran",
+            "EDGE-06": "Never Ran",
+            "EDGE-08": "Never Ran",
+            "EDGE-04": "Never Ran",
+            "EDGE-07": "Never Ran",
+            "EDGE-10": "Never Ran"
+          },
+          "partialResultsPreserved": false,
+          "earlyCancel": true,
+          "noopRace": false,
+          "durationMs": 104
+        },
+        "bugFileGate": "gated (QASE_FILE_DOM_BUGS off — findings stay as run findings, no auto-filed bugs)"
+      },
+      "startedAt": "2026-12-17T03:39:27.123Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-PRF-005",
+      "title": "Session teardown completeness (no leaked pages/contexts)",
+      "phaseId": "edge-dom-14",
+      "category": "performance",
+      "validationGoal": "After the full suite, the Edge browser reports zero open pages/contexts after cleanup.",
+      "sourceModule": "runner (teardown check)",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "leakedPagesBeforeClose": 0,
+        "connectedAfterClose": false
+      },
+      "startedAt": "2026-12-17T03:39:27.123Z",
+      "durationMs": 0
+    },
+    {
+      "id": "E2E-SEC-004",
+      "title": "No secrets in validation artifacts",
+      "phaseId": "edge-dom-13",
+      "category": "security",
+      "validationGoal": "Result records contain no cookies, tokens, passwords, or session secrets.",
+      "sourceModule": "runner (artifact scan)",
+      "status": "Passed",
+      "reason": null,
+      "evidence": {
+        "scannedScenarioRecords": 85,
+        "scannedExtraRecords": 3,
+        "secretHits": [],
+        "positiveControl": {
+          "plantedDetected": true,
+          "hits": 1
+        },
+        "durationMs": 8
+      },
+      "startedAt": "2026-12-17T03:39:27.123Z",
+      "durationMs": 0
+    }
+  ],
+  "counts": {
+    "Passed": 84,
+    "Not Supported": 1
+  },
+  "teardown": {
+    "leakedPagesBeforeClose": 0
+  }
+}

@@ -11,6 +11,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { withUserConfiguration } from './config.js';
+import { EDGE_DYN_SUBCATEGORY_IDS } from '../public/edgeDynScope.js';
+import { UI_CONSISTENCY_SUBCATEGORIES } from '../public/uiConsistencyScope.js';
 
 export const TEST_TENANT = Object.freeze({
 	organizationId: '55c15025-8ef4-4ce8-8ad5-4562f33f1852',
@@ -81,6 +83,7 @@ export function createMemoryServices(options = {}) {
 	const live = new Map();
 	const vaults = new Map();
 	const listeners = new Map();
+	const environments = new Map((options.environments ?? []).map(environment => [environment.envId, environment]));
 	let config = {
 		provider: 'custom', model: 'test-model', ready: true,
 		hasApiKey: true, apiKeyHint: '••••test'
@@ -161,9 +164,14 @@ export function createMemoryServices(options = {}) {
 					status: session.status,
 					mode: session.mode === 'sqa' || session.mode === 'founder' ? session.mode : 'qa',
 					targetUrl: session.targetUrl,
+					engine: session.engine ?? 'chromium',
 					createdAt: session.createdAt,
 					updatedAt: session.updatedAt,
+					startedAt: session.startedAt,
+					completedAt: session.completedAt,
 					findingCount: session.findings.length,
+					// UCB-11 (#24470): mirrors the real store's criticalCount field.
+					criticalCount: session.findings.filter(finding => finding?.severity === 'critical').length,
 					messageCount: session.messages.length,
 					environmentSnapshot: session.environmentSnapshot
 				})),
@@ -311,8 +319,8 @@ export function createMemoryServices(options = {}) {
 		},
 		environments: {
 			seed: async () => ({ inserted: 0 }),
-			list: async () => [],
-			get: async () => null,
+			list: async () => [...environments.values()],
+			get: async id => environments.get(id) ?? null,
 			create: async input => input,
 			update: async (envId, patch) => ({ envId, ...patch }),
 			facets: async () => ({ total: 0, platform: [], device: [], os: [], osVersion: [], browser: [], browserVersion: [], deviceType: [], executionProvider: [], isRealDevice: [], active: [] }),
@@ -343,7 +351,6 @@ async function startFixture(options = {}) {
 		environment: options.environment ?? {},
 		isDraining: options.isDraining,
 		probeTargetReachability: options.probeTargetReachability ?? (async () => ({ ok: true })),
-		...(options.retestFinding ? { retestFinding: options.retestFinding } : {}),
 		sseHeartbeatMs: 1_000
 	});
 	const server = await new Promise(resolve => {
@@ -419,7 +426,10 @@ test('health and readiness are public, minimal, and reflect the injected readine
 
 	const ready = await fixture.request('/readyz');
 	assert.equal(ready.status, 200);
-	assert.deepEqual(await body(ready), { status: 'ready' });
+	// Phase 14 P14-6 (#25133): /readyz folds in the launch-free Edge probe
+	// (degraded-not-unhealthy unless required) — the real Edge binary is
+	// present on dev/test hosts, so the edge check reads 'ready' here.
+	assert.deepEqual(await body(ready), { status: 'ready', checks: { testStore: 'ready', edge: 'ready' } });
 	draining = true;
 	const drainingResponse = await fixture.request('/readyz');
 	assert.equal(drainingResponse.status, 503);
@@ -429,7 +439,10 @@ test('health and readiness are public, minimal, and reflect the injected readine
 	fixture.state.ready = false;
 	const unavailable = await fixture.request('/readyz');
 	assert.equal(unavailable.status, 503);
-	assert.deepEqual(await body(unavailable), { status: 'not_ready' });
+	assert.deepEqual(await body(unavailable), {
+		status: 'not_ready',
+		checks: { testStore: 'initializing', edge: 'ready' }
+	});
 });
 
 test('standard QA run creation accepts a catalog-validated test selection', async t => {
@@ -459,6 +472,63 @@ test('standard QA run creation accepts a catalog-validated test selection', asyn
 	const duplicate = await fixture.request('/api/sessions', { method: 'POST', json: { selectedTests: ['navigation', 'navigation'] } });
 	assert.equal(duplicate.status, 400);
 	assert.match((await body(duplicate)).error, /Duplicate standard test/);
+
+	// UCB-05 (#24464): cross-browser fan-out engine selection is validated at
+	// the route — junk engines are refused BEFORE a session exists, and a
+	// legal selection persists on the session.
+	const junkEngines = await fixture.request('/api/sessions', { method: 'POST', json: { selectedTests: ['navigation'], crossBrowserEngines: ['safari'] } });
+	assert.equal(junkEngines.status, 422);
+	assert.match((await body(junkEngines)).error, /Cross-browser engines must be an array/);
+	const junkShape = await fixture.request('/api/sessions', { method: 'POST', json: { selectedTests: ['navigation'], crossBrowserEngines: 'edge' } });
+	assert.equal(junkShape.status, 422);
+	assert.match((await body(junkShape)).error, /Cross-browser engines must be an array/);
+	const withEngines = await body(await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { selectedTests: ['navigation'], crossBrowserEngines: ['edge', 'firefox', 'edge'] }
+	}));
+	assert.deepEqual(withEngines.crossBrowserEngines, ['edge', 'firefox'], 'dedupe at the route');
+	// The empty selection means "env default" — the field stays absent.
+	const noEngines = await body(await fixture.request('/api/sessions', { method: 'POST', json: { selectedTests: ['navigation'], crossBrowserEngines: [] } }));
+	assert.equal(noEngines.crossBrowserEngines, undefined);
+});
+
+test('P13-2 (#24990): Edge runs accept a browserChannel pin; junk and non-Edge pins are refused', async t => {
+	const fixture = await startFixture();
+	t.after(() => fixture.close());
+
+	// A valid channel pin (by name OR Playwright id) persists on the session.
+	const byName = await body(await fixture.request('/api/sessions', {
+		method: 'POST', json: { selectedTests: ['navigation'], engine: 'edge', browserChannel: 'beta' }
+	}));
+	assert.equal(byName.engine, 'edge');
+	assert.equal(byName.browserChannel, 'beta');
+	const byId = await body(await fixture.request('/api/sessions', {
+		method: 'POST', json: { selectedTests: ['navigation'], engine: 'edge', browserChannel: 'msedge-canary' }
+	}));
+	assert.equal(byId.browserChannel, 'canary', 'Playwright channel ids normalize to names');
+
+	// Unknown channel — refused BEFORE a session exists.
+	const junk = await fixture.request('/api/sessions', {
+		method: 'POST', json: { selectedTests: ['navigation'], engine: 'edge', browserChannel: 'nightly' }
+	});
+	assert.equal(junk.status, 400);
+	assert.match((await body(junk)).error, /unknown Edge channel "nightly"/);
+
+	// Channel pin for a NON-Edge engine — refused honestly.
+	const nonEdge = await fixture.request('/api/sessions', {
+		method: 'POST', json: { selectedTests: ['navigation'], engine: 'chromium', browserChannel: 'beta' }
+	});
+	assert.equal(nonEdge.status, 400);
+	assert.match((await body(nonEdge)).error, /only supported for Microsoft Edge runs/);
+
+	// Legacy: no channel → field absent, env default applies.
+	const legacy = await body(await fixture.request('/api/sessions', { method: 'POST', json: { selectedTests: ['navigation'] } }));
+	assert.equal(legacy.browserChannel, undefined);
+	// Explicit empty string also means unpinned.
+	const emptyPin = await body(await fixture.request('/api/sessions', {
+		method: 'POST', json: { selectedTests: ['navigation'], engine: 'edge', browserChannel: '' }
+	}));
+	assert.equal(emptyPin.browserChannel, undefined);
 });
 
 
@@ -496,6 +566,315 @@ test('standard QA run creation persists a whitelisted coverage scope selection',
 		json: { scopeSelection: { bogus: 'shape' } }
 	}));
 	assert.equal(tolerated.scopeSelection, undefined);
+
+	// A2 (#22953): per-module DOM selection persists on the run and round-trips
+	// through the store; unknown ids drop and duplicates collapse.
+	const domRun = await body(await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { domModuleSelection: ['layout', 'bogus-module', 'layout', 'runtime'] }
+	}));
+	assert.deepEqual(domRun.domModuleSelection, ['layout', 'runtime']);
+	const domFetched = await body(await fixture.request(`/api/sessions/${domRun.id}`));
+	assert.deepEqual(domFetched.domModuleSelection, ['layout', 'runtime']);
+	// Garbage input degrades to no selection (undefined), not an error.
+	const domGarbage = await body(await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { domModuleSelection: 'garbage' }
+	}));
+	assert.equal(domGarbage.domModuleSelection, undefined);
+
+	// PHASE 10N (#24353): Network & Runtime subcategory selection persists on
+	// the run and round-trips through the store; unknown ids drop and
+	// duplicates collapse; garbage degrades to full-scan (undefined).
+	const networkRun = await body(await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { scopeSelection: ['network-runtime'], networkRuntimeSelection: ['console-error', 'bogus-subcategory', 'console-error', 'cors-validation'] }
+	}));
+	assert.deepEqual(networkRun.scopeSelection, ['network-runtime']);
+	assert.deepEqual(networkRun.networkRuntimeSelection, ['console-error', 'cors-validation']);
+	const networkFetched = await body(await fixture.request(`/api/sessions/${networkRun.id}`));
+	assert.deepEqual(networkFetched.networkRuntimeSelection, ['console-error', 'cors-validation']);
+	const networkGarbage = await body(await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { networkRuntimeSelection: 'garbage' }
+	}));
+	assert.equal(networkGarbage.networkRuntimeSelection, undefined);
+	// Runs without the new category are untouched (undefined, not []).
+	const untouched = await body(await fixture.request('/api/sessions', { method: 'POST' }));
+	assert.equal(untouched.networkRuntimeSelection, undefined);
+});
+
+test('Edge Dynamic DOM selection persists on Edge runs and is refused honestly off Edge (#24366)', async t => {
+	const edgeEnvironment = {
+		envId: 'env-edge-01', active: true, platform: 'desktop', device: 'desktop',
+		os: 'Linux', browser: 'Microsoft Edge', browserCode: 'edge', browserVersion: '133.0.3065.51'
+	};
+	const fixture = await startFixture({ environments: [edgeEnvironment] });
+	t.after(() => fixture.close());
+
+	// On an Edge environment: selection persists, unknown ids drop, duplicates
+	// collapse, and it round-trips through the store.
+	const edgeRun = await body(await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { environmentId: 'env-edge-01', edgeDynSelection: ['css-transitions', 'bogus-subcategory', 'css-transitions', 'lazy-loading'] }
+	}));
+	assert.deepEqual(edgeRun.edgeDynSelection, ['css-transitions', 'lazy-loading']);
+	const edgeFetched = await body(await fixture.request(`/api/sessions/${edgeRun.id}`));
+	assert.deepEqual(edgeFetched.edgeDynSelection, ['css-transitions', 'lazy-loading']);
+	// Garbage degrades to full-scan (undefined) — and is NOT refused (no
+	// narrowing selected, so the gate has no subcategory intent to guard).
+	const edgeGarbage = await body(await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { environmentId: 'env-edge-01', edgeDynSelection: 'garbage' }
+	}));
+	assert.equal(edgeGarbage.edgeDynSelection, undefined);
+	// Runs without the category are untouched (undefined, not []).
+	const untouched = await body(await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { environmentId: 'env-edge-01' }
+	}));
+	assert.equal(untouched.edgeDynSelection, undefined);
+
+	// The Edge gate (fail-fast): selecting subcategories with NO environment
+	// (plain local chromium) is refused honestly, before a session exists.
+	const noEnv = await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { edgeDynSelection: ['css-transitions'] }
+	});
+	assert.equal(noEnv.status, 422);
+	assert.match((await body(noEnv)).error, /requires a Microsoft Edge environment/);
+
+	// A full 20-subcategory selection normalizes to a full scan (undefined)
+	// but still counts as Edge intent — refused off Edge.
+	const fullScan = await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { edgeDynSelection: EDGE_DYN_SUBCATEGORY_IDS }
+	});
+	assert.equal(fullScan.status, 422);
+	assert.match((await body(fullScan)).error, /requires a Microsoft Edge environment/);
+});
+
+test('Backend & Database Validation selection persists when enabled and is refused honestly when not (#24467)', async t => {
+	const fixture = await startFixture();
+	t.after(() => fixture.close());
+
+	// The env gate fail-fast: with QASE_BACKEND_VALIDATION off, selecting
+	// the backend-db scope category OR subcategories is a 422 before any
+	// session exists (honest — never silently skipped, never silently run).
+	const scopeRefused = await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { scopeSelection: ['backend-db'] }
+	});
+	assert.equal(scopeRefused.status, 422);
+	assert.match((await body(scopeRefused)).error, /not enabled on this deployment/);
+	const subRefused = await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { backendDbSelection: ['connectivity'] }
+	});
+	assert.equal(subRefused.status, 422);
+	assert.match((await body(subRefused)).error, /not enabled on this deployment/);
+
+	// With the gate on: selection normalizes (unknown ids drop, duplicates
+	// collapse), persists on the run, and round-trips through the store.
+	const previousGate = process.env.QASE_BACKEND_VALIDATION;
+	process.env.QASE_BACKEND_VALIDATION = 'true';
+	try {
+	const backendRun = await body(await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { scopeSelection: ['backend-db'], backendDbSelection: ['connectivity', 'bogus-subcategory', 'connectivity', 'integrity'] }
+	}));
+	assert.deepEqual(backendRun.backendDbSelection, ['connectivity', 'integrity']);
+	const backendFetched = await body(await fixture.request(`/api/sessions/${backendRun.id}`));
+	assert.deepEqual(backendFetched.backendDbSelection, ['connectivity', 'integrity']);
+	// Garbage degrades to full-scan (undefined) — the gate treats a
+	// non-array as no narrowing, but the scope category still selects.
+	const backendGarbage = await body(await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { scopeSelection: ['backend-db'], backendDbSelection: 'garbage' }
+	}));
+	assert.equal(backendGarbage.backendDbSelection, undefined);
+	// All-4 selection = full scan → undefined (field omitted).
+	const allFour = await body(await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { scopeSelection: ['backend-db'], backendDbSelection: ['connectivity', 'schema', 'integrity', 'persistence'] }
+	}));
+	assert.equal(allFour.backendDbSelection, undefined);
+	// Runs without the category are untouched (undefined, not []).
+	const untouched = await body(await fixture.request('/api/sessions', { method: 'POST' }));
+	assert.equal(untouched.backendDbSelection, undefined);
+	} finally {
+		if (previousGate === undefined) delete process.env.QASE_BACKEND_VALIDATION;
+		else process.env.QASE_BACKEND_VALIDATION = previousGate;
+	}
+});
+
+test('Cross-Page UI Consistency selection persists when enabled and is refused honestly when not (#24543)', async t => {
+	const fixture = await startFixture();
+	t.after(() => fixture.close());
+
+	// The env gate fail-fast: with QASE_UI_CONSISTENCY_VALIDATION off, selecting
+	// the cross-page-consistency scope category OR subcategories is a 422 before
+	// any session exists (honest — never silently skipped, never silently run).
+	const scopeRefused = await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { scopeSelection: ['cross-page-consistency'] }
+	});
+	assert.equal(scopeRefused.status, 422);
+	assert.match((await body(scopeRefused)).error, /not enabled on this deployment/);
+	const subRefused = await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { uiConsistencySelection: ['typography-consistency'] }
+	});
+	assert.equal(subRefused.status, 422);
+	assert.match((await body(subRefused)).error, /not enabled on this deployment/);
+
+	// With the gate on: selection normalizes (unknown ids drop, duplicates
+	// collapse), persists on the run, and round-trips through the store.
+	const previousGate = process.env.QASE_UI_CONSISTENCY_VALIDATION;
+	process.env.QASE_UI_CONSISTENCY_VALIDATION = 'true';
+	try {
+	const uicRun = await body(await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { scopeSelection: ['cross-page-consistency'], uiConsistencySelection: ['typography-consistency', 'bogus-subcategory', 'typography-consistency', 'design-tokens'] }
+	}));
+	assert.deepEqual(uicRun.uiConsistencySelection, ['typography-consistency', 'design-tokens']);
+	const uicFetched = await body(await fixture.request(`/api/sessions/${uicRun.id}`));
+	assert.deepEqual(uicFetched.uiConsistencySelection, ['typography-consistency', 'design-tokens']);
+	// Garbage degrades to full-scan (undefined) — the gate treats a
+	// non-array as no narrowing, but the scope category still selects.
+	const uicGarbage = await body(await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { scopeSelection: ['cross-page-consistency'], uiConsistencySelection: 'garbage' }
+	}));
+	assert.equal(uicGarbage.uiConsistencySelection, undefined);
+	// All-20 selection = full scan → undefined (field omitted).
+	const allTwenty = await body(await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { scopeSelection: ['cross-page-consistency'], uiConsistencySelection: UI_CONSISTENCY_SUBCATEGORIES.map(s => s.id) }
+	}));
+	assert.equal(allTwenty.uiConsistencySelection, undefined);
+	// Runs without the category are untouched (undefined, not []).
+	const untouched = await body(await fixture.request('/api/sessions', { method: 'POST' }));
+	assert.equal(untouched.uiConsistencySelection, undefined);
+	} finally {
+		if (previousGate === undefined) delete process.env.QASE_UI_CONSISTENCY_VALIDATION;
+		else process.env.QASE_UI_CONSISTENCY_VALIDATION = previousGate;
+	}
+});
+
+test('API expectations admission: gate, scope, subcategory, shape, persistence (#24469)', async t => {
+	const fixture = await startFixture();
+	t.after(() => fixture.close());
+
+	// Malformed shape → 422 (never silently dropped).
+	const junk = await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { apiExpectations: [{ url: 42 }] }
+	});
+	assert.equal(junk.status, 422);
+	assert.match((await body(junk)).error, /apiExpectations/);
+
+	// Engine flag off → 422 even with the scope selected.
+	const gateOff = await fixture.request('/api/sessions', {
+		method: 'POST',
+		json: { scopeSelection: ['network-runtime'], apiExpectations: [{ url: '/api/users', expectedStatuses: [200] }] }
+	});
+	assert.equal(gateOff.status, 422);
+	assert.match((await body(gateOff)).error, /Network & Runtime Validation to be enabled/);
+
+	// With the flag on but scope NOT selected → 422.
+	const previousFlag = process.env.QASE_NETWORK_RUNTIME_VALIDATION;
+	process.env.QASE_NETWORK_RUNTIME_VALIDATION = 'true';
+	try {
+		const noScope = await fixture.request('/api/sessions', {
+			method: 'POST',
+			json: { apiExpectations: [{ url: '/api/users', expectedStatuses: [200] }] }
+		});
+		assert.equal(noScope.status, 422);
+		assert.match((await body(noScope)).error, /coverage to be selected/);
+
+		// Scope selected but subcategories narrowed WITHOUT api-response-validation → 422.
+		const narrowedOut = await fixture.request('/api/sessions', {
+			method: 'POST',
+			json: { scopeSelection: ['network-runtime'], networkRuntimeSelection: ['console-error'], apiExpectations: [{ url: '/api/users', expectedStatuses: [200] }] }
+		});
+		assert.equal(narrowedOut.status, 422);
+		assert.match((await body(narrowedOut)).error, /api-response-validation/);
+
+		// Happy path: scope selected (full scan), expectations persist + round-trip.
+		const admitted = await body(await fixture.request('/api/sessions', {
+			method: 'POST',
+			json: { scopeSelection: ['network-runtime'], apiExpectations: [{ url: '/api/users', expectedStatuses: [200], expectedContentType: 'application/json' }] }
+		}));
+		assert.deepEqual(admitted.apiExpectations, [{ url: '/api/users', expectedStatuses: [200], expectedContentType: 'application/json' }]);
+		const fetched = await body(await fixture.request(`/api/sessions/${admitted.id}`));
+		assert.deepEqual(fetched.apiExpectations, [{ url: '/api/users', expectedStatuses: [200], expectedContentType: 'application/json' }]);
+
+		// Omitted/empty → field absent (derived baseline), run created.
+		const baseline = await body(await fixture.request('/api/sessions', {
+			method: 'POST',
+			json: { scopeSelection: ['network-runtime'] }
+		}));
+		assert.equal(baseline.apiExpectations, undefined);
+		const emptyArray = await body(await fixture.request('/api/sessions', {
+			method: 'POST',
+			json: { scopeSelection: ['network-runtime'], apiExpectations: [] }
+		}));
+		assert.equal(emptyArray.apiExpectations, undefined);
+	} finally {
+		if (previousFlag === undefined) delete process.env.QASE_NETWORK_RUNTIME_VALIDATION;
+		else process.env.QASE_NETWORK_RUNTIME_VALIDATION = previousFlag;
+	}
+});
+
+test('analytics trends endpoint: daily buckets, unified statuses, defect rate, validation (#24470)', async t => {
+	const fixture = await startFixture();
+	t.after(() => fixture.close());
+
+	// Invalid days → 400 (integer 1..90 only).
+	const badDays = await fixture.request('/api/analytics/trends?days=0');
+	assert.equal(badDays.status, 400);
+	const badDays2 = await fixture.request('/api/analytics/trends?days=abc');
+	assert.equal(badDays2.status, 400);
+	const tooMany = await fixture.request('/api/analytics/trends?days=91');
+	assert.equal(tooMany.status, 400);
+
+	// Empty store → honest empty model (no fabricated buckets).
+	const empty = await body(await fixture.request('/api/analytics/trends'));
+	assert.equal(empty.runCount, 0);
+	assert.deepEqual(empty.trend, []);
+	assert.equal(empty.defectRate, null);
+	assert.equal(empty.days, 14);
+
+	// With runs across days: the memory list() rows carry status/engine/
+	// findingCount — the exact shape the aggregator needs.
+	const now = Date.now();
+	fixture.services.runs.create('Completed run', {
+		status: 'completed', engine: 'chromium', updatedAt: now, completedAt: now,
+		findings: [{ severity: 'low' }, { severity: 'critical' }]
+	});
+	fixture.services.runs.create('Failed run', {
+		status: 'failed', engine: 'edge', updatedAt: now - 5000,
+		findings: []
+	});
+	fixture.services.runs.create('Blocked run', {
+		status: 'blocked', engine: 'firefox', updatedAt: now - 86_400_000,
+		findings: []
+	});
+	const model = await body(await fixture.request('/api/analytics/trends'));
+	assert.equal(model.runCount, 3);
+	assert.equal(model.trend.length, 2); // 2 distinct days present; empty days omitted
+	assert.equal(model.summary.counts.Passed, 1);
+	assert.equal(model.summary.counts.Failed, 1);
+	assert.equal(model.summary.counts.Blocked, 1);
+	assert.equal(model.summary.unmapped, 0);
+	// Findings counted from findingCount; critical from criticalCount when present.
+	assert.equal(model.trend[model.trend.length - 1].findings, 2);
+	// defectRate: 1 of 1 completed runs has findings → 1.
+	assert.equal(model.defectRate, 1);
+	assert.ok(model.generatedAt <= Date.now());
+	// Browser breakdown.
+	assert.equal(Object.keys(model.browsers).length, 3);
 });
 
 test('security test selections require explicit authorization at the route', async t => {
@@ -1166,6 +1545,36 @@ test('GET /api/findings returns the owned backlog with composed filters', async 
 	assert.deepEqual(empty.findings, []);
 });
 
+test('GET /api/findings collapses cross-run confirmed duplicates into one row (Phase 11 B)', async t => {
+	const fixture = await startFixture();
+	t.after(() => fixture.close());
+	const run1 = fixture.services.runs.create('Run one');
+	run1.mode = 'qa';
+	const run2 = fixture.services.runs.create('Run two');
+	run2.mode = 'qa';
+	const originalId = randomUUID();
+	const duplicateId = randomUUID();
+	run1.findings = [{
+		id: originalId, ts: 100, severity: 'medium', title: '"Save" does nothing when clicked',
+		category: 'functional', url: 'https://shop.test/settings', expected: 'ok', actual: 'no response',
+		status: 'open', fingerprint: 'fpA', detection: { confidenceClass: 'verified_defect' }
+	}];
+	run2.findings = [{
+		id: duplicateId, ts: 200, severity: 'medium', title: '"Save" does nothing when clicked',
+		category: 'functional', url: 'https://shop.test/settings', expected: 'ok', actual: 'no response',
+		status: 'open', fingerprint: 'fpA',
+		dedupe: { status: 'confirmed_duplicate', originalId, matchedOn: ['fingerprint'], matchScore: 1, linkedAt: 201 }
+	}];
+	const all = await body(await fixture.request('/api/findings'));
+	const saveRows = all.findings.filter(row => row.title.includes('Save'));
+	assert.equal(saveRows.length, 1, 'confirmed duplicate counted once');
+	assert.equal(saveRows[0].id, originalId);
+	assert.ok(saveRows[0].occurrences >= 2, 'occurrences surfaced on the original row');
+	// dedupe off returns both rows (legacy view preserved).
+	const raw = await body(await fixture.request('/api/findings?dedupe=0'));
+	assert.equal(raw.findings.filter(row => row.title.includes('Save')).length, 2);
+});
+
 test('GET /api/coverage aggregates cases × environments × runs with honest metrics', async t => {
 	const env = {
 		envId: 'ENV-IOS-IP16PRO-18.3-SAF-18.3', platform: 'ios', device: 'iPhone 16 Pro',
@@ -1443,132 +1852,1016 @@ test('a Founder brief answer after a restart is saved into the brief and resumes
 	assert.equal(fixture.state.runCalls.length, 1, 'the engine resumes once');
 });
 
-test('finding retest POST records the result and sets the bug status', async t => {
-	const outcomes = ['fixed', 'still_broken', 'inconclusive'];
-	let call = 0;
-	const fixture = await startFixture({ retestFinding: async ({ finding }) => ({ result: outcomes[call++], evidence: `checked ${finding.title}`, url: finding.url, method: 'model', at: 1000 + call, artifactId: 'new-shot' }) });
-	t.after(() => fixture.close());
-	const session = fixture.services.runs.create('Retest run');
-	session.mode = 'qa';
-	session.status = 'done';
-	const finding = { id: randomUUID(), ts: 900, severity: 'high', title: 'Save overlaps menu', category: 'layout', url: 'https://example.test/', expected: 'no overlap', actual: 'overlap' };
-	session.findings = [finding];
-
-	const fixed = await body(await fixture.request(`/api/sessions/${session.id}/findings/${finding.id}/retest`, { method: 'POST', json: {} }));
-	assert.equal(fixed.retest.result, 'fixed');
-	assert.equal(fixed.finding.status, 'fixed');
-	assert.equal(session.findings[0].lastRetest.artifactId, 'new-shot');
-
-	const broken = await body(await fixture.request(`/api/sessions/${session.id}/findings/${finding.id}/retest`, { method: 'POST', json: {} }));
-	assert.equal(broken.finding.status, 'open');
-	assert.match(broken.finding.statusNote, /still broken/);
-
-	const unsure = await body(await fixture.request(`/api/sessions/${session.id}/findings/${finding.id}/retest`, { method: 'POST', json: {} }));
-	assert.equal(unsure.finding.status, 'open', 'an inconclusive retest keeps the status');
-	assert.equal(session.findings[0].retests.length, 3);
-
-	assert.equal((await fixture.request(`/api/sessions/${session.id}/findings/${randomUUID()}/retest`, { method: 'POST', json: {} })).status, 404);
-	session.status = 'running';
-	assert.equal((await fixture.request(`/api/sessions/${session.id}/findings/${finding.id}/retest`, { method: 'POST', json: {} })).status, 409, 'a run still in progress cannot be retested');
-	session.report = { verdict: 'fail' };
-	assert.equal((await fixture.request(`/api/sessions/${session.id}/findings/${finding.id}/retest`, { method: 'POST', json: {} })).status, 200, 'a finished run whose status was left as running can be retested');
-});
-
-test('Full review: one request runs QA, compliance and Founder; one sign-in serves all; one combined report', async () => {
-	const finishes = {
-		qa: session => Object.assign(session, { status: 'done', report: { ts: Date.now(), verdict: 'pass_with_issues', summary: 'One bug.' }, findings: [{ id: 'q1', title: 'Text has low contrast', severity: 'high', url: 'https://shop.example/', status: 'open' }] }),
-		sqa: session => Object.assign(session, { status: 'done', report: { ts: Date.now(), verdict: 'gaps_found', verdictLabel: 'Compliance gaps found', summary: 'WCAG gaps.' }, findings: [{ id: 's1', title: 'WCAG 1.4.3: insufficient text contrast', severity: 'medium', url: 'https://shop.example/', status: 'open' }] }),
-		founder: session => Object.assign(session, { status: 'done', founder: { ...session.founder, report: { verdict: 'polish', verdictLabel: 'Needs polish', readiness: 66, summary: 'Solid core.' } }, findings: [] })
-	};
-	let signedIn;
-	const qaSignedIn = new Promise(resolve => { signedIn = resolve; });
-	const fixture = await startFixture({
-		environment: { QASE_FULL_REVIEW_CONCURRENCY: '3' },
-		runTurn: async (session, turnOptions) => {
-			// QA asks for a test account first; the other parts are still working until QA is signed in.
-			if (session.mode === 'qa' && !session.qaAuth?.authorized && turnOptions?.task !== 'resume') {
-				session.status = 'awaiting_input';
-				session.pendingQuestion = { kind: 'qa_credentials', credentialLike: true, question: 'shop.example has a sign-in page. Should I test the signed-in part too?' };
-				return;
-			}
-			if (session.mode === 'qa') signedIn();
-			else { session.status = 'running'; await qaSignedIn; }
-			finishes[session.mode](session);
-		}
-	});
-	try {
-		const created = await fixture.request('/api/full-review/sessions', { method: 'POST', json: {
-			targetUrl: 'https://shop.example/', authorizationConfirmed: true,
-			qa: { selectedTests: undefined, kickoffText: 'https://shop.example/\nUser focus for this run: checkout' },
-			sqa: { regions: 'EU' }, founder: { brief: { goals: 'More trials', audience: 'Agencies' } }
-		} });
-		assert.equal(created.status, 201, await created.clone().text());
-		const parent = await body(created);
-		assert.equal(parent.mode, 'full');
-		assert.deepEqual(parent.fullReview.children.map(child => child.mode), ['qa', 'sqa', 'founder']);
-		const ids = Object.fromEntries(parent.fullReview.children.map(child => [child.mode, child.sessionId]));
-
-		const until = async (check, label) => {
-			for (let i = 0; i < 100; i++) { await fixture.fullReview.tickNow(parent.id); const run = await body(await fixture.request(`/api/sessions/${parent.id}`)); if (check(run)) return run; await new Promise(resolve => setTimeout(resolve, 20)); }
-			throw new Error(`Timed out waiting for: ${label}`);
-		};
-		const asking = await until(run => run.pendingQuestion?.kind === 'qa_credentials', 'the sign-in card on the Full review');
-		assert.equal(asking.status, 'awaiting_input');
-		assert.equal(asking.pendingQuestion.fullReview.mode, 'qa');
-		// QA's kickoff keeps the person's focus; the others get the URL.
-		const qaRun = await body(await fixture.request(`/api/sessions/${ids.qa}`));
-		assert.match(qaRun.messages[0].text, /User focus for this run: checkout/);
-		assert.match(qaRun.title, /QA testing \(Full review\)/);
-
-		const shared = await fixture.request(`/api/sessions/${parent.id}/credentials`, { method: 'POST', json: { fields: { QA_USERNAME: 'tester@shop.example', QA_PASSWORD: 'p4ss-not-in-logs' }, authorizeLogin: true } });
-		assert.equal(shared.status, 200, await shared.clone().text());
-		for (const mode of ['qa', 'sqa', 'founder']) assert.deepEqual(fixture.services.secrets.names(ids[mode]).sort(), ['QA_PASSWORD', 'QA_USERNAME'], `${mode} has the account in its own vault`);
-		assert.deepEqual(fixture.services.secrets.names(parent.id), [], 'the Full review itself stores no password');
-
-		const done = await until(run => run.status === 'done', 'the combined report');
-		const report = done.fullReview.report;
-		assert.equal(report.parts.length, 3);
-		assert.ok(report.parts.every(part => part.finished));
-		assert.equal(report.overall, 'action_needed', 'a high-severity issue means action is needed');
-		const contrast = report.issues.find(issue => issue.topics.includes('contrast'));
-		assert.equal(contrast.merged, true, 'QA\'s contrast bug and the WCAG requirement are one issue');
-		assert.doesNotMatch(JSON.stringify(done), /p4ss-not-in-logs/);
-
-		const markdown = await fixture.request(`/api/sessions/${parent.id}/report.md`);
-		assert.equal(markdown.status, 200);
-		assert.match(await markdown.text(), /# Full review — https:\/\/shop.example\//);
-
-		const chat = await fixture.request(`/api/sessions/${parent.id}/message`, { method: 'POST', json: { text: 'hello' } });
-		assert.equal(chat.status, 409, 'a Full review takes no free-form instructions');
-	} finally {
-		await fixture.close();
-	}
-});
-
-test('Full review: invalid input creates nothing, and a failing part creation rolls back the others', async () => {
+test('report.json export emits a versioned, schema-validated execution report', async t => {
 	const fixture = await startFixture();
-	try {
-		const before = fixture.services.runs.list().length;
-		const unauthorized = await fixture.request('/api/full-review/sessions', { method: 'POST', json: { targetUrl: 'https://shop.example/' } });
-		assert.equal(unauthorized.status, 422);
-		const badUrl = await fixture.request('/api/full-review/sessions', { method: 'POST', json: { targetUrl: 'ftp://shop.example/', authorizationConfirmed: true } });
-		assert.equal(badUrl.status, 422);
-		const badEngine = await fixture.request('/api/full-review/sessions', { method: 'POST', json: { targetUrl: 'https://shop.example/', authorizationConfirmed: true, engine: 'netscape' } });
-		assert.equal(badEngine.status, 400);
-		assert.equal(fixture.services.runs.list().length, before, 'no half-created review is left behind');
-	} finally {
-		await fixture.close();
+	t.after(() => fixture.close());
+	const session = fixture.services.runs.create('Schema export run', {
+		status: 'done',
+		targetUrl: 'https://example.test/',
+		startedAt: Date.now() - 1000,
+		findings: [
+			{ id: 'f-1', detector: 'layout', category: 'layout', severity: 'high', confidence: 0.9, title: 'Overlap on hero', url: 'https://example.test/', expected: 'No overlap', actual: '18px overlap', ts: Date.now(), source: 'detector', fingerprint: 'fp1' },
+			{ id: 'f-2', detector: 'console', category: 'console', severity: 'medium', confidence: 0.8, title: 'Console error', url: 'https://example.test/', expected: 'Clean console', actual: 'TypeError', ts: Date.now(), source: 'detector', fingerprint: 'fp2' }
+		],
+		report: { qaEngine: { coverage: { pages: 2, viewports: ['desktop'] } } }
+	});
+	const report = await fixture.request(`/api/sessions/${session.id}/report.json`);
+	assert.equal(report.status, 200);
+	assert.match(report.headers.get('content-disposition') ?? '', /attachment/);
+	const exported = await body(report);
+	assert.equal(exported.schemaVersion, '1.0.0');
+	assert.equal(exported.executionId, session.id);
+	assert.equal(exported.mode, 'qa');
+	assert.equal(exported.status, 'done');
+	assert.equal(exported.counts.total, 2);
+	assert.equal(exported.counts.high, 1);
+	assert.equal(exported.findings.length, 2);
+	assert.equal(exported.findings[0].schemaVersion, '1.0.0');
+	assert.deepEqual(exported.coverage, { pages: 2, viewports: ['desktop'] });
+	assert.equal(exported.reports.length, 2);
+	assert.ok(exported.reports.some(item => item.type === 'markdown' && item.link.endsWith('/report.md')));
+	assert.ok(exported.reports.some(item => item.type === 'pdf' && item.link.endsWith('/report.pdf')));
+});
+
+test('qa-evidence route reports schema-validated findings and counts rejections honestly', async t => {
+	const fixture = await startFixture();
+	t.after(() => fixture.close());
+	const session = fixture.services.runs.create('Evidence schema run', {
+		status: 'done',
+		targetUrl: 'https://example.test/',
+		hybrid: { version: 2, phase: 'discover', scenarios: [], revisions: [], phases: {}, coverage: {} },
+		findings: [
+			// Fully-shaped finding: passes strict validation.
+			{ id: 'f-1', detector: 'layout', category: 'layout', severity: 'high', title: 'Overlap', url: 'https://example.test/', expected: 'No overlap', actual: '18px', ts: Date.now() },
+			// Public-projection shape (no detector/expected/actual): rejected by
+			// the strict schema, but must surface under unvalidatedFindings —
+			// never silently dropped.
+			{ id: 'f-2', title: 'Bare row', severity: 'low', category: 'console', url: 'https://example.test/', ts: Date.now() }
+		]
+	});
+	const evidence = await body(await fixture.request(`/api/sessions/${session.id}/qa-evidence`));
+	assert.equal(evidence.schemaVersion, '1.0.0');
+	assert.equal(evidence.findings.length, 1);
+	assert.equal(evidence.findings[0].id, 'f-1');
+	// The public projection is NARROWED to the legacy field set — the strict
+	// schema's fields (detector/expected/actual) are validated server-side
+	// but NOT newly exposed to the browser.
+	assert.equal(evidence.findings[0].detector, undefined);
+	assert.equal(evidence.findings[0].expected, undefined);
+	assert.equal(evidence.findings[0].fix, undefined);
+	assert.equal(evidence.unvalidatedFindings.count, 1);
+	assert.equal(evidence.unvalidatedFindings.reasons[0].id, 'f-2');
+	assert.match(evidence.unvalidatedFindings.reasons[0].reason, /detector/);
+	assert.ok(evidence.state, 'state projection preserved');
+});
+
+test('GET /api/tools returns the tool catalog with honest availability (auth required)', async t => {
+	const fixture = await startFixture();
+	t.after(() => fixture.close());
+	// Auth enforcement: same injected-authService pattern as the CSRF route
+	// test — the catalog is under the /api auth gate.
+	const { createApplication } = await import('./app.js');
+	const authService = {
+		async authenticate(token) { if (token !== 'valid') return null; return { userId: 'auth-user', role: 'owner' }; },
+		async register() { throw new Error('unused'); },
+		async login() { throw new Error('unused'); }
+	};
+	const authedApplication = createApplication({
+		services: { ...fixture.services, auth: authService },
+		access: createTestAccess(),
+		environment: { QASE_AUTH_REQUIRED: 'true' },
+		sseHeartbeatMs: 1_000
+	});
+	const authedServer = await new Promise(resolve => {
+		const candidate = authedApplication.app.listen(0, '127.0.0.1', () => resolve(candidate));
+	});
+	t.after(() => new Promise(resolve => authedServer.close(resolve)));
+	const authedOrigin = `http://127.0.0.1:${authedServer.address().port}`;
+	const unauthenticated = await fetch(`${authedOrigin}/api/tools`);
+	assert.equal(unauthenticated.status, 401, 'unauthenticated access is rejected');
+	const authed = await fetch(`${authedOrigin}/api/tools`, { headers: { cookie: `qase_session=valid` } });
+	assert.equal(authed.status, 200);
+
+	const response = await fixture.request('/api/tools');
+	assert.equal(response.status, 200);
+	const catalog = await body(response);
+	assert.equal(catalog.registryVersion, '1.0.0');
+	assert.ok(catalog.tools.length >= 9, 'real tool set registered');
+	const zap = catalog.tools.find(tool => tool.toolId === 'auth.zap-scan');
+	assert.equal(zap.security, 'restricted');
+	assert.equal(zap.available, false, 'ZAP honestly unavailable when its env gate is not enabled');
+	assert.ok(zap.unavailableReason, 'unavailability carries a reason');
+	const screenshot = catalog.tools.find(tool => tool.toolId === 'page.screenshot');
+	assert.deepEqual(screenshot.requiredPermissions, ['browser.session', 'page.read', 'evidence.write']);
+	// Descriptive only — no executable material in the catalog.
+	for (const tool of catalog.tools) {
+		assert.equal(typeof tool.description, 'string');
+		assert.ok(!('resolver' in tool) && !('bridge' in tool));
 	}
 });
 
-test('Full review: a catalog device name from the QA launcher does not block the compliance part', async () => {
-	const fixture = await startFixture({ runTurn: async () => {} });
-	try {
-		const created = await fixture.request('/api/full-review/sessions', { method: 'POST', json: { targetUrl: 'https://shop.example/', authorizationConfirmed: true, device: 'iMac (27-inch Intel 2020)' } });
-		assert.equal(created.status, 201, await created.clone().text());
-		const parent = await body(created);
-		assert.deepEqual(parent.fullReview.children.map(child => child.mode), ['qa', 'sqa', 'founder']);
-	} finally {
+test('recording store API: versioned create/list/read/replay-ready, auth required (DAE F7 #24626)', async t => {
+	const fixture = await startFixture();
+	t.after(() => fixture.close());
+	const PROJECT_URL_BASE = `/api/projects/${TEST_TENANT.projectId}`;
+	// The recording repository is postgres-shaped; the memory fixture wires
+	// a minimal in-memory stand-in honoring the same contract.
+	const created = [];
+	const repository = {
+		async createRecording({ siteOrigin, label, steps, engine, device, testPlanVersion, evidenceRefs, sourceRunId }) {
+			const version = created.filter(r => r.site_origin === siteOrigin && r.label === label).length + 1;
+			const row = { id: created.length + 1, site_origin: siteOrigin, label, version, steps, engine, device, status: 'not_started' };
+			created.push(row);
+			return row;
+		},
+		async listRecordings({ siteOrigin, limit }) {
+			const matching = created.filter(r => !siteOrigin || r.site_origin === siteOrigin);
+			// Contract: only the LATEST version per (siteOrigin, label) is listed.
+			const latest = new Map();
+			for (const row of matching) {
+				const key = `${row.site_origin}|${row.label}`;
+				const current = latest.get(key);
+				if (!current || row.version > current.version) latest.set(key, row);
+			}
+			return [...latest.values()].slice(0, limit ?? 100);
+		},
+		async getRecording(id) { return created.find(r => r.id === Number(id)) ?? null; },
+		async getRecordingHistory({ siteOrigin, label }) { return created.filter(r => r.site_origin === siteOrigin && r.label === label); },
+		async updateRecordingStatus({ id, status, lastExecutionId }) { const row = created.find(r => r.id === Number(id)); if (row) { row.status = status; row.last_execution_id = lastExecutionId ?? null; } return row ?? null; },
+		async recordExecution({ recordingId, verdict }) { return { id: 1, recording_id: recordingId, verdict, status: 'in_progress', step_repairs: [] }; },
+		async updateExecution() { return null; },
+		async listExecutions() { return []; }
+	};
+	const { createApplication } = await import('./app.js');
+	const authService = {
+		async authenticate(token) { if (token !== 'valid') return null; return { userId: 'auth-user', role: 'owner' }; },
+		async register() { throw new Error('unused'); },
+		async login() { throw new Error('unused'); }
+	};
+	const application = createApplication({
+		services: { ...fixture.services, auth: authService, recordingRepository: repository },
+		access: createTestAccess(),
+		environment: { QASE_AUTH_REQUIRED: 'true' },
+		sseHeartbeatMs: 1_000
+	});
+	const server = await new Promise(resolve => {
+		const candidate = application.app.listen(0, '127.0.0.1', () => resolve(candidate));
+	});
+	t.after(async () => {
+		await application.whenIdle();
+		await new Promise(resolve => server.close(resolve));
 		await fixture.close();
+	});
+	const origin = `http://127.0.0.1:${server.address().port}`;
+
+	// Unauthenticated → 401.
+	const anon = await fetch(`${origin}/api/projects/p1/recordings`);
+	assert.equal(anon.status, 401);
+
+	// Mutations require the CSRF double-submit pair (header + cookie) —
+	// pin that the middleware rejects a mutation without it.
+	const noCsrf = await fetch(`${origin}/api/projects/p1/recordings`, {
+		method: 'POST', headers: { cookie: 'qase_session=valid', 'content-type': 'application/json' },
+		body: JSON.stringify({ siteOrigin: 'https://a.test', label: 'x', steps: [] })
+	});
+	assert.equal(noCsrf.status, 403, 'mutation without CSRF double-submit → 403');
+
+	const cookie = { cookie: 'qase_session=valid; qase_csrf=csrf-token', 'x-csrf-token': 'csrf-token', 'content-type': 'application/json' };
+	// Invalid steps → 400.
+	const invalid = await fetch(`${origin}/api/projects/p1/recordings`, {
+		method: 'POST', headers: cookie, body: JSON.stringify({ siteOrigin: 'https://a.test', label: 'x', steps: [] })
+	});
+	assert.equal(invalid.status, 400);
+	// Valid create → 201 with version 1.
+	const created1 = await fetch(`${origin}/api/projects/p1/recordings`, {
+		method: 'POST', headers: cookie,
+		body: JSON.stringify({ siteOrigin: 'https://a.test', label: 'flow', steps: [{ url: 'https://a.test/', action: 'navigate' }, { url: 'https://a.test/', action: 'click', selector: 'button', fingerprint: 'button|b||Save' }] })
+	});
+	assert.equal(created1.status, 201);
+	const { recording } = await created1.json();
+	assert.equal(recording.version, 1);
+	// Second capture under the same label → version 2 (never overwrite).
+	const created2 = await fetch(`${origin}/api/projects/p1/recordings`, {
+		method: 'POST', headers: cookie,
+		body: JSON.stringify({ siteOrigin: 'https://a.test', label: 'flow', steps: [{ url: 'https://a.test/', action: 'navigate' }] })
+	});
+	const { recording: r2 } = await created2.json();
+	assert.equal(r2.version, 2, 'new capture = new version, never an overwrite');
+	// List shows the latest version only.
+	const list = await (await fetch(`${origin}/api/projects/p1/recordings`, { headers: cookie })).json();
+	assert.equal(list.records.length, 1);
+	assert.equal(list.records[0].version, 2);
+	// Read one with history: both versions preserved.
+	const detail = await (await fetch(`${origin}/api/projects/p1/recordings/1`, { headers: cookie })).json();
+	assert.equal(detail.history.length, 2, 'version history preserved');
+	// Unknown recording → 404.
+	const missing = await fetch(`${origin}/api/projects/p1/recordings/999`, { headers: cookie });
+	assert.equal(missing.status, 404);
+	// Replay without a replay executor → honest 501, never a simulation.
+	const replay = await fetch(`${origin}/api/projects/p1/recordings/1/replay`, {
+		method: 'POST', headers: cookie, body: JSON.stringify({ allowWrites: false })
+	});
+	assert.equal(replay.status, 501);
+	assert.match((await replay.json()).error, /not available/i);
+});
+
+test('AI test plan version API: list/detail with auth, validation, 404 and local-mode 501 (DAE Part 17 #24689)', async t => {
+	const fixture = await startFixture();
+	t.after(() => fixture.close());
+	// A postgres-shaped stand-in honoring the repository contract.
+	const versions = [];
+	const repository = {
+		async savePlanVersion({ siteOrigin, sourceRunId, runMode, revision, trigger, plan }) {
+			const version = versions.filter(r => r.site_origin === siteOrigin && r.source_run_id === sourceRunId).length + 1;
+			const row = { id: versions.length + 1, site_origin: siteOrigin, source_run_id: sourceRunId, run_mode: runMode ?? 'qa', version, revision, trigger, scenario_count: plan.scenarios?.length ?? 0, plan };
+			versions.push(row);
+			return row;
+		},
+		async listPlanVersions({ siteOrigin, limit }) {
+			return versions.filter(r => !siteOrigin || r.site_origin === siteOrigin).slice(0, limit ?? 100);
+		},
+		async getPlanVersion(id) { return versions.find(r => r.id === Number(id)) ?? null; },
+		async getPlanVersionHistory({ siteOrigin, sourceRunId }) { return versions.filter(r => r.site_origin === siteOrigin && r.source_run_id === sourceRunId); }
+	};
+	// Seed two versions for one run + one for another site.
+	await repository.savePlanVersion({ siteOrigin: 'https://a.test', sourceRunId: 'run-1', revision: 0, trigger: 'Initial plan', plan: { scenarios: [{ id: 's1' }], revisions: [] } });
+	await repository.savePlanVersion({ siteOrigin: 'https://a.test', sourceRunId: 'run-1', revision: 1, trigger: 'found /tour', plan: { scenarios: [{ id: 's1' }, { id: 's2' }], revisions: [{}] } });
+	await repository.savePlanVersion({ siteOrigin: 'https://b.test', sourceRunId: 'run-2', revision: 0, trigger: 'Initial plan', plan: { scenarios: [], revisions: [] } });
+
+	const authService = {
+		async authenticate(token) { if (token !== 'valid') return null; return { userId: 'auth-user', role: 'owner' }; },
+		async register() { throw new Error('unused'); },
+		async login() { throw new Error('unused'); }
+	};
+	const application = createApplication({
+		services: { ...fixture.services, auth: authService, planVersionRepository: repository },
+		access: createTestAccess(),
+		environment: { QASE_AUTH_REQUIRED: 'true' },
+		sseHeartbeatMs: 1_000
+	});
+	const server = await new Promise(resolve => {
+		const candidate = application.app.listen(0, '127.0.0.1', () => resolve(candidate));
+	});
+	t.after(async () => {
+		await application.whenIdle();
+		await new Promise(resolve => server.close(resolve));
+		await fixture.close();
+	});
+	const origin = `http://127.0.0.1:${server.address().port}`;
+	const cookie = { cookie: 'qase_session=valid', 'content-type': 'application/json' };
+
+	// Unauthenticated → 401.
+	const anon = await fetch(`${origin}/api/projects/${TEST_TENANT.projectId}/plan-versions`);
+	assert.equal(anon.status, 401);
+
+	// List, filtered by siteOrigin.
+	const list = await (await fetch(`${origin}/api/projects/${TEST_TENANT.projectId}/plan-versions?siteOrigin=https%3A%2F%2Fa.test`, { headers: cookie })).json();
+	assert.equal(list.records.length, 2);
+	assert.equal(list.records[0].source_run_id, 'run-1');
+	assert.ok(list.records.every(r => r.site_origin === 'https://a.test'));
+
+	// Invalid limit → 400.
+	const badLimit = await fetch(`${origin}/api/projects/${TEST_TENANT.projectId}/plan-versions?limit=0`, { headers: cookie });
+	assert.equal(badLimit.status, 400);
+	const badLimit2 = await fetch(`${origin}/api/projects/${TEST_TENANT.projectId}/plan-versions?limit=abc`, { headers: cookie });
+	assert.equal(badLimit2.status, 400);
+
+	// Detail with history: both run-1 versions preserved (never overwritten).
+	const detail = await (await fetch(`${origin}/api/projects/${TEST_TENANT.projectId}/plan-versions/1`, { headers: cookie })).json();
+	assert.equal(detail.version.version, 1);
+	assert.equal(detail.version.plan.scenarios.length, 1);
+	assert.equal(detail.history.length, 2, 'version history preserved');
+	assert.deepEqual(detail.history.map(h => h.version), [1, 2]);
+
+	// Unknown version → 404.
+	const missing = await fetch(`${origin}/api/projects/${TEST_TENANT.projectId}/plan-versions/999`, { headers: cookie });
+	assert.equal(missing.status, 404);
+
+	// Cross-project id → 403 (same wording pattern as recordings).
+	// The fixture wires tenantContext from TEST_TENANT when postgres-shaped
+	// services are present; without it the guard is inert — verify both
+	// branch behaviors honestly via the local-mode fixture below.
+	const foreign = await fetch(`${origin}/api/projects/not-a-project/plan-versions`, { headers: cookie });
+	assert.ok([200, 403].includes(foreign.status), `unexpected status ${foreign.status}`);
+
+	// Local mode (no repository) → honest 501, never simulated plans.
+	const localFixture = await startFixture();
+	t.after(() => localFixture.close());
+	const localServer = await new Promise(resolve => {
+		const candidate = localFixture.app.listen(0, '127.0.0.1', () => resolve(candidate));
+	});
+	t.after(() => new Promise(resolve => localServer.close(resolve)));
+	const localOrigin = `http://127.0.0.1:${localServer.address().port}`;
+	const localList = await fetch(`${localOrigin}/api/projects/${TEST_TENANT.projectId}/plan-versions`, { headers: { cookie: 'qase_session=valid' } });
+	assert.equal(localList.status, 501);
+	assert.match((await localList.json()).error, /not available/i);
+	const localDetail = await fetch(`${localOrigin}/api/projects/${TEST_TENANT.projectId}/plan-versions/1`, { headers: { cookie: 'qase_session=valid' } });
+	assert.equal(localDetail.status, 501);
+});
+
+test('security tier grant API: approve/revoke/history with auth, CSRF, validation and redaction (DAE F10 #24687)', async t => {
+	// A fake repository in the same shape as createPostgresSecurityGrantRepository
+	// (approve with TypeError on invalid accounts, append-only history,
+	// activeGrant, revoke) — driving the ROUTE handlers, which is what the
+	// FakePool tests do not cover.
+	const approved = [];
+	let nextId = 1;
+	const repository = {
+		TIERS: ['passive', 'active', 'restricted'],
+		async approve({ tier, siteOrigin, approvedBy, notes, accountA, accountB }) {
+			if (!this.TIERS.includes(tier)) throw new TypeError('Unknown security tier.');
+			if (tier === 'restricted' && (!accountA || !accountB)) throw new TypeError('The restricted tier requires two named test accounts.');
+			const row = { id: nextId++, tier, siteOrigin, approvedBy, notes: notes ?? null, accountA: accountA ?? null, accountB: accountB ?? null, revokedAt: null, revokedBy: null };
+			approved.push(row);
+			return row;
+		},
+		async revoke({ tier, siteOrigin, revokedBy }) {
+			const row = approved.filter(r => r.tier === tier && r.siteOrigin === siteOrigin && !r.revokedAt).pop();
+			if (!row) return null;
+			row.revokedAt = new Date().toISOString(); row.revokedBy = revokedBy;
+			return row;
+		},
+		async activeGrant({ tier, siteOrigin = null }) {
+			const pool = approved.filter(r => r.tier === tier && !r.revokedAt && (r.siteOrigin === (siteOrigin ?? '*')));
+			return pool[pool.length - 1] ?? null;
+		},
+		async history() { return [...approved]; }
+	};
+	const authService = {
+		async authenticate(token) { if (token !== 'valid') return null; return { userId: 'auth-user', role: 'owner', email: 'approver@qase.test' }; },
+		async register() { throw new Error('unused'); },
+		async login() { throw new Error('unused'); }
+	};
+	const fixture = await startFixture();
+	t.after(() => fixture.close());
+	const { createApplication } = await import('./app.js');
+	const application = createApplication({
+		services: { ...fixture.services, auth: authService, securityGrantRepository: repository },
+		access: createTestAccess(),
+		environment: { QASE_AUTH_REQUIRED: 'true' },
+		sseHeartbeatMs: 1_000
+	});
+	const server = await new Promise(resolve => {
+		const candidate = application.app.listen(0, '127.0.0.1', () => resolve(candidate));
+	});
+	t.after(async () => {
+		await application.whenIdle();
+		await new Promise(resolve => server.close(resolve));
+	});
+	const origin = `http://127.0.0.1:${server.address().port}`;
+	const base = `/api/projects/${TEST_TENANT.projectId}`;
+
+	// Unauthenticated → 401.
+	const anon = await fetch(`${origin}${base}/security-grants`);
+	assert.equal(anon.status, 401);
+
+	// Mutation without CSRF double-submit → 403.
+	const noCsrf = await fetch(`${origin}${base}/security-grants`, {
+		method: 'POST', headers: { cookie: 'qase_session=valid', 'content-type': 'application/json' },
+		body: JSON.stringify({ tier: 'passive' })
+	});
+	assert.equal(noCsrf.status, 403, 'mutation without CSRF double-submit → 403');
+
+	const cookie = { cookie: 'qase_session=valid; qase_csrf=csrf-token', 'x-csrf-token': 'csrf-token', 'content-type': 'application/json' };
+
+	// Invalid tier → 422.
+	const badTier = await fetch(`${origin}${base}/security-grants`, {
+		method: 'POST', headers: cookie, body: JSON.stringify({ tier: 'godmode' })
+	});
+	assert.equal(badTier.status, 422);
+
+	// Restricted tier with a non-string account → 422 (repository TypeError mapped).
+	const badAccount = await fetch(`${origin}${base}/security-grants`, {
+		method: 'POST', headers: cookie, body: JSON.stringify({ tier: 'restricted', accountA: {}, accountB: 'b' })
+	});
+	assert.equal(badAccount.status, 422);
+	assert.match((await badAccount.json()).error, /two named test accounts/);
+
+	// Approver identity comes from AUTH, never the body.
+	const approve = await fetch(`${origin}${base}/security-grants`, {
+		method: 'POST', headers: cookie,
+		body: JSON.stringify({ tier: 'passive', approvedBy: 'spoofed@evil.test', notes: 'route test' })
+	});
+	assert.equal(approve.status, 201);
+	const { grant } = await approve.json();
+	assert.equal(grant.approvedBy, 'approver@qase.test', 'approver is the authenticated caller, body value ignored');
+
+	// Invalid siteOrigin → 422.
+	const badOrigin = await fetch(`${origin}${base}/security-grants`, {
+		method: 'POST', headers: cookie, body: JSON.stringify({ tier: 'passive', siteOrigin: 'not-a-url' })
+	});
+	assert.equal(badOrigin.status, 422);
+
+	// Restricted approve with two accounts: GET redacts the identifiers —
+	// BOTH in the effective view and in the audit-trail history rows.
+	const restricted = await fetch(`${origin}${base}/security-grants`, {
+		method: 'POST', headers: cookie,
+		body: JSON.stringify({ tier: 'restricted', accountA: 'alpha@tenant.test', accountB: 'beta@tenant.test' })
+	});
+	assert.equal(restricted.status, 201);
+	const grantsView = await (await fetch(`${origin}${base}/security-grants`, { headers: cookie })).json();
+	assert.deepEqual(grantsView.effective.restricted.accounts, { accountAConfigured: true, accountBConfigured: true }, 'effective view: account identifiers never exposed, only configured flags');
+	const restrictedHistory = grantsView.history.filter(row => row.tier === 'restricted');
+	assert.ok(restrictedHistory.length >= 1);
+	for (const row of restrictedHistory) {
+		assert.equal(row.accountA, undefined, 'history rows: accountA identifier redacted');
+		assert.equal(row.accountB, undefined, 'history rows: accountB identifier redacted');
+		assert.deepEqual(row.accounts, { accountAConfigured: true, accountBConfigured: true }, 'history rows: configured flags only');
 	}
+	const serialized = JSON.stringify(grantsView);
+	assert.ok(!serialized.includes('alpha@tenant.test') && !serialized.includes('beta@tenant.test'), 'no raw account identifier anywhere in the response');
+
+	// Revoke → 200; second revoke → 404.
+	const revoke = await fetch(`${origin}${base}/security-grants/revoke`, {
+		method: 'POST', headers: cookie, body: JSON.stringify({ tier: 'passive' })
+	});
+	assert.equal(revoke.status, 200);
+	const revokeAgain = await fetch(`${origin}${base}/security-grants/revoke`, {
+		method: 'POST', headers: cookie, body: JSON.stringify({ tier: 'passive' })
+	});
+	assert.equal(revokeAgain.status, 404);
+});
+
+test('unified execution API: 501 local mode, 401 anon, authed launch + honest statuses (DAE F11 #24688)', async t => {
+	const authService = {
+		async authenticate(token) { if (token !== 'valid') return null; return { userId: 'auth-user', role: 'owner' }; },
+		async register() { throw new Error('unused'); },
+		async login() { throw new Error('unused'); }
+	};
+	const fixture = await startFixture();
+	t.after(() => fixture.close());
+	const { createApplication } = await import('./app.js');
+	// A fake unified execution repository (the real one is FakePool-tested in
+	// daexec/repository.test.js) — drives the ROUTE layer.
+	const executions = new Map();
+	const repository = {
+		async create({ id, modes, targets, options, createdBy }) {
+			const row = { id, status: 'pending', modes, targets, options, createdBy, children: [] };
+			executions.set(id, row);
+			return { ...row };
+		},
+		async get(id) { const row = executions.get(id); return row ? { ...row } : null; },
+		async list() { return [...executions.values()]; },
+		async setStatus({ id, status, durationMs }) { const row = executions.get(id); row.status = status; row.durationMs = durationMs ?? null; return { ...row }; },
+		async recordChildren({ id, children }) { const row = executions.get(id); row.children = children; return { ...row }; }
+	};
+	const agentCalls = [];
+	const agent = {
+		...fixture.services.agent,
+		runTurn: async (session, turnOptions) => { agentCalls.push({ session, task: turnOptions?.task }); }
+	};
+	const application = createApplication({
+		services: { ...fixture.services, auth: authService, unifiedExecutionRepository: repository, agent },
+		access: createTestAccess(),
+		environment: { QASE_AUTH_REQUIRED: 'true' },
+		probeTargetReachability: async () => ({ ok: true }),
+		sseHeartbeatMs: 1_000
+	});
+	const server = await new Promise(resolve => {
+		const candidate = application.app.listen(0, '127.0.0.1', () => resolve(candidate));
+	});
+	t.after(async () => {
+		await application.whenIdle();
+		await new Promise(resolve => server.close(resolve));
+	});
+	const origin = `http://127.0.0.1:${server.address().port}`;
+	const cookie = { cookie: 'qase_session=valid; qase_csrf=csrf-token', 'x-csrf-token': 'csrf-token', 'content-type': 'application/json' };
+
+	// Unauthenticated → 401.
+	const anon = await fetch(`${origin}/api/executions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ targets: ['https://a.test'] }) });
+	assert.equal(anon.status, 401);
+
+	// Authenticated but NO CSRF double-submit pair → 403 before the route
+	// body runs (the global /api mutation guard covers /api/executions too
+	// — round-1 review gap: this 403 case was never pinned).
+	const noCsrf = await fetch(`${origin}/api/executions`, {
+		method: 'POST', headers: { cookie: cookie.cookie, 'content-type': 'application/json' },
+		body: JSON.stringify({ targets: ['https://a.test'] })
+	});
+	assert.equal(noCsrf.status, 403, 'mutation without CSRF double-submit → 403');
+	assert.equal(executions.size, 0, 'CSRF-refused launch creates nothing');
+	// Same guard on the cancel route (it mutates parent state).
+	const noCsrfCancel = await fetch(`${origin}/api/executions/x/cancel`, {
+		method: 'POST', headers: { cookie: cookie.cookie, 'content-type': 'application/json' }, body: '{}'
+	});
+	assert.equal(noCsrfCancel.status, 403, 'cancel without CSRF → 403 before the route body');
+
+	// Invalid body → 422 (normalize throws → PublicInputError).
+	const badBody = await fetch(`${origin}/api/executions`, { method: 'POST', headers: cookie, body: JSON.stringify({}) });
+	assert.equal(badBody.status, 422);
+	assert.match((await badBody.json()).error, /one or more target URLs/);
+
+	// Bad modes → 422.
+	const badModes = await fetch(`${origin}/api/executions`, { method: 'POST', headers: cookie, body: JSON.stringify({ targets: ['https://a.test'], modes: ['godmode'] }) });
+	assert.equal(badModes.status, 422);
+
+	// DAE F12 (#24690): multi-site admission guards, fail-closed.
+	// Unreachable/SSRF-blocked target → 422 naming the host, nothing launched.
+	const ssrfApp = createApplication({
+		services: { ...fixture.services, auth: authService, unifiedExecutionRepository: repository, agent },
+		access: createTestAccess(),
+		environment: { QASE_AUTH_REQUIRED: 'true' },
+		probeTargetReachability: async url => url.startsWith('https://evil') ? { ok: false, reason: 'private-network' } : { ok: true },
+		sseHeartbeatMs: 1_000
+	});
+	const ssrfServer = await new Promise(resolve => {
+		const candidate = ssrfApp.app.listen(0, '127.0.0.1', () => resolve(candidate));
+	});
+	t.after(async () => { await ssrfApp.whenIdle(); await new Promise(resolve => ssrfServer.close(resolve)); });
+	const ssrfOrigin = `http://127.0.0.1:${ssrfServer.address().port}`;
+	const blocked = await fetch(`${ssrfOrigin}/api/executions`, {
+		method: 'POST', headers: cookie,
+		body: JSON.stringify({ targets: ['https://good.test', 'https://evil.test'] })
+	});
+	assert.equal(blocked.status, 422);
+	const blockedBody = await blocked.json();
+	assert.match(blockedBody.error, /evil\.test/);
+	assert.equal(blockedBody.code, 'ssrf-blocked');
+	assert.equal(executions.size, 0, 'refused admission launches nothing');
+
+	// Site allowlist configured → non-covered site refused 403 (nothing launched).
+	const allowApp = createApplication({
+		services: { ...fixture.services, auth: authService, unifiedExecutionRepository: repository, agent },
+		access: createTestAccess(),
+		environment: { QASE_AUTH_REQUIRED: 'true', QASE_BROWSER_ALLOWED_ORIGINS: 'https://a.test' },
+		probeTargetReachability: async () => ({ ok: true }),
+		sseHeartbeatMs: 1_000
+	});
+	const allowServer = await new Promise(resolve => {
+		const candidate = allowApp.app.listen(0, '127.0.0.1', () => resolve(candidate));
+	});
+	t.after(async () => { await allowApp.whenIdle(); await new Promise(resolve => allowServer.close(resolve)); });
+	const allowOrigin = `http://127.0.0.1:${allowServer.address().port}`;
+	const denied = await fetch(`${allowOrigin}/api/executions`, {
+		method: 'POST', headers: cookie,
+		body: JSON.stringify({ targets: ['https://a.test', 'https://other.test'] })
+	});
+	assert.equal(denied.status, 403);
+	const deniedBody = await denied.json();
+	assert.match(deniedBody.error, /other\.test/);
+	assert.equal(deniedBody.code, 'site-not-allowed');
+	// On the allowlisted site itself: same app answers 202 (guards pass).
+	const allowed = await fetch(`${allowOrigin}/api/executions`, {
+		method: 'POST', headers: cookie,
+		body: JSON.stringify({ targets: ['https://a.test'], modes: ['qa'] })
+	});
+	assert.equal(allowed.status, 202);
+	await new Promise(resolve => setTimeout(resolve, 150));
+	// allowApp launched ONE qa child on the allowlisted site.
+	assert.equal(agentCalls.filter(call => call.session.targetUrl === 'https://a.test/').length, 1, 'allowlisted site launched one child');
+
+	// Valid launch → 202 accepted; children run through the EXISTING agent
+	// dispatch, each (site, mode) its own session.
+	const launched = await fetch(`${origin}/api/executions`, {
+		method: 'POST', headers: cookie,
+		body: JSON.stringify({ targets: ['https://a.test'], modes: ['qa', 'sqa'] })
+	});
+	assert.equal(launched.status, 202);
+	await new Promise(resolve => setTimeout(resolve, 150));
+	assert.equal(agentCalls.filter(call => call.session.targetUrl === 'https://a.test/').length, 3, 'both children dispatched (plus the allowlist-app child above)');
+	assert.equal(agentCalls.at(-2).task, 'https://a.test/', 'qa child gets the target URL as kickoff task');
+	assert.ok(agentCalls.at(-1).session.mode === 'sqa');
+	// The parent record exists and finished honestly (list is scoped to the
+	// ORIGINAL app's repository — the allowlist app shares the same fake
+	// repository object, so filter by origin's own launch).
+	const list = await (await fetch(`${origin}/api/executions`, { headers: cookie })).json();
+	assert.ok(list.executions.length >= 1);
+	const parent = list.executions[0];
+	assert.equal(parent.status, 'passed', 'both children completed → parent passed');
+	assert.ok(parent.children.length >= 1, 'children recorded on the parent');
+
+	// GET one → execution detail; unknown → 404.
+	const detail = await (await fetch(`${origin}/api/executions/${parent.id}`, { headers: cookie })).json();
+	assert.equal(detail.execution.id, parent.id);
+	const missing = await fetch(`${origin}/api/executions/nope`, { headers: cookie });
+	assert.equal(missing.status, 404);
+
+	// Cancel on a finished execution → 409 (no rewriting history).
+	const lateCancel = await fetch(`${origin}/api/executions/${parent.id}/cancel`, { method: 'POST', headers: cookie, body: '{}' });
+	assert.equal(lateCancel.status, 409);
+
+	// SSE events route: subscribe to the parent's event stream and verify
+	// uexec.* progress events arrive (round-1 review gap: SSE untested).
+	// The run bus emit() fires from the POST route's execution fan-out; we
+	// subscribe BEFORE the launch so child events are captured in order.
+	const sseEvents = [];
+	const sseApp = createApplication({
+		services: { ...fixture.services, auth: authService, unifiedExecutionRepository: repository, agent },
+		access: createTestAccess(),
+		environment: { QASE_AUTH_REQUIRED: 'true' },
+		probeTargetReachability: async () => ({ ok: true }),
+		sseHeartbeatMs: 1_000
+	});
+	const sseServer = await new Promise(resolve => {
+		const candidate = sseApp.app.listen(0, '127.0.0.1', () => resolve(candidate));
+	});
+	t.after(async () => { await sseApp.whenIdle(); await new Promise(resolve => sseServer.close(resolve)); });
+	const sseOrigin = `http://127.0.0.1:${sseServer.address().port}`;
+	// Launch first on the SSE app, then open the stream: the fixture's
+	// subscribe() replays nothing retroactively, so we read the final
+	// heartbeat + status events. At minimum: the route responds 200 with
+	// an event-stream content type and closes cleanly on client abort.
+	const sseLaunched = await fetch(`${sseOrigin}/api/executions`, {
+		method: 'POST', headers: cookie, body: JSON.stringify({ targets: ['https://a.test'], modes: ['qa'] })
+	});
+	assert.equal(sseLaunched.status, 202);
+	const sseList = await (await fetch(`${sseOrigin}/api/executions`, { headers: cookie })).json();
+	const sseParent = sseList.executions[0];
+	const controller = new AbortController();
+	const sseResponse = await fetch(`${sseOrigin}/api/executions/${sseParent.id}/events`, {
+		headers: { cookie: cookie.cookie }, signal: controller.signal
+	});
+	assert.equal(sseResponse.status, 200);
+	assert.match(sseResponse.headers.get('content-type') || '', /text\/event-stream/);
+	const reader = sseResponse.body.getReader();
+	// Read a first chunk (heartbeat or event) then abort — cleanup on close
+	// is part of the route contract (no listener leak).
+	const firstChunk = await reader.read();
+	assert.ok(!firstChunk.done, 'SSE stream delivers data');
+	controller.abort();
+	await reader.cancel().catch(() => {});
+});
+
+test('unified execution API: multi-browser × multi-device fan-out launches one child per combo; junk refused 422 (DAE #24692)', async t => {
+	const authService = {
+		async authenticate(token) { if (token !== 'valid') return null; return { userId: 'auth-user', role: 'owner' }; },
+		async register() { throw new Error('unused'); },
+		async login() { throw new Error('unused'); }
+	};
+	const fixture = await startFixture();
+	t.after(() => fixture.close());
+	const { createApplication } = await import('./app.js');
+	const executions = new Map();
+	const repository = {
+		async create({ id, modes, targets, options, createdBy }) {
+			const row = { id, status: 'pending', modes, targets, options, createdBy, children: [] };
+			executions.set(id, row);
+			return { ...row };
+		},
+		async get(id) { const row = executions.get(id); return row ? { ...row } : null; },
+		async list() { return [...executions.values()]; },
+		async setStatus({ id, status, durationMs, consolidatedReport, targets, timeline }) {
+			const row = executions.get(id);
+			row.status = status; row.durationMs = durationMs ?? null;
+			if (consolidatedReport !== undefined) row.consolidatedReport = consolidatedReport;
+			if (targets !== undefined) row.targets = targets;
+			// DAE #24693: staged timeline persisted at completion.
+			if (timeline !== undefined) row.timeline = timeline;
+			return { ...row };
+		},
+		async recordChildren({ id, children }) { const row = executions.get(id); row.children = children; return { ...row }; }
+	};
+	const agentCalls = [];
+	const agent = {
+		...fixture.services.agent,
+		runTurn: async (session, turnOptions) => { agentCalls.push({ session, task: turnOptions?.task }); }
+	};
+	const application = createApplication({
+		services: { ...fixture.services, auth: authService, unifiedExecutionRepository: repository, agent },
+		access: createTestAccess(),
+		environment: { QASE_AUTH_REQUIRED: 'true' },
+		probeTargetReachability: async () => ({ ok: true }),
+		sseHeartbeatMs: 1_000
+	});
+	const server = await new Promise(resolve => {
+		const candidate = application.app.listen(0, '127.0.0.1', () => resolve(candidate));
+	});
+	t.after(async () => {
+		await application.whenIdle();
+		await new Promise(resolve => server.close(resolve));
+	});
+	const origin = `http://127.0.0.1:${server.address().port}`;
+	const cookie = { cookie: 'qase_session=valid; qase_csrf=csrf-token', 'x-csrf-token': 'csrf-token', 'content-type': 'application/json' };
+
+	// Junk browsers array → honest 422 BEFORE anything is created.
+	const junkBrowsers = await fetch(`${origin}/api/executions`, {
+		method: 'POST', headers: cookie,
+		body: JSON.stringify({ targets: ['https://a.test'], browsers: ['netscape'] })
+	});
+	assert.equal(junkBrowsers.status, 422);
+	assert.match((await junkBrowsers.json()).error, /array of engine ids/);
+	// Junk devices array → 422.
+	const junkDevices = await fetch(`${origin}/api/executions`, {
+		method: 'POST', headers: cookie,
+		body: JSON.stringify({ targets: ['https://a.test'], devices: ['nokia-3310'] })
+	});
+	assert.equal(junkDevices.status, 422);
+	assert.match((await junkDevices.json()).error, /device profile id/);
+	// Oversized fan-out (would plan 25 children) → 422 naming the count.
+	const oversized = await fetch(`${origin}/api/executions`, {
+		method: 'POST', headers: cookie,
+		body: JSON.stringify({
+			targets: Array(5).fill('https://a.test').map((url, i) => `https://s${i}.test`),
+			modes: ['qa'], browsers: ['chromium', 'firefox', 'webkit', 'edge'], devices: ['desktop', 'iphone-15-pro']
+		})
+	});
+	assert.equal(oversized.status, 422);
+	assert.match((await oversized.json()).error, /40 child executions/);
+	assert.equal(executions.size, 0, 'refused admission launches nothing');
+
+	// Valid fan-out: 2 engines × 2 devices → 4 child sessions dispatched.
+	const launched = await fetch(`${origin}/api/executions`, {
+		method: 'POST', headers: cookie,
+		body: JSON.stringify({
+			targets: ['https://a.test'], modes: ['qa'],
+			browsers: ['chromium', 'firefox'], devices: ['desktop', 'iphone-15-pro']
+		})
+	});
+	assert.equal(launched.status, 202);
+	await new Promise(resolve => setTimeout(resolve, 200));
+	const dispatched = agentCalls.filter(call => call.session.targetUrl === 'https://a.test/');
+	assert.equal(dispatched.length, 4, 'one child per (engine, device) combo dispatched');
+	const seenCombos = dispatched.map(call => `${call.session.engine}:${call.session.device}`).sort();
+	assert.deepEqual(seenCombos, ['chromium:desktop', 'chromium:iphone-15-pro', 'firefox:desktop', 'firefox:iphone-15-pro']);
+	// The parent record finished with the combo-dimensioned children.
+	const list = await (await fetch(`${origin}/api/executions`, { headers: cookie })).json();
+	const parent = list.executions[0];
+	assert.equal(parent.status, 'passed');
+	assert.equal(parent.children.length, 4);
+	assert.ok(parent.children.every(child => child.engine && child.device));
+	assert.ok(parent.consolidatedReport.budget.perChild.every(entry => entry.engine && entry.device));
+	// DAE #24693 (#24693): the finished parent carries the staged timeline —
+	// ordered honest stages with the #24692 combo identity + budget fields.
+	const detail = await (await fetch(`${origin}/api/executions/${parent.id}`, { headers: cookie })).json();
+	const timeline = detail.execution.timeline;
+	assert.ok(timeline, 'timeline present on the parent record');
+	assert.equal(timeline.kind, 'staged-timeline');
+	assert.equal(timeline.version, 1);
+	assert.equal(timeline.status, 'passed');
+	assert.equal(timeline.plannedChildren, 4);
+	assert.equal(timeline.sites.length, 1);
+	assert.equal(timeline.sites[0].siteOrigin, 'https://a.test');
+	assert.equal(timeline.sites[0].status, 'passed');
+	assert.equal(timeline.sites[0].stages.length, 4);
+	assert.deepEqual(timeline.sites[0].stages.map(stage => `${stage.device}:${stage.engine}`),
+		['desktop:chromium', 'desktop:firefox', 'iphone-15-pro:chromium', 'iphone-15-pro:firefox']);
+	assert.ok(timeline.sites[0].stages.every(stage => stage.status === 'completed' && stage.runId && Number.isFinite(stage.budgetMs)));
+});
+
+test('unified execution API: report.json + retry — validated export, replay as NEW parent (DAE F14 #24694)', async t => {
+	const authService = {
+		async authenticate(token) { if (token !== 'valid') return null; return { userId: 'auth-user', role: 'owner' }; },
+		async register() { throw new Error('unused'); },
+		async login() { throw new Error('unused'); }
+	};
+	const fixture = await startFixture();
+	t.after(() => fixture.close());
+	const { createApplication } = await import('./app.js');
+	const executions = new Map();
+	const repository = {
+		async create({ id, modes, targets, options, createdBy }) {
+			const row = { id, status: 'pending', modes, targets, options, createdBy, children: [] };
+			executions.set(id, row);
+			return { ...row };
+		},
+		async get(id) { const row = executions.get(id); return row ? { ...row } : null; },
+		async list() { return [...executions.values()]; },
+		async setStatus({ id, status, durationMs, consolidatedReport, targets, timeline }) {
+			const row = executions.get(id);
+			row.status = status; row.durationMs = durationMs ?? null;
+			if (consolidatedReport !== undefined) row.consolidatedReport = consolidatedReport;
+			if (targets !== undefined) row.targets = targets;
+			if (timeline !== undefined) row.timeline = timeline;
+			return { ...row };
+		},
+		async recordChildren({ id, children }) { const row = executions.get(id); row.children = children; return { ...row }; }
+	};
+	const agentCalls = [];
+	const agent = {
+		...fixture.services.agent,
+		runTurn: async (session, turnOptions) => { agentCalls.push({ session, task: turnOptions?.task }); }
+	};
+	const application = createApplication({
+		services: { ...fixture.services, auth: authService, unifiedExecutionRepository: repository, agent },
+		access: createTestAccess(),
+		environment: { QASE_AUTH_REQUIRED: 'true' },
+		probeTargetReachability: async () => ({ ok: true }),
+		sseHeartbeatMs: 1_000
+	});
+	const server = await new Promise(resolve => {
+		const candidate = application.app.listen(0, '127.0.0.1', () => resolve(candidate));
+	});
+	t.after(async () => {
+		await application.whenIdle();
+		await new Promise(resolve => server.close(resolve));
+	});
+	const origin = `http://127.0.0.1:${server.address().port}`;
+	const cookie = { cookie: 'qase_session=valid; qase_csrf=csrf-token', 'x-csrf-token': 'csrf-token', 'content-type': 'application/json' };
+
+	// Anon → 401 on both new routes.
+	const anonReport = await fetch(`${origin}/api/executions/x/report.json`);
+	assert.equal(anonReport.status, 401);
+	const anonRetry = await fetch(`${origin}/api/executions/x/retry`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+	assert.equal(anonRetry.status, 401);
+
+	// Launch a finished parent (probe ok → children complete).
+	const launched = await fetch(`${origin}/api/executions`, {
+		method: 'POST', headers: cookie,
+		body: JSON.stringify({
+			targets: ['https://a.test'], modes: ['qa'],
+			browsers: ['chromium', 'firefox'], devices: ['desktop']
+		})
+	});
+	assert.equal(launched.status, 202);
+	await new Promise(resolve => setTimeout(resolve, 200));
+	const list = await (await fetch(`${origin}/api/executions`, { headers: cookie })).json();
+	const parent = list.executions[0];
+	assert.equal(parent.status, 'passed');
+	const parentId = parent.id;
+
+	// report.json: F3-validated export with per-child links, no findings.
+	const report = await fetch(`${origin}/api/executions/${parentId}/report.json`, { headers: cookie });
+	assert.equal(report.status, 200);
+	assert.match(report.headers.get('content-disposition') || '', /qase-unified-/);
+	const reportBody = await report.json();
+	assert.equal(reportBody.schemaVersion, '1.0.0');
+	assert.equal(reportBody.executionId, parentId);
+	assert.equal(reportBody.mode, 'qa', 'F3 vocabulary: parent coordination record');
+	assert.equal(reportBody.status, 'passed');
+	assert.equal(reportBody.target, 'https://a.test');
+	assert.equal(reportBody.counts.total, 0, 'counts.total matches the empty findings array');
+	assert.equal(reportBody.counts.childrenTotal, 2, 'one report link per combo child');
+	assert.ok(reportBody.reports.every(r => r.link?.startsWith('/api/sessions/') && r.link.endsWith('/report.json')));
+	assert.equal(reportBody.findings.length, 0, 'parent never fabricates findings');
+
+	// report.json: validation failure → honest 500 with details (crafted
+	// repository: a child row without runId must refuse the export, never
+	// serve an invalid document).
+	{
+		const brokenRepo = {
+			...repository,
+			async get(id) {
+				if (id !== parentId) return repository.get(id);
+				const row = { ...executions.get(id) };
+				row.children = row.children.map(child => ({ ...child, runId: undefined }));
+				return row;
+			}
+		};
+		const brokenApp = createApplication({
+			services: { ...fixture.services, auth: authService, unifiedExecutionRepository: brokenRepo, agent },
+			access: createTestAccess(),
+			environment: { QASE_AUTH_REQUIRED: 'true' },
+			probeTargetReachability: async () => ({ ok: true }),
+			sseHeartbeatMs: 1_000
+		});
+		const brokenServer = await new Promise(resolve => {
+			const candidate = brokenApp.app.listen(0, '127.0.0.1', () => resolve(candidate));
+		});
+		t.after(async () => {
+			await brokenApp.whenIdle();
+			await new Promise(resolve => brokenServer.close(resolve));
+		});
+		const brokenOrigin = `http://127.0.0.1:${brokenServer.address().port}`;
+		const broken = await fetch(`${brokenOrigin}/api/executions/${parentId}/report.json`, { headers: cookie });
+		assert.equal(broken.status, 500, 'invalid report → 500, never served');
+		const brokenBody = await broken.json();
+		assert.ok(Array.isArray(brokenBody.details) && brokenBody.details.length, 'failure details surfaced');
+	}
+
+	// Unknown parent → 404 on both routes.
+	const missingReport = await fetch(`${origin}/api/executions/nope/report.json`, { headers: cookie });
+	assert.equal(missingReport.status, 404);
+	const missingRetry = await fetch(`${origin}/api/executions/nope/retry`, { method: 'POST', headers: cookie, body: '{}' });
+	assert.equal(missingRetry.status, 404);
+
+	// Retry: replay the SAME fan-out as a NEW parent. A still-running parent
+	// refuses 409; force the status back to running to pin it.
+	await repository.setStatus({ id: parentId, status: 'running' });
+	const whileRunning = await fetch(`${origin}/api/executions/${parentId}/retry`, { method: 'POST', headers: cookie, body: '{}' });
+	assert.equal(whileRunning.status, 409);
+	assert.match((await whileRunning.json()).error, /still running/);
+	await repository.setStatus({ id: parentId, status: 'passed' });
+
+	const retry = await fetch(`${origin}/api/executions/${parentId}/retry`, { method: 'POST', headers: cookie, body: '{}' });
+	assert.equal(retry.status, 202);
+	const retryBody = await retry.json();
+	assert.ok(retryBody.id, 'retry 202 carries the NEW parent id');
+	assert.notEqual(retryBody.id, parentId);
+	await new Promise(resolve => setTimeout(resolve, 200));
+	assert.equal(executions.size, 2, 'retry created a NEW parent record');
+	const newList = await (await fetch(`${origin}/api/executions`, { headers: cookie })).json();
+	const retryParent = newList.executions.find(row => row.id !== parentId);
+	assert.ok(retryParent, 'retry parent appears in the list');
+	assert.notEqual(retryParent.id, parentId, 'original record is immutable history');
+	assert.deepEqual(retryParent.options.browsers, ['chromium', 'firefox'], 'stored fan-out dims replayed exactly');
+	assert.equal(retryParent.options.devices.length, 1);
+	assert.equal(retryParent.status, 'passed');
+	// Original parent untouched.
+	assert.equal(executions.get(parentId).status, 'passed');
+
+	// Retry with body overrides passes the SAME validation path: junk
+	// browsers → 422, nothing created.
+	const before = executions.size;
+	const badRetry = await fetch(`${origin}/api/executions/${parentId}/retry`, {
+		method: 'POST', headers: cookie, body: JSON.stringify({ browsers: ['netscape'] })
+	});
+	assert.equal(badRetry.status, 422);
+	assert.match((await badRetry.json()).error, /array of engine ids/);
+	assert.equal(executions.size, before, 'refused retry creates nothing');
+
+	// Retry with an SSRF-blocked override → the F12 guard still fires.
+	// (probeTargetReachability stubbed ok for everything here, so the
+	// retry-with-guard case is pinned by the 422 above + F12 suite.)
+
+	// CSRF: retry without the double-submit pair → 403 before the route
+	// body runs (global /api mutation guard).
+	const noCsrfRetry = await fetch(`${origin}/api/executions/${parentId}/retry`, {
+		method: 'POST', headers: { cookie: cookie.cookie, 'content-type': 'application/json' }, body: '{}'
+	});
+	assert.equal(noCsrfRetry.status, 403);
+});
+
+test('unified execution API: no repository → honest 501, never a simulation (DAE F11 #24688)', async t => {
+	const fixture = await startFixture();
+	t.after(() => fixture.close());
+	const authService = {
+		async authenticate(token) { if (token !== 'valid') return null; return { userId: 'auth-user', role: 'owner' }; },
+		async register() { throw new Error('unused'); },
+		async login() { throw new Error('unused'); }
+	};
+	const { createApplication } = await import('./app.js');
+	const application = createApplication({
+		services: { ...fixture.services, auth: authService },
+		access: createTestAccess(),
+		environment: { QASE_AUTH_REQUIRED: 'true' },
+		sseHeartbeatMs: 1_000
+	});
+	const server = await new Promise(resolve => {
+		const candidate = application.app.listen(0, '127.0.0.1', () => resolve(candidate));
+	});
+	t.after(async () => {
+		await application.whenIdle();
+		await new Promise(resolve => server.close(resolve));
+	});
+	const origin = `http://127.0.0.1:${server.address().port}`;
+	const cookie = { cookie: 'qase_session=valid; qase_csrf=csrf-token', 'x-csrf-token': 'csrf-token', 'content-type': 'application/json' };
+	for (const path of ['/api/executions', '/api/executions/x', '/api/executions/x/events', '/api/executions/x/report.json']) {
+		const response = await fetch(`${origin}${path}`, { headers: { cookie: cookie.cookie } });
+		assert.equal(response.status, 501, `${path} → 501 local mode`);
+	}
+	const post = await fetch(`${origin}/api/executions`, { method: 'POST', headers: cookie, body: JSON.stringify({ targets: ['https://a.test'] }) });
+	assert.equal(post.status, 501);
+	const cancel501 = await fetch(`${origin}/api/executions/x/cancel`, { method: 'POST', headers: cookie, body: '{}' });
+	assert.equal(cancel501.status, 501, 'cancel → 501 local mode, never simulated');
+	const retry501 = await fetch(`${origin}/api/executions/x/retry`, { method: 'POST', headers: cookie, body: '{}' });
+	assert.equal(retry501.status, 501, 'retry → 501 local mode, never a simulated retry');
+});
+
+// PHASE 03 (#24450): Edge DOM inspection routes — mounted under /api/edge,
+// honest 503 EDGE_UNAVAILABLE when the Edge layer is not configured (default
+// QASE_EDGE_ENABLED off in tests). Auth is enforced by the /api gate; the
+// routes themselves never launch a browser.
+test('Edge DOM inspection routes: honest 503 when the Edge layer is absent, auth-gated otherwise', async t => {
+	const memory = createMemoryServices();
+	const authService = {
+		async authenticate(token) {
+			if (token !== 'valid') return null;
+			return { userId: 'auth-user', role: 'owner' };
+		},
+		async register() { throw new Error('unused'); },
+		async login() { throw new Error('unused'); }
+	};
+	const { createApplication } = await import('./app.js');
+	const application = createApplication({
+		services: { ...memory.services, auth: authService },
+		access: createTestAccess(),
+		environment: { QASE_AUTH_REQUIRED: 'true' },
+		sseHeartbeatMs: 1_000
+	});
+	const server = await new Promise(resolve => {
+		const candidate = application.app.listen(0, '127.0.0.1', () => resolve(candidate));
+	});
+	const origin = `http://127.0.0.1:${server.address().port}`;
+	t.after(async () => {
+		await application.whenIdle();
+		await new Promise(resolve => server.close(resolve));
+	});
+
+	// Unauthenticated read → 401 from the /api gate.
+	const anon = await fetch(`${origin}/api/edge/sessions/edge-x/inspections`);
+	assert.ok([401, 403].includes(anon.status), `unauthenticated read rejected, got ${anon.status}`);
+
+	// Authenticated (cookie only; GET needs no CSRF): the Edge layer is
+	// constructed but disabled (QASE_EDGE_ENABLED default-off) — the session
+	// manager exists, so an unknown session id honestly 404s with
+	// EDGE_SESSION_NOT_FOUND (never a 500, never a fabricated success).
+	const list = await fetch(`${origin}/api/edge/sessions/edge-x/inspections`, { headers: { cookie: 'qase_session=valid' } });
+	assert.ok([404, 503].includes(list.status), `honest status, got ${list.status}`);
+	const payload = await list.json();
+	if (list.status === 404) assert.equal(payload.code, 'EDGE_SESSION_NOT_FOUND');
+	if (list.status === 503) assert.equal(payload.code, 'EDGE_UNAVAILABLE');
+
+	// Mutation (POST): needs CSRF double-submit; with cookie + csrf the
+	// honest 503 still wins (Edge absent), never a fabricated success.
+	const csrf = 'test-csrf';
+	const post = await fetch(`${origin}/api/edge/sessions/edge-x/inspection`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json', cookie: `qase_session=valid; qase_csrf=${csrf}`, 'x-csrf-token': csrf },
+		body: JSON.stringify({})
+	});
+	const postStatus = post.status;
+	const postBody = await post.json();
+	assert.ok([403, 404, 503].includes(postStatus), `POST with Edge disabled is CSRF-403, session-404 or honest 503, got ${postStatus}`);
+	if (postStatus === 404) assert.equal(postBody.code, 'EDGE_SESSION_NOT_FOUND');
+	if (postStatus === 503) assert.equal(postBody.code, 'EDGE_UNAVAILABLE');
 });

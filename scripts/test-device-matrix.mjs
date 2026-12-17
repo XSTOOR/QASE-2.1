@@ -28,7 +28,7 @@ import { request } from 'playwright';
 import { generateEnvironments } from '../server/environmentCatalog.js';
 import { environmentEmulationOptions } from '../server/browserstackProvider.js';
 import { resolveEngine } from '../server/browserEngines.js';
-import { createQaBrowser, emulatedTouchDetected, primaryProfile } from '../server/qa/browser.js';
+import { createQaBrowser, primaryProfile } from '../server/qa/browser.js';
 import { engineForEnvironment, checkRuntimeIdentity, RuntimeUnavailableError } from '../server/runRuntime.js';
 import { createSqaTestServer } from './sqa-test-runtime.mjs';
 
@@ -142,8 +142,12 @@ for (const combo of combos) {
 		if (!identity.ok) fail(combo, 'browser', identity.note);
 		if (facts.viewport?.width !== emulation.viewport.width) fail(combo, 'browser', `viewport width ${facts.viewport?.width}, expected ${emulation.viewport.width}`);
 		if (Math.abs((facts.devicePixelRatio ?? 0) - (emulation.deviceScaleFactor ?? 1)) > 0.01) fail(combo, 'browser', `pixel ratio ${facts.devicePixelRatio}, expected ${emulation.deviceScaleFactor ?? 1}`);
-		row.touchSignals = { maxTouchPoints: facts.maxTouchPoints, coarsePointer: facts.coarsePointer, anyPointerCoarse: facts.anyPointerCoarse };
-		if (Boolean(emulation.hasTouch) !== emulatedTouchDetected(facts)) fail(combo, 'browser', `touch signals ${JSON.stringify(row.touchSignals)}, touch expected ${Boolean(emulation.hasTouch)}`);
+		// Touch: navigator.maxTouchPoints is 0 under Playwright emulation on WebKit
+		// and Firefox whatever hasTouch says, so the engine-honest cross-engine
+		// signals are the pointer media features (verified 2026-11-27).
+		const touchOn = facts.coarsePointer === true && facts.anyPointerCoarse === true
+			|| (facts.launchedEngineId === 'chromium' && facts.maxTouchPoints > 0);
+		if (Boolean(emulation.hasTouch) !== touchOn) fail(combo, 'browser', `touch signals ${JSON.stringify({ mtp: facts.maxTouchPoints, coarse: facts.coarsePointer, any: facts.anyPointerCoarse })}, touch expected ${Boolean(emulation.hasTouch)}`);
 
 		const { page, log } = await browser.openPage(profile);
 		await browser.goto(page, target, log, { quietMs: 200 });

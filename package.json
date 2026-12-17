@@ -13,7 +13,8 @@
     "worker": "node server/worker.js",
     "control-plane": "node server/controlPlane/index.js",
     "cell-heartbeat": "node server/cellHeartbeatController.js",
-    "test": "node --test --test-concurrency=2 server/*.test.js server/qa/*.test.js server/sqa/*.test.js server/founder/*.test.js server/postgres/*.test.js server/controlPlane/*.test.js public/*.test.js",
+    "test": "node --test --test-concurrency=2 server/*.test.js server/admin/*.test.js server/qa/*.test.js server/qa/domTestGen/*.test.js server/qa/dom/*.test.js server/qa/accessibility/*.test.js server/qa/bugDetection/*.test.js server/domIntelligence/*.test.js server/domPhaseExecution/*.test.js server/safari/*.test.js server/sqa/*.test.js server/founder/*.test.js server/dom/*.test.js server/functional/*.test.js server/dynamic/*.test.js server/layout/*.test.js server/accessibility/*.test.js server/interaction/*.test.js server/postgres/*.test.js server/controlPlane/*.test.js public/*.test.js",
+    "test:a11y": "node --test --test-concurrency=2 server/qa/accessibility/*.test.js server/accessibility/*.test.js server/qa/phase07*.test.js",
     "validate:matrix": "node scripts/validate-matrix.mjs",
     "qa:benchmark": "node scripts/qa-benchmark.mjs",
     "qa:browsers": "node scripts/qa-browsers.mjs",
@@ -45,19 +46,28 @@
     "test:acceptance": "node scripts/test-acceptance.mjs",
     "test:sqa": "node scripts/test-sqa-browser.mjs",
     "test:founder": "node scripts/test-founder-browser.mjs",
-    "test:devices": "node scripts/test-device-matrix.mjs"
+    "test:devices": "node scripts/test-device-matrix.mjs",
+    "safari:validate": "node scripts/validate-safari-env.js",
+    "edge:validate": "node scripts/validate-edge-env.js",
+    "edge:init": "node scripts/run-edge-initialization.js"
   },
   "engines": {
     "node": ">=22 <25"
   },
   "dependencies": {
     "@cleanslate/sdk": "^0.1.0",
+    "axe-core": "4.14.1",
     "compression": "^1.8.2",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
+    "mysql2": "^3.26.6",
     "nodemailer": "^10.3.1",
     "pg": "^8.22.0",
+    "pixelmatch": "^5.3.0",
     "playwright": "1.62.0",
-    "redis": "6.2.0"
-  }
+    "pngjs": "^7.0.0",
+    "redis": "6.2.0",
+    "selenium-webdriver": "^4.54.0"
+  },
+  "test": "node --test --test-concurrency=2 server/*.test.js server/admin/*.test.js server/qa/*.test.js server/qa/domTestGen/*.test.js server/qa/dom/*.test.js server/qa/accessibility/*.test.js server/qa/bugDetection/*.test.js server/domIntelligence/*.test.js server/domPhaseExecution/*.test.js server/safari/*.test.js server/sqa/*.test.js server/founder/*.test.js server/dom/*.test.js server/functional/*.test.js server/dynamic/*.test.js server/layout/*.test.js server/accessibility/*.test.js server/postgres/*.test.js server/controlPlane/*.test.js public/*.test.js"
 }

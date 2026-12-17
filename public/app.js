@@ -7,11 +7,20 @@ import { renderResultsOverview, resultsOverviewModel } from './resultsOverview.j
 import { renderRetestButton, renderRetestResult } from './retest.js';
 import { isCredentialQuestion } from './questionPresentation.js';
 import { buildFindingFixPrompt, buildAllFixPromptsMarkdown } from './fixPromptBuilder.js';
-import { founderBadge, isFounderReviewRun, renderFounderReview } from './founderReviewView.js';
+import { founderBadge, isFounderReviewRun, renderFounderReview, fillFounderA11yScans } from './founderReviewView.js';
 import { createFounderActionController } from './founderActions.js';
 import { followUpSuggestions, buildFollowUpMessage } from './followUp.js';
 import { createBugsView } from './bugsView.js';
+import { createDomPhasesView } from './domPhasesView.js';
+import { createEdgeDomInspectionView } from './edgeDomInspectionView.js';
+import { createEdgeLayoutView } from './edgeLayoutView.js';
+import { createEdgeA11yView } from './edgeA11yView.js';
+import { createOrchestrationHistoryView } from './orchestrationHistoryView.js';
+import { createSafariConnectionView } from './safariConnectionView.js';
+import { createFindingReviewView } from './findingReviewView.js';
 import { QA_SCOPE_OPTIONS, buildQaKickoffMessage } from './qaKickoff.js';
+import { normalizeCrossBrowserEngines as normalizeFanoutEngines } from './crossBrowserLaunch.js';
+import { normalizeApiExpectationsInput } from './apiExpectations.js';
 import {
 	sanitizeSelection,
 	isSelectable,
@@ -30,6 +39,7 @@ import { createDeviceDrawer, chipLabel, RUNTIME_PROFILES } from './deviceDrawer.
 import { createQaMatrixResultsView } from './qaMatrixResultsView.js';
 import { firstMatrixSessionId } from './matrixLaunch.js';
 import { createRunStartupView } from './runStartupView.js';
+import { computeUnifiedExecutionList, appendUnifiedExecutionRow, createUnifiedExecutionsPanel } from './unifiedExecutionsView.js';
 import { createBugView } from './bugView.js';
 import { createActiveTestEnvironmentStore } from './activeTestEnvironment.js';
 import { defaultReviewEnvironment } from './reviewDefaults.js';
@@ -42,10 +52,11 @@ import { brandIcon } from './brandIcons.js';
 import { channelFor as channelForClient } from './browserChannels.js';
 import { fallbackOptionsFor, availabilityMeta, describeQueue } from './deviceRuntimeUi.js';
 import { resolveActiveRuntimeEnvironment, viewForSelection } from './activeRuntimeEnvironment.js';
+import { appendToolBadge, appendJevStatusLine, appendActivityMeta, activityRunIdOf } from './activityToolView.js';
 import { chromeViewModel } from './browserChrome.js';
 import {
 	lastRunByCase, caseStatus, platformsOf, caseEnvLines,
-	filterCasesForWizard, resolveRunPairs
+	filterCasesForWizard, resolveRunPairs, buildBugMarkdown
 } from './qaWorkflows.js';
 import {
 	loadBatches, recordBatch, aggregateBatch,
@@ -59,7 +70,7 @@ import { blockedRunReason, preferredResultTab, runPresentationLabel, runPresenta
 import { createQaJourney, normalizeWebsite } from './qaJourney.js';
 import { createQaEvidenceWorkspace, isQaEvidenceRun } from './qaEvidenceView.js';
 import { isQaConversationMessage, renderQaMessageBody } from './qaConversation.js';
-import { complianceBadge, isSqaComplianceRun, renderComplianceView } from './sqaComplianceView.js';
+import { complianceBadge, isSqaComplianceRun, renderComplianceView, fillA11yScans } from './sqaComplianceView.js';
 import { fullReviewBadge, isFullReviewRun, renderFullReview, renderFinalBrief, renderFullReviewPointer } from './fullReviewView.js';
 import { workflowStatus } from './workflowStatus.js';
 import { renderJevExecution } from './jevExecutionView.js';
@@ -68,6 +79,8 @@ import { qaPlanProgress, qaExecutionModeLabel, qaLauncherModeLabel, qaLauncherSe
 import { renderHybridQa, hybridLaunchOptions, hybridScenarioProgress, hybridAvailabilityMessage, holdPrimaryPreview, viewportStatusText } from './hybridQaView.js';
 import { renderModeReasoning } from './modeReasoningView.js';
 import { focusedBrowserConfiguration, qaBrowserStatus, renderQaBrowserStatus } from './qaBrowserStatus.js';
+// P13-2 (#24990): Edge release channel selection (installed-only, honest).
+import { edgeChannelOptions, browserChannelForRun, edgeChannelSelectVisible, edgeChannelHint, EDGE_CHANNEL_LABELS } from './edgeChannelSelect.js';
 
 /**
  * Qase dashboard.
@@ -238,6 +251,8 @@ const state = {
 	/** Run id -> selected and previously seen finding ids. */
 	findingSelections: new Map(),
 	bugsViewOpen: false,
+	reviewQueueOpen: false,
+	domPhasesViewOpen: false,
 	/** Message id -> the nodes streamed text is appended to. */
 	bubbles: new Map(),
 	viewport: { width: 1440, height: 900 },
@@ -283,20 +298,6 @@ const state = {
 	 * device/browser context, resolved by activeRuntimeEnvironment.js.
 	 * Every live-view component reads this — never its own fallback chain.
 	 */
-	activeRuntimeEnvironment: undefined,
-	/**
-	 * Post-run feedback UI state. `existing` is the submitter's record for the
-	 * current run (null = not submitted yet); `rating` mirrors the star row;
-	 * `submitting` guards duplicate submissions while a request is in flight.
-	 */
-	feedback: { runId: undefined, existing: undefined, existingLoadedFor: undefined, rating: 0, submitting: false, editing: false },
-	/** run id -> the current user's own feedback record (run-list badges). */
-	runRatings: new Map(),
-	/**
-	 * Single source of truth for the live view: the currently executing
-	 * device/browser context, resolved by activeRuntimeEnvironment.js.
-	 * Every live-view component reads this — never its own fallback chain.
-	 */
 	activeRuntimeEnvironment: undefined
 };
 
@@ -312,7 +313,9 @@ async function apiResponse(path, options = {}) {
 		headers,
 		credentials: 'same-origin'
 	});
-	if (response.status === 401 && state.user && !path.startsWith('/auth/')) { window.location.reload(); throw new Error('Your session has expired. Sign in again.'); }
+	// Optional Edge discovery has its own access checks, including on local installations.
+	const edgeDiscovery = method === 'GET' && (path === '/edge/sessions' || path === '/edge/capabilities');
+	if (response.status === 401 && state.user && !edgeDiscovery && !path.startsWith('/auth/')) { window.location.reload(); throw new Error('Your session has expired. Sign in again.'); }
 	if (!response.ok) {
 		const text = await response.text();
 		let message;
@@ -410,7 +413,118 @@ const { update: updateQaEvidence } = createQaEvidenceWorkspace({
 	report: $('qa-report-evidence'),
 	onActivity: () => activateDetailTab($('tab-activity'), true),
 	onFindings: () => activateDetailTab($('tab-findings'), true),
-	onFinding: id => openFindingDetail(id)
+	onFinding: id => openFindingDetail(id),
+	// PHASE 10N (#24430): network-runtime issue status lifecycle — PATCHes
+	// the status API, folds the response into the local session state so
+	// the panel re-renders immediately (the run poll would also catch it).
+	onNetworkRuntimeIssueStatus: async (issueId, status) => {
+		const sessionId = state.session?.id ?? state.sessionId;
+		if (!sessionId) throw new Error('No run selected.');
+		const result = await api(`/sessions/${encodeURIComponent(sessionId)}/network-runtime/issues/${encodeURIComponent(issueId)}/status`, {
+			method: 'PATCH',
+			body: JSON.stringify({ status })
+		});
+		if (state.session?.id === sessionId) {
+			state.session.networkRuntimeIssueStatuses ??= {};
+			state.session.networkRuntimeIssueStatuses[issueId] = result?.status ?? status;
+			updateQaEvidence(state.session);
+		}
+		return result;
+	},
+	// PHASE 09 (#24368): Edge Dynamic DOM findings status lifecycle —
+	// same contract as the networkRuntime hook above (PATCH, fold into
+	// local session state, re-render the evidence workspace).
+	onEdgeDynamicIssueStatus: async (findingId, status) => {
+		const sessionId = state.session?.id ?? state.sessionId;
+		if (!sessionId) throw new Error('No run selected.');
+		const result = await api(`/sessions/${encodeURIComponent(sessionId)}/edge-dynamic/issues/${encodeURIComponent(findingId)}/status`, {
+			method: 'PATCH',
+			body: JSON.stringify({ status })
+		});
+		if (state.session?.id === sessionId) {
+			state.session.edgeDynIssueStatuses ??= {};
+			state.session.edgeDynIssueStatuses[findingId] = result?.status ?? status;
+			updateQaEvidence(state.session);
+		}
+		return result;
+	},
+	// PHASE 09 (#24369): Edge Dynamic DOM rerun — revalidates ONE failed
+	// subcategory test (the finding's route on its fixture) against a REAL
+	// browser via POST /api/sessions/:id/edge-dynamic/rerun. The new cycle
+	// lands on session.domIntelPhaseReports.edgeDynamic as a rerun copy
+	// (rerunOf set) — the panel merges its findings into the original row
+	// as revalidation evidence.
+	onEdgeDynamicRerun: async finding => {
+		const sessionId = state.session?.id ?? state.sessionId;
+		if (!sessionId) throw new Error('No run selected.');
+		const result = await api(`/sessions/${encodeURIComponent(sessionId)}/edge-dynamic/rerun`, {
+			method: 'POST',
+			body: JSON.stringify({
+				findingId: finding?.fingerprint ?? finding?.id ?? null,
+				subcategoryId: finding?.subcategoryId ?? null,
+				routePath: finding?.routePath ?? null
+			})
+		});
+		if (state.session?.id === sessionId && result?.session) {
+			// The API returns the refreshed session (new rerun cycle + any
+			// status transitions). Fold it in and re-render.
+			state.session = result.session;
+			updateQaEvidence(result.session);
+		}
+		return result;
+	},
+	// PHASE 10N (#24927): Network & Runtime individual test rerun —
+	// revalidates ONE issue via POST /api/sessions/:id/network-runtime/rerun
+	// (mode subcategory, or request for GET/HEAD request-shaped issues).
+	// The response carries { rerun, report } (not a refreshed session): the
+	// rerun cycle is ALREADY committed server-side, so we fold the report
+	// locally the same way the SSE 'network-runtime-report' case does and
+	// re-render — collectNetworkRuntimeIssues merges the rerun copy into the
+	// original issue row as revalidation evidence (revalidatedAt/rerunId).
+	onNetworkRuntimeRerun: async issue => {
+		const sessionId = state.session?.id ?? state.sessionId;
+		if (!sessionId) throw new Error('No run selected.');
+		const subcategory = typeof issue?.subcategory === 'string' && /^[a-z0-9-]+$/.test(issue.subcategory.trim()) ? issue.subcategory.trim() : null;
+		const method = String(issue?.method ?? 'GET').toUpperCase();
+		const targetUrl = state.session?.targetUrl ?? null;
+		// The server's normalizeRerunRequest REQUIRES a valid absolute
+		// targetUrl for subcategory reruns (the "session's recorded target
+		// URL" fallback is not implemented server-side) — send it from the
+		// run's own record and refuse honestly when absent.
+		const body = subcategory
+			? (targetUrl ? { mode: 'subcategory', subcategory, targetUrl } : null)
+			: (issue?.requestUrl && (method === 'GET' || method === 'HEAD')
+				? { mode: 'request', method, requestUrl: issue.requestUrl }
+				: null);
+		if (!body) throw new Error(subcategory && !targetUrl
+			? 'This issue cannot be revalidated (the run has no recorded target URL).'
+			: 'This issue cannot be revalidated (no subcategory or GET/HEAD request).');
+		const result = await api(`/sessions/${encodeURIComponent(sessionId)}/network-runtime/rerun`, {
+			method: 'POST',
+			body: JSON.stringify(body)
+		});
+		if (state.session?.id === sessionId && result?.rerun) {
+			// Re-fetch the session: the rerun cycle was committed server-side
+			// into domIntelPhaseReports.networkRuntime; the local fold may
+			// have raced a concurrent poll. The refreshed session is the
+			// honest source.
+			try {
+				const refreshed = await api(`/sessions/${encodeURIComponent(sessionId)}`);
+				if (refreshed?.session) {
+					state.session = refreshed.session;
+					updateQaEvidence(refreshed.session);
+					return result;
+				}
+			} catch { /* fall through to the local fold */ }
+			if (result.report?.steps?.length) {
+				state.session.domIntelPhaseReports ??= {};
+				state.session.domIntelPhaseReports.networkRuntime = state.session.domIntelPhaseReports.networkRuntime ?? [];
+				state.session.domIntelPhaseReports.networkRuntime.push(result.report);
+				updateQaEvidence(state.session);
+			}
+		}
+		return result;
+	}
 });
 function getFeedbackRating(runId) {
 	return state.runRatings.get(runId) ?? (state.feedback.existingLoadedFor === runId ? state.feedback.existing : undefined);
@@ -460,8 +574,11 @@ const founderView = {
 			return;
 		}
 		const open = new Set([...el.founderView.querySelectorAll('details[open]')].map(item => item.dataset.lens ?? item.querySelector('summary')?.textContent));
-		el.founderView.replaceChildren(renderFounderReview(session, founderViewActions()));
+		const founderRoot = renderFounderReview(session, founderViewActions());
+		el.founderView.replaceChildren(founderRoot);
 		for (const item of el.founderView.querySelectorAll('details')) if (open.has(item.dataset.lens ?? item.querySelector('summary')?.textContent)) item.open = true;
+		// Phase 6 (#25220): async-fill the a11y scans section (no scans → no-op).
+		void fillFounderA11yScans(founderRoot);
 		el.countFounder.textContent = founderBadge(session);
 		if (el.reportTab.classList.contains('is-active')) renderReport();
 	},
@@ -474,7 +591,10 @@ const founderView = {
 			el.reportView.append(pending);
 			return;
 		}
-		el.reportView.append(renderFounderReview(session, founderViewActions()));
+		const founderRoot = renderFounderReview(session, founderViewActions());
+		el.reportView.append(founderRoot);
+		// Phase 6 (#25220): async-fill the a11y scans section on the report tab too.
+		void fillFounderA11yScans(founderRoot);
 		renderReportFeedbackSection(state.runRatings.get(session.id) ?? (state.feedback.existingLoadedFor === session.id ? state.feedback.existing : undefined));
 	},
 	clearReport() { el.reportView.replaceChildren(); }
@@ -521,6 +641,204 @@ bugsView.bind();
 el.bugsClose = $('bugs-close');
 el.bugsClose.onclick = () => pageRouter.leave({ name: 'runs' });
 
+/* ── DOM Phases (Phase Execution Controller, #23203) ──────────────── */
+
+const domPhasesView = createDomPhasesView({
+	elements: {
+		notice: $('dom-phases-notice'),
+		summary: $('dom-phases-summary'),
+		trackTabs: $('dom-phases-track-tabs'),
+		table: $('dom-phases-table'),
+		tbody: $('dom-phases-tbody'),
+		empty: $('dom-phases-empty'),
+		refresh: $('dom-phases-refresh'),
+		drawer: $('dom-phases-drawer'),
+		drawerBody: $('dom-phases-drawer-body'),
+		drawerClose: $('dom-phases-drawer-close')
+	},
+	api,
+	toast,
+	fail,
+	role: () => state.user?.role,
+	// Edge track (#24340): the Safari connection card is Safari-specific —
+	// it stays visible ONLY on the Safari tab. Switching is a pure view
+	// change; nothing auto-executes. The Edge DOM Inspection viewer (Phase
+	// 03 · #24450) is the Edge-track counterpart: visible only on Edge.
+	// Phase 06 (#24484): the Edge CSS & Layout view is likewise Edge-only.
+	onTrackChange: trackId => {
+		const card = document.getElementById('safari-connection-card');
+		if (card) card.hidden = trackId !== 'safari';
+		const edgeInspection = document.getElementById('edge-dom-inspection-view');
+		if (edgeInspection) edgeInspection.hidden = trackId !== 'edge';
+		const edgeLayout = document.getElementById('edge-layout-view');
+		if (edgeLayout) edgeLayout.hidden = trackId !== 'edge';
+		const edgeA11y = document.getElementById('edge-a11y-view');
+		if (edgeA11y) edgeA11y.hidden = trackId !== 'edge';
+	}
+});
+domPhasesView.bind();
+
+/* ── Edge DOM Inspection viewer (Phase 03 · #24450) ───────────────── */
+
+const edgeDomInspectionView = createEdgeDomInspectionView({
+	elements: {
+		root: $('edge-dom-inspection-view'),
+		sessionSelect: $('edi-session-select'),
+		refresh: $('edi-refresh'),
+		run: $('edi-run'),
+		urlInput: $('edi-url-input'),
+		notice: $('edi-notice'),
+		listBody: $('edi-list-tbody'),
+		listEmpty: $('edi-list-empty'),
+		detail: $('edi-detail'),
+		detailTitle: $('edi-detail-title'),
+		detailMeta: $('edi-detail-meta'),
+		detailBody: $('edi-detail-body'),
+		elementsTable: $('edi-elements-table'),
+		elementsTbody: $('edi-elements-tbody'),
+		elementsEmpty: $('edi-elements-empty'),
+		pager: document.querySelector('.edi-pager'),
+		pagerPrev: $('edi-pager-prev'),
+		pagerNext: $('edi-pager-next'),
+		pagerInfo: $('edi-pager-info'),
+		evidence: $('edi-evidence'),
+		evidenceNote: $('edi-evidence-note')
+	},
+	api,
+	toast,
+	role: () => state.user?.role
+});
+edgeDomInspectionView.bind();
+
+/* ── Edge CSS & Layout view (Phase 06 · #24484) ────────────────────── */
+
+const edgeLayoutView = createEdgeLayoutView({
+	elements: {
+		root: $('edge-layout-view'),
+		sessionSelect: $('elv-session-select'),
+		refresh: $('elv-refresh'),
+		run: $('elv-run'),
+		notice: $('elv-notice'),
+		listBody: $('elv-list-tbody'),
+		listEmpty: $('elv-list-empty'),
+		detail: $('elv-detail'),
+		detailTitle: $('elv-detail-title'),
+		detailMeta: $('elv-detail-meta'),
+		detailBody: $('elv-detail-body'),
+		findingsBody: $('elv-findings-body'),
+		findingsEmpty: $('elv-findings-empty'),
+		filterCategory: $('elv-filter-category'),
+		filterStatus: $('elv-filter-status'),
+		pager: document.querySelector('.elv-pager'),
+		pagerPrev: $('elv-pager-prev'),
+		pagerNext: $('elv-pager-next'),
+		pagerInfo: $('elv-pager-info')
+	},
+	api,
+	toast,
+	role: () => state.user?.role
+});
+
+/* ── Edge Accessibility view (Phase 07 · #24487) ───────────────────── */
+
+const edgeA11yView = createEdgeA11yView({
+	elements: {
+		root: $('edge-a11y-view'),
+		sessionSelect: $('eav-session-select'),
+		refresh: $('eav-refresh'),
+		scan: $('eav-scan'),
+		notice: $('eav-notice'),
+		listBody: $('eav-list-tbody'),
+		listEmpty: $('eav-list-empty'),
+		detail: $('eav-detail'),
+		detailTitle: $('eav-detail-title'),
+		detailMeta: $('eav-detail-meta'),
+		detailBody: $('eav-detail-body'),
+		findingsBody: $('eav-findings-body'),
+		findingsEmpty: $('eav-findings-empty'),
+		filterSeverity: $('eav-filter-severity'),
+		filterWcagVersion: $('eav-filter-wcag-version'),
+		filterWcagLevel: $('eav-filter-wcag-level'),
+		filterCategory: $('eav-filter-category'),
+		filterStatus: $('eav-filter-status'),
+		filterUrl: null,
+		filterMethod: $('eav-filter-method'),
+		pager: document.querySelector('.eav-pager'),
+		pagerPrev: $('eav-pager-prev'),
+		pagerNext: $('eav-pager-next'),
+		pagerInfo: $('eav-pager-info')
+	},
+	api,
+	toast,
+	role: () => state.user?.role
+});
+
+// Orchestration executions (Prompt A §15, O6 #23626): execution history of
+// the central orchestrator's runtime module runs, inside the DOM Phases
+// view. Real /api/dom-orchestration data only — honest empty state until a
+// run actually executes DOM Intelligence modules.
+const orchestrationHistoryView = createOrchestrationHistoryView({
+	elements: {
+		notice: $('oeh-notice'),
+		summary: $('oeh-summary'),
+		table: $('oeh-table'),
+		tbody: $('oeh-tbody'),
+		empty: $('oeh-empty'),
+		refresh: null,
+		drawer: $('oeh-drawer'),
+		drawerBody: $('oeh-drawer-body'),
+		drawerClose: $('oeh-drawer-close')
+	},
+	api,
+	toast,
+	fail
+});
+orchestrationHistoryView.bind();
+
+// Safari connection card (Phase 02 #23529): lives in the DOM Phases view
+// (the Safari surface). Real /api/safari data only — honest Host Unavailable
+// on this Linux host; Connect/Disconnect gated server-side by role.
+const safariConnectionView = createSafariConnectionView({
+	elements: {
+		badge: $('safari-connection-badge'),
+		title: $('safari-connection-title'),
+		detail: $('safari-connection-detail'),
+		health: $('safari-connection-health'),
+		sessions: $('safari-connection-sessions'),
+		connect: $('safari-connection-connect'),
+		disconnect: $('safari-connection-disconnect'),
+		refresh: $('safari-connection-refresh')
+	},
+	api,
+	toast,
+	fail,
+	role: () => state.user?.role
+});
+safariConnectionView.bind();
+
+el.domPhasesClose = $('dom-phases-close');
+el.domPhasesClose.onclick = () => pageRouter.leave({ name: 'runs' });
+
+function setDomPhasesViewOpen(open) {
+	state.domPhasesViewOpen = open;
+	const view = $('dom-phases-view');
+	if (view) view.hidden = !open;
+	// The three-panel workspace and this full-screen view are exclusive.
+	document.querySelector('.app')?.classList.toggle('is-hidden', open);
+	if (open) {
+		domPhasesView.load().catch(fail);
+		orchestrationHistoryView.load().catch(fail);
+		safariConnectionView.load().catch(() => { /* status load failure is non-fatal for the view */ });
+		void ensureEdgeOrchestrationView().then(v => v?.load()).catch(() => { /* honest notice shown inside the view */ });
+		void ensureEdgeInvestigationView().then(v => v?.load()).catch(() => { /* honest empty state shown inside the view */ });
+		void ensureEdgeE2eValidationView().then(v => v?.load()).catch(() => { /* honest empty state shown inside the view */ });
+	}
+}
+
+$('sidebar-open-dom-phases')?.addEventListener('click', () => {
+	if (!state.domPhasesViewOpen) void pageRouter.navigate({ name: 'dom-phases' });
+});
+
 // The SSE stream is per-run, so findings filed by agents in OTHER runs never
 // reach the open backlog view. While it is open, poll on a slow cadence via
 // the view's own coalesced scheduleRefresh (max one refetch per 4s window).
@@ -550,6 +868,68 @@ el.openBugs.onclick = () => {
 	else void pageRouter.navigate({ name: 'bugs' });
 };
 
+/* ── Finding review queue (Phase 11 D, #21823) ───────────────────── */
+
+const findingReviewView = createFindingReviewView({
+	elements: {
+		list: $('review-queue-list'),
+		empty: $('review-queue-empty'),
+		count: $('review-queue-count'),
+		refresh: $('review-queue-refresh'),
+		categoryFilter: $('review-queue-category-filter'),
+		severityFilter: $('review-queue-severity-filter'),
+		confidenceFilter: $('review-queue-confidence-filter'),
+		runFilter: $('review-queue-run-filter'),
+		detailDialog: $('review-detail-dialog'),
+		detailBody: $('review-detail-body'),
+		detailActions: $('review-detail-actions'),
+		confirmDialog: $('review-confirm-dialog'),
+		confirmForm: $('review-confirm-form'),
+		confirmTitle: $('review-confirm-title'),
+		confirmMeta: $('review-confirm-meta'),
+		confirmInputTitle: $('review-confirm-input-title'),
+		confirmInputSeverity: $('review-confirm-input-severity'),
+		confirmInputPriority: $('review-confirm-input-priority'),
+		confirmInputDefectCategory: $('review-confirm-input-defect-category'),
+		confirmInputReason: $('review-confirm-input-reason'),
+		confirmError: $('review-confirm-error'),
+		confirmCancel: $('review-confirm-cancel'),
+		analyzeAction: true, // Phase 12 (#22883): AI analysis button capability marker
+		role: () => state.user?.role
+	},
+	api,
+	toast,
+	fail,
+	openRun: runId => {
+		setReviewQueueOpen(false);
+		void selectSession(runId);
+	},
+	onQueueCount: count => {
+		const chip = $('review-queue-nav-count');
+		if (chip) {
+			chip.textContent = count > 99 ? '99+' : (count ? String(count) : '');
+			chip.hidden = !count;
+		}
+	}
+});
+findingReviewView.bind();
+
+function setReviewQueueOpen(open) {
+	state.reviewQueueOpen = open;
+	const view = $('review-queue-view');
+	if (view) view.hidden = !open;
+	if (open) {
+		findingReviewView.refresh();
+	} else {
+		// No polling loop — the SSE 'finding' case refreshes while open.
+	}
+}
+
+$('review-queue-close')?.addEventListener('click', () => pageRouter.leave({ name: 'runs' }));
+$('sidebar-open-review-queue')?.addEventListener('click', () => {
+	if (!state.reviewQueueOpen) void pageRouter.navigate({ name: 'review-queue' });
+});
+
 // Sidebar footer navigation: Runs and Bugs sit beside Settings and the account.
 $('sidebar-open-runs')?.addEventListener('click', () => {
 	if (state.bugsViewOpen) pageRouter.leave({ name: 'runs' });
@@ -562,6 +942,8 @@ function syncSidebarNav() {
 	const runs = !bugs && ['run', 'runs', 'results', 'matrix-run'].includes(page);
 	$('sidebar-open-bugs')?.setAttribute('aria-current', bugs ? 'page' : 'false');
 	$('sidebar-open-runs')?.setAttribute('aria-current', runs ? 'page' : 'false');
+	$('sidebar-open-review-queue')?.setAttribute('aria-current', page === 'review-queue' ? 'page' : 'false');
+	$('sidebar-open-dom-phases')?.setAttribute('aria-current', page === 'dom-phases' ? 'page' : 'false');
 }
 /** Open bugs across every run: the sidebar count and the toolbar badge. */
 let bugCountTimer;
@@ -612,6 +994,8 @@ function paintBugFilterValues() {
 	if (status) status.value = filters.status;
 	const severity = $('bug-filter-severity');
 	if (severity) severity.value = filters.severity;
+	const origin = $('bug-filter-origin');
+	if (origin) origin.value = filters.origin;
 }
 
 function initBugFilters() {
@@ -639,18 +1023,26 @@ function initBugFilters() {
 	for (const value of ['critical', 'high', 'medium', 'low']) {
 		severity.append(new Option(value, value));
 	}
+	// Phase 11 D: origin filter — bugs promoted from reviewed findings vs
+	// hand-filed bugs. Real distinction from the /api/bugs rows themselves.
+	const origin = document.createElement('select');
+	origin.id = 'bug-filter-origin';
+	origin.setAttribute('aria-label', 'Filter bugs by origin');
+	origin.append(new Option('Any origin', ''), new Option('From findings', 'finding'), new Option('Manually filed', 'manual'));
 	const rerender = () => {
 		bugView.setFilter({
 			search: search.value.trim(),
 			status: status.value,
-			severity: severity.value
+			severity: severity.value,
+			origin: origin.value
 		});
 		bugView.render(el.bugsList, el.countBugs);
 	};
 	search.oninput = rerender;
 	status.onchange = rerender;
 	severity.onchange = rerender;
-	bar.append(search, status, severity);
+	origin.onchange = rerender;
+	bar.append(search, status, severity, origin);
 	const listHost = el.bugsList;
 	listHost.before(bar);
 }
@@ -671,15 +1063,22 @@ function renderRunsEmptyState() {
 }
 
 async function refreshRuns() {
-	const [runs, matrices] = await Promise.all([
+	const [runs, matrices, executions] = await Promise.all([
 		api('/sessions').catch(() => []),
-		api('/matrix-runs').catch(() => ({ runs: [] }))
+		api('/matrix-runs').catch(() => ({ runs: [] })),
+		api('/executions').catch(() => null)
 	]);
+	// DAE F14 (#24694): unified parent executions join the Recent list —
+	// an empty array renders nothing extra (rows), null (501 local mode /
+	// fetch failure) skips the surface entirely, never a fabricated row.
 	// Keep accepted work discoverable before its first child session exists.
 	const queued = (matrices.runs ?? []).filter(run => ['pending', 'running'].includes(run.status)
 		&& (run.statusCounts?.QUEUED || run.statusCounts?.PENDING)
 		&& !runs.some(session => session.matrixRunId === run.id));
-	if (runs.length === 0 && queued.length === 0) {
+	// Empty state honesty: with no sessions, no queued matrix work AND no
+	// unified executions to show, the panel renders the canonical empty
+	// state (byte-identical to pre-F14); otherwise the runs list renders.
+	if (runs.length === 0 && queued.length === 0 && !(Array.isArray(executions) && executions.length)) {
 		renderRunsEmptyState();
 		state.timer.runLiveTimers.clear();
 		return;
@@ -690,6 +1089,27 @@ async function refreshRuns() {
 	state.fullReviewParents = new Map(runs.filter(run => run.mode === 'full').flatMap(run => (run.fullReview?.children ?? []).map(child => [child.sessionId, { parentId: run.id, mode: child.mode, phase: child.phase }])));
 	if (state.session && state.fullReviewParents.has(state.session.id)) renderFullReviewPartOf(state.session);
 	el.runList.replaceChildren(...queued.map(renderQueuedRun), ...groupFullReviewRows(runs));
+	if (Array.isArray(executions) && unifiedExecutionsPanel && executions.length) {
+		const model = computeUnifiedExecutionList(executions);
+		if (model) {
+			const section = document.createElement('div');
+			section.className = 'qe-card';
+			const heading = document.createElement('h3');
+			heading.textContent = 'Unified executions';
+			section.append(heading);
+			const list = document.createElement('ul');
+			list.className = 'qe-run-list';
+			for (const row of model.rows) {
+				// Open navigates the exec-detail ROUTE (full-page detail),
+				// never rendering into the hidden overlay container.
+				appendUnifiedExecutionRow(list, undefined, row, {
+					onOpen: id => void pageRouter.navigate({ name: 'exec-detail', executionId: id }).catch(fail)
+				});
+			}
+			section.append(list);
+			el.runList.append(section);
+		}
+	}
 	filterRunHistory();
 }
 
@@ -1477,7 +1897,7 @@ async function startRun() { openQaStart(); }
 
 async function createQaRun({
 	targetUrl, device, deviceLandscape, selectedTests, securityAuthorization,
-	kickoffText, engine = 'chromium', coreFlowsOnly = false, environmentId, scopeSelection, qaExecutionMode, testCaseId, allowTestWrites = false, testAccount
+	kickoffText, engine = 'chromium', coreFlowsOnly = false, environmentId, scopeSelection, domModuleSelection, networkRuntimeSelection, edgeDynSelection, edgeDynRunOptions, networkRuntimeRunOptions, backendDbSelection, apiExpectations, qaExecutionMode, testCaseId, allowTestWrites = false, testAccount, crossBrowserEngines, browserChannel
 }) {
 	void markOnboarded();
 	const session = await api('/sessions', {
@@ -1493,7 +1913,17 @@ async function createQaRun({
 			...(testCaseId ? { testCaseId } : {}),
 			...(securityAuthorization ? { securityAuthorization } : {}),
 			...(environmentId ? { environmentId } : {}),
-			...(scopeSelection ? { scopeSelection } : {})
+			...(scopeSelection ? { scopeSelection } : {}),
+			...(domModuleSelection ? { domModuleSelection } : {}),
+			...(networkRuntimeSelection ? { networkRuntimeSelection } : {}),
+			...(edgeDynSelection ? { edgeDynSelection } : {}),
+			...(backendDbSelection ? { backendDbSelection } : {}),
+			...(Array.isArray(apiExpectations) && apiExpectations.length ? { apiExpectations } : {}),
+			...(edgeDynRunOptions ? { edgeDynRunOptions } : {}),
+			...(networkRuntimeRunOptions ? { networkRuntimeRunOptions } : {}),
+			...(Array.isArray(crossBrowserEngines) && crossBrowserEngines.length ? { crossBrowserEngines } : {}),
+			// P13-2 (#24990): Edge channel pin (absent = env default).
+			...(browserChannel ? { browserChannel } : {})
 		})
 	});
 	await selectSession(session.id);
@@ -3358,10 +3788,16 @@ function applyCursor(cursor) {
 function renderActivities() {
 	const activities = state.session.activities ?? [];
 	el.activityFeed.replaceChildren();
-	if (activities.length === 0) {
+	// Dec-15 (#24837): the run's recorded JEV routing summary, once at the
+	// top of the feed — only when the run recorded routing at all.
+	const jevNode = document.createElement('div');
+	const jevRendered = appendJevStatusLine(jevNode, (tag, cls) => { const n = document.createElement(tag); n.className = cls; return n; }, state.session);
+	if (activities.length === 0 && !jevRendered) {
 		el.activityFeed.innerHTML = '<div class="feed-empty">No activity yet — start a QA run to see the agent execution log.</div>';
 		return;
 	}
+	if (jevRendered) el.activityFeed.append(jevNode.firstChild);
+	if (activities.length === 0) return;
 	for (const activity of activities) {
 		el.activityFeed.append(renderActivity(activity));
 	}
@@ -3386,6 +3822,33 @@ function renderActivity(activity) {
 	label.className = 'act-label';
 	label.textContent = activity.label;
 	main.append(label);
+
+	// Dec-15 (#24837): the tool that actually ran (recorded toolName /
+	// meta.model) — JEV, reasoner or the named QA tool. Nothing recorded
+	// → no chip, layout unchanged.
+	const toolNode = document.createElement('span');
+	const toolRendered = appendToolBadge(toolNode, (tag, cls) => { const n = document.createElement(tag); n.className = cls; return n; }, activity);
+	if (toolRendered) main.append(toolNode.firstChild);
+
+	// Phase 2.3 (#24825): structured meta line — scope/page section/current
+	// URL/check id/expected→actual/execution status, rendered only when the
+	// activity record actually carries those fields (QA engine navigation
+	// checks, run-selection and routing records). Legacy activities render
+	// exactly as before.
+	const metaNode = document.createElement('div');
+	const metaRendered = appendActivityMeta(metaNode, (tag, cls) => { const n = document.createElement(tag); n.className = cls; return n; }, activity);
+	if (metaRendered) main.append(metaNode.firstChild);
+
+	// Phase 2.3 (#24825): the run-id traceability chip, top-right of the
+	// activity row (same traceability spine as Plan/Results).
+	const runId = activityRunIdOf(activity);
+	if (runId) {
+		const runChip = document.createElement('span');
+		runChip.className = 'act-runid';
+		runChip.textContent = runId;
+		runChip.title = `Run ${runId} (recorded by the run)`;
+		node.append(runChip);
+	}
 
 	const detail = activity.error ?? activity.summary ?? activity.detail;
 	if (detail) {
@@ -3683,6 +4146,34 @@ function renderFinding(finding, selection, syncSelection) {
 	}
 	body.append(meta);
 
+	// Navigation Testing Engine (#24510): destination-mismatch findings carry
+	// a Check ID chip (NAV-XXX) plus the destination diagnostics — expected
+	// destination, actual destination, observed heading and the failure type.
+	// Rendered only for navigation findings, so legacy findings are unchanged.
+	if (finding.detector === 'navigation.destination_mismatch' && finding.data?.checkId) {
+		const navChip = document.createElement('span');
+		navChip.className = 'nav-check-id';
+		navChip.title = finding.data.failureType ?? 'Incorrect Navigation';
+		navChip.textContent = finding.data.checkId;
+		meta.append(' ', navChip);
+		const navDl = document.createElement('dl');
+		navDl.className = 'nav-destination-diagnostics';
+		for (const [label, value] of [
+			['Expected destination', finding.data.expectedDestination],
+			['Actual destination', finding.data.actualDestination],
+			['Observed heading', finding.data.observedHeading],
+			['Failure type', finding.data.failureType]
+		]) {
+			if (value === undefined || value === null || value === '') continue;
+			const dt = document.createElement('dt');
+			dt.textContent = label;
+			const dd = document.createElement('dd');
+			dd.textContent = String(value);
+			navDl.append(dt, dd);
+		}
+		body.append(navDl);
+	}
+
 	// RT5 (#14757): the EXACT environment this finding occurred on —
 	// runtime-detected identity (profile, device, OS, browser+version, the
 	// engine that actually launched, execution level/provider) plus its
@@ -3734,6 +4225,82 @@ function renderFinding(finding, selection, syncSelection) {
 		const pre = document.createElement('pre');
 		pre.textContent = finding.evidence;
 		body.append(evidenceTitle, pre);
+	}
+
+	/* Phase 11 D (#21823): additive detail sections — rendered only when the
+	 * Phase 11 fields are present, so legacy findings render exactly as
+	 * before. Data comes from the run's finding record itself. */
+	if (finding.element && typeof finding.element === 'object') {
+		const elementEl = finding.element;
+		const elementTitle = document.createElement('h4');
+		elementTitle.textContent = 'Affected element';
+		const elementDl = document.createElement('dl');
+		for (const [label, value] of [
+			['Tag', elementEl.tag], ['ID', elementEl.id], ['Role', elementEl.role],
+			['Name', elementEl.accessibleName], ['Selector', elementEl.selector ?? elementEl.cssSelector],
+			['Rect', elementEl.rect ? `${elementEl.rect.x},${elementEl.rect.y} ${elementEl.rect.width}×${elementEl.rect.height}` : null]
+		]) {
+			if (value === undefined || value === null || value === '') continue;
+			const dt = document.createElement('dt');
+			dt.textContent = label;
+			const dd = document.createElement('dd');
+			dd.textContent = String(value);
+			elementDl.append(dt, dd);
+		}
+		if (elementDl.childNodes.length) body.append(elementTitle, elementDl);
+	}
+	if (Array.isArray(finding.evidenceRefs) && finding.evidenceRefs.length) {
+		const refsTitle = document.createElement('h4');
+		refsTitle.textContent = 'Evidence references';
+		const refsList = document.createElement('ul');
+		refsList.className = 'finding-evidence-refs';
+		for (const ref of finding.evidenceRefs.slice(0, 40)) {
+			const item = document.createElement('li');
+			const kind = document.createElement('strong');
+			kind.textContent = String(ref.type ?? 'ref').replaceAll('_', ' ');
+			item.append(kind, ` ${ref.id ?? ref.ref ?? ''}`);
+			refsList.append(item);
+		}
+		body.append(refsTitle, refsList);
+	}
+	if (finding.correlation?.rootCause) {
+		const rc = finding.correlation.rootCause;
+		const rcTitle = document.createElement('h4');
+		rcTitle.textContent = 'Root-cause hint';
+		const rcPara = document.createElement('p');
+		rcPara.className = 'finding-env';
+		rcPara.textContent = `${rc.hint ?? ''} (type: ${rc.type ?? 'unknown'} · ${String(Math.round((rc.confidence ?? 0) * 100))}% — correlated hint, not a confirmed cause)`;
+		body.append(rcTitle, rcPara);
+	}
+	if (Array.isArray(finding.occurrences) && finding.occurrences.length) {
+		const occTitle = document.createElement('h4');
+		occTitle.textContent = `Occurrences (${finding.occurrences.length})`;
+		const occList = document.createElement('ul');
+		occList.className = 'finding-evidence-refs';
+		for (const occurrence of finding.occurrences.slice(0, 20)) {
+			const item = document.createElement('li');
+			item.textContent = `${occurrence.ts ? new Date(occurrence.ts).toLocaleString() : 'earlier'}${occurrence.runId ? ` · run ${String(occurrence.runId).slice(0, 8)}` : ''}${Array.isArray(occurrence.matchedOn) ? ` · ${occurrence.matchedOn.join('+')}` : ''}`;
+			occList.append(item);
+		}
+		body.append(occTitle, occList);
+	}
+	if (finding.review?.history?.length) {
+		const historyTitle = document.createElement('h4');
+		historyTitle.textContent = 'Review history';
+		const historyList = document.createElement('ul');
+		historyList.className = 'finding-evidence-refs';
+		for (const entry of finding.review.history.slice(-20)) {
+			const item = document.createElement('li');
+			item.textContent = `${entry.action ?? '?'} — ${entry.actorRole ?? entry.actorUserId ?? 'system'} · ${entry.at ? new Date(entry.at).toLocaleString() : ''}${entry.bugNumber ? ` · ${entry.bugNumber}` : ''}${entry.reason ? ` · “${entry.reason}”` : ''}`;
+			historyList.append(item);
+		}
+		body.append(historyTitle, historyList);
+	}
+	if (finding.linkedBugNumber) {
+		const bugBadge = document.createElement('p');
+		bugBadge.className = 'finding-env';
+		bugBadge.textContent = `Linked bug: ${finding.linkedBugNumber}`;
+		body.append(bugBadge);
 	}
 	if (environmentLine) body.append(environmentLine);
 
@@ -4427,7 +4994,12 @@ function renderReport() {
 					body: JSON.stringify({ runId: state.sessionId })
 				});
 				const count = Number(result?.count ?? 0);
-				if (count > 0) {
+				if (result.status === 'Failed' || result.status === 'Partially Completed') {
+					toast(count + ' cases created · ' + (result.issues?.[0] || result.status));
+					if (count) testCaseView?.refresh?.();
+				} else if (result.skipped === 'no-supported-dom-evidence') {
+					toast('No supported DOM evidence for test generation.');
+				} else if (count > 0) {
 					toast(`${count} test case${count === 1 ? '' : 's'} generated from this run.`, 'good');
 					testCaseView?.refresh?.();
 				} else if (result?.skipped === 'already-generated') {
@@ -4445,6 +5017,18 @@ function renderReport() {
 			}
 		};
 		developerButtons.append(generate);
+
+		// Phase 11 (#22677): DOM AI test-case generation from this run's
+		// evidence — scope selection + progress via the test-case dialog.
+		if (state.sessionId && state.session.report && testCaseView?.generateDomCases) {
+			const domGen = document.createElement('button');
+			domGen.className = 'btn btn-ghost btn-sm';
+			domGen.type = 'button';
+			domGen.textContent = 'Generate DOM test cases';
+			domGen.title = 'AI-generate reviewable test cases from this run\u2019s DOM, a11y and interaction evidence';
+			domGen.onclick = () => { void testCaseView.generateDomCases({ runId: state.sessionId }); };
+			developerButtons.append(domGen);
+		}
 	}
 
 	el.reportView.append(actions, developerActions);
@@ -4683,7 +5267,10 @@ function renderSqaReportTab() {
 		el.reportView.append(pending);
 		return;
 	}
-	el.reportView.append(renderComplianceView(session, sqaViewActions()));
+	const sqaRoot = renderComplianceView(session, sqaViewActions());
+	el.reportView.append(sqaRoot);
+	// Phase 6 (#25220): async-fill the a11y scans section (no scans → no-op).
+	void fillA11yScans(sqaRoot);
 	renderReportFeedbackSection(state.runRatings.get(session.id)
 		?? (state.feedback.existingLoadedFor === session.id ? state.feedback.existing : undefined));
 }
@@ -4745,10 +5332,13 @@ function renderSqa() {
 	}
 	// Keep open disclosures (requirements, sources) open across live updates.
 	const open = new Set([...el.sqaView.querySelectorAll('details[open]')].map(item => item.dataset.requirement ?? item.querySelector('summary')?.textContent));
-	el.sqaView.replaceChildren(renderComplianceView(state.session, sqaViewActions()));
+	const sqaRoot = renderComplianceView(state.session, sqaViewActions());
+	el.sqaView.replaceChildren(sqaRoot);
 	for (const item of el.sqaView.querySelectorAll('details')) {
 		if (open.has(item.dataset.requirement ?? item.querySelector('summary')?.textContent)) item.open = true;
 	}
+	// Phase 6 (#25220): async-fill the a11y scans section (no scans → no-op).
+	void fillA11yScans(sqaRoot);
 	el.countSqa.textContent = complianceBadge(state.session);
 }
 
@@ -4931,6 +5521,7 @@ function handleEvent(event) {
 			// The backlog view is server-sourced; a new finding anywhere in
 			// this account's stream coalesces to one throttled refetch.
 			if (state.bugsViewOpen) bugsView.scheduleRefresh();
+			if (state.reviewQueueOpen) findingReviewView.refresh();
 			scheduleBugCountRefresh();
 			// Founder do-now items are already posted in the conversation; no toast per item.
 			if (session.mode !== 'founder' && (event.finding.severity === 'critical' || event.finding.severity === 'high')) {
@@ -4948,6 +5539,49 @@ function handleEvent(event) {
 			updateRunTimer();
 			toast('Report published.', 'good');
 			break;
+
+		// Phase 10N (#24415): a network-runtime cycle committed during a live
+		// run — refresh the evidence workspace so the dashboard card picks up
+		// the new cycle without waiting for the 1.5s poll.
+		case 'network-runtime-report': {
+			if (event.sessionId && event.sessionId !== session.id) break;
+			// Fold the committed cycle into the session the workspace renders
+			// from, then refresh — same as the poll would, without the wait.
+			if (event.report && event.report.steps?.length) {
+				session.domIntelPhaseReports ??= {};
+				session.domIntelPhaseReports.networkRuntime = session.domIntelPhaseReports.networkRuntime ?? [];
+				session.domIntelPhaseReports.networkRuntime.push(event.report);
+			}
+			updateQaEvidence(session, true);
+			break;
+		}
+
+		// PHASE 10N (#24430): a network-runtime issue status change (this tab
+		// or another) — fold the new status into the local session so the
+		// findings panel re-renders immediately instead of waiting for the poll.
+		case 'network-runtime-issue-status': {
+			if (event.sessionId && event.sessionId !== session.id) break;
+			if (event.issueId) {
+				session.networkRuntimeIssueStatuses ??= {};
+				session.networkRuntimeIssueStatuses[event.issueId] = event.status;
+				updateQaEvidence(session, true);
+			}
+			break;
+		}
+
+		// PROMPT A · O7 (#24976): Edge DOM central orchestration progress
+		// events riding the EXISTING per-run SSE stream (created / state /
+		// progress / finished / module). Events are signals — the dashboard
+		// refreshes from the state route, never from the event payload.
+		case 'edge-orchestration-created':
+		case 'edge-orchestration-state':
+		case 'edge-orchestration-progress':
+		case 'edge-orchestration-finished':
+		case 'edge-orchestration-module': {
+			if (event.sessionId && event.sessionId !== session.id) break;
+			edgeOrchestrationView?.onStreamEvent?.(event);
+			break;
+		}
 
 		case 'sqa.created':
 		case 'sqa.state':
@@ -5196,7 +5830,214 @@ function selectedQaScopeValues() {
 	return values;
 }
 
+/** UCB-05 (#24464): cross-browser fan-out engine selection. [] when nothing
+ *  is checked (the server-side env default then applies — single-engine runs
+ *  are byte-identical to before). Normalized via the pure public module. */
+function selectedFanoutEngines() {
+	return normalizeFanoutEngines([...document.getElementById('qa-cross-browser-engines')?.querySelectorAll('.qa-fanout-engine') ?? []]
+		.filter(box => box.checked)
+		.map(box => box.value));
+}
+
+/** DOM Intelligence per-module selection (PROMPT A §11). Sent only when the
+ *  dom-intelligence scope itself is checked AND at least one module is
+ *  picked; otherwise the payload omits it (flags remain authoritative). */
+function selectedDomModules() {
+	const scopeOn = [...qaUi.scopeOptions?.querySelectorAll('.qa-scope') ?? []]
+		.some(box => box.value === 'dom-intelligence' && box.checked);
+	if (!scopeOn) return undefined;
+	const modules = [...document.getElementById('qa-dom-modules')?.querySelectorAll('.qa-dom-module') ?? []]
+		.filter(box => box.checked)
+		.map(box => box.value);
+	return modules.length ? modules : undefined;
+}
+
+/** PHASE 10N (#24353): Network & Runtime subcategory selection. Sent only
+ *  when the network-runtime scope is checked AND between 1 and 19
+ *  subcategories are picked (all 20 checked or none checked = full scan →
+ *  undefined, matching the server normalizer's semantics). */
+function selectedNetworkRuntimeSubcategories() {
+	const scopeOn = [...qaUi.scopeOptions?.querySelectorAll('.qa-scope') ?? []]
+		.some(box => box.value === 'network-runtime' && box.checked);
+	if (!scopeOn) return undefined;
+	const subcategories = [...document.getElementById('qa-network-runtime-modules')?.querySelectorAll('.qa-network-subcategory') ?? []]
+		.filter(box => box.checked)
+		.map(box => box.value);
+	// Full scan (all 20) or no narrowing (none) both omit the field.
+	if (subcategories.length === 0 || subcategories.length === 20) return undefined;
+	return subcategories;
+}
+
+/** UCB-08 (#24467): Backend & Database Validation subcategory selection.
+ *  Sent only when the backend-db scope is checked AND between 1 and 3
+ *  subcategories are picked (all 4 checked or none checked = full scan →
+ *  undefined, matching the server normalizer's semantics). */
+function selectedBackendDbSubcategories() {
+	const scopeOn = [...qaUi.scopeOptions?.querySelectorAll('.qa-scope') ?? []]
+		.some(box => box.value === 'backend-db' && box.checked);
+	if (!scopeOn) return undefined;
+	const subcategories = [...document.getElementById('qa-backend-db-modules')?.querySelectorAll('.qa-backend-db-subcategory') ?? []]
+		.filter(box => box.checked)
+		.map(box => box.value);
+	// Full scan (all 4) or no narrowing (none) both omit the field.
+	if (subcategories.length === 0 || subcategories.length === 4) return undefined;
+	return subcategories;
+}
+
+/** UCB-10 (#24469): explicit API expectations from the launcher textarea.
+ *  Returns {error} on malformed JSON/shape (shown, run refused), undefined
+ *  when empty (derived baseline), or the validated array. Client-side
+ *  validation is UX only — the server re-validates (422) and the engine
+ *  re-validates again. */
+function selectedApiExpectations() {
+	const field = document.getElementById('qa-api-expectations');
+	const raw = (field?.value ?? '').trim();
+	if (!raw) return undefined;
+	let parsed;
+	try { parsed = JSON.parse(raw); } catch { return { error: 'API expectations: invalid JSON.' }; }
+	const { valid, error } = normalizeApiExpectationsInput(parsed);
+	if (!valid) return { error: `API expectations: ${error}` };
+	return { expectations: valid ? parsed : undefined, parsed };
+}
+
+/** PHASE 09 (#24368): Edge Dynamic DOM & Animation subcategory selection.
+ *  Sent only when the edge-dynamic scope is checked AND between 1 and 19
+ *  subcategories are picked (all 20 checked or none checked = full scan →
+ *  undefined, matching the server normalizer's semantics). */
+function selectedEdgeDynamicSubcategories() {
+	const scopeOn = [...qaUi.scopeOptions?.querySelectorAll('.qa-scope') ?? []]
+		.some(box => box.value === 'edge-dynamic' && box.checked);
+	if (!scopeOn) return undefined;
+	const subcategories = [...document.getElementById('qa-edge-dynamic-modules')?.querySelectorAll('.qa-edge-dynamic-subcategory') ?? []]
+		.filter(box => box.checked)
+		.map(box => box.value);
+	// Full scan (all 20) or no narrowing (none) both omit the field.
+	if (subcategories.length === 0 || subcategories.length === 20) return undefined;
+	return subcategories;
+}
+
+/** PHASE 09 (#24368): per-run Dynamic DOM monitoring options from the
+ *  launcher inputs. Empty/invalid inputs are omitted (server defaults +
+ *  clamps apply); only numeric values inside the input's own bounds are
+ *  forwarded — the server clamps again (defense in depth). The seconds
+ *  inputs convert to ms. */
+function edgeDynamicRunOptions() {
+	const readNumber = (id, { min, max }) => {
+		const raw = document.getElementById(id)?.value;
+		if (raw == null || String(raw).trim() === '') return undefined;
+		const value = Number(raw);
+		if (!Number.isFinite(value)) return undefined;
+		// Clamp to the input's own bounds before sending.
+		return Math.min(Math.max(Math.round(value), min), max);
+	};
+	const monitoringDurationSec = readNumber('qa-edge-dynamic-duration', { min: 1, max: 120 });
+	const animationTimeoutSec = readNumber('qa-edge-dynamic-timeout', { min: 1, max: 60 });
+	const renderThresholdMs = readNumber('qa-edge-dynamic-threshold', { min: 100, max: 10000 });
+	const viewportWidth = readNumber('qa-edge-dynamic-viewport-width', { min: 320, max: 3840 });
+	const viewportHeight = readNumber('qa-edge-dynamic-viewport-height', { min: 240, max: 2160 });
+	const options = {};
+	if (monitoringDurationSec !== undefined) options.monitoringDurationMs = monitoringDurationSec * 1000;
+	if (animationTimeoutSec !== undefined) options.animationTimeoutMs = animationTimeoutSec * 1000;
+	if (renderThresholdMs !== undefined) options.renderThresholdMs = renderThresholdMs;
+	if (viewportWidth !== undefined) options.viewportWidth = viewportWidth;
+	if (viewportHeight !== undefined) options.viewportHeight = viewportHeight;
+	return Object.keys(options).length ? options : undefined;
+}
+
+/**
+ * #24925: per-run Network & Runtime options from the launcher. Mirrors
+ * edgeDynamicRunOptions: empty fields fall through (engine env defaults),
+ * numbers are clamped to the input bounds before sending (the store clamps
+ * again server-side), and the mode gates its companion fields (requestUrl
+ * for individual-request, baselineRunId for regression). Returns undefined
+ * when nothing is set — the POST body stays lean exactly like the Edge
+ * Dynamic options.
+ */
+function networkRuntimeRunOptions() {
+	const readNumber = (id, { min, max }) => {
+		const raw = document.getElementById(id)?.value;
+		if (raw == null || String(raw).trim() === '') return undefined;
+		const value = Number(raw);
+		if (!Number.isFinite(value)) return undefined;
+		return Math.min(Math.max(Math.round(value), min), max);
+	};
+	const mode = String(document.getElementById('qa-network-runtime-mode')?.value ?? '').trim() || undefined;
+	const options = {};
+	if (mode) options.mode = mode;
+	if (mode === 'individual-request') {
+		const url = String(document.getElementById('qa-network-runtime-request-url')?.value ?? '').trim();
+		if (url) options.requestUrl = url.slice(0, 500);
+	}
+	if (mode === 'regression') {
+		const baseline = String(document.getElementById('qa-network-runtime-baseline')?.value ?? '').trim();
+		if (baseline) options.baselineRunId = baseline.slice(0, 100);
+	}
+	const monitoringDurationSec = readNumber('qa-network-runtime-duration', { min: 1, max: 300 });
+	const requestTimeoutSec = readNumber('qa-network-runtime-timeout', { min: 1, max: 600 });
+	const slowResponseMs = readNumber('qa-network-runtime-slow-response', { min: 100, max: 600000 });
+	const slowResourceMs = readNumber('qa-network-runtime-slow-resource', { min: 100, max: 600000 });
+	const largeResourceMb = readNumber('qa-network-runtime-large-resource', { min: 1, max: 500 });
+	if (monitoringDurationSec !== undefined) options.monitoringDurationMs = monitoringDurationSec * 1000;
+	if (requestTimeoutSec !== undefined) options.requestTimeoutMs = requestTimeoutSec * 1000;
+	if (slowResponseMs !== undefined) options.slowResponseMs = slowResponseMs;
+	if (slowResourceMs !== undefined) options.slowResourceMs = slowResourceMs;
+	if (largeResourceMb !== undefined) options.largeResourceBytes = largeResourceMb * 1024 * 1024;
+	return Object.keys(options).length ? options : undefined;
+}
+
 /* ── QA configuration matrix (Phase 2 #15013) ────────────────────── */
+
+/** P13-2 (#24990): Edge channel select state — populated from the Edge
+ *  capabilities channel discovery (installed-only), cached per dialog open. */
+const qaEdgeChannelState = { capabilities: null, fetchFailed: false, options: { options: [], unavailable: [] } };
+
+/** P13-2: fetch Edge channel discovery (best-effort, honest failure). */
+async function loadEdgeChannelCapabilities() {
+	try {
+		const payload = await api('/edge/capabilities');
+		qaEdgeChannelState.capabilities = payload ?? null;
+		qaEdgeChannelState.fetchFailed = false;
+	} catch {
+		qaEdgeChannelState.capabilities = null;
+		qaEdgeChannelState.fetchFailed = true;
+	}
+	qaEdgeChannelState.options = edgeChannelOptions(qaEdgeChannelState.capabilities);
+	syncQaEdgeChannelSelect();
+}
+
+/** P13-2: the engine this run will actually execute on (selection-aware). */
+function qaRunEngine() {
+	try {
+		const options = hybridLaunchOptions({ config: state.config, mode: qaUi.executionMode?.value, envIds: qaMatrixEffectiveSelection(), configurations: qaMatrixState.index });
+		return options?.engine ?? null;
+	} catch { return null; }
+}
+
+/** P13-2: render the Edge channel select (visible for Edge runs only). */
+function syncQaEdgeChannelSelect() {
+	const field = $('qa-edge-channel-field');
+	const select = $('qa-edge-channel');
+	const hint = $('qa-edge-channel-hint');
+	if (!field || !select) return;
+	const engine = qaRunEngine();
+	const visible = edgeChannelSelectVisible({ engine, options: qaEdgeChannelState.options, fetchFailed: qaEdgeChannelState.fetchFailed });
+	field.hidden = !visible;
+	if (!visible) { select.innerHTML = ''; return; }
+	// Rebuild options only when the set changed (cheap either way).
+	const names = qaEdgeChannelState.options.options;
+	const current = [...select.options].map(option => option.value);
+	if (current.join(',') !== names.join(',')) {
+		select.innerHTML = '';
+		for (const name of names) {
+			const option = document.createElement('option');
+			option.value = name;
+			option.textContent = EDGE_CHANNEL_LABELS[name] ?? name;
+			select.appendChild(option);
+		}
+		if (names.length) select.value = 'stable';
+	}
+	if (hint) hint.textContent = edgeChannelHint({ options: qaEdgeChannelState.options, fetchFailed: qaEdgeChannelState.fetchFailed });
+}
 
 const qaMatrixState = {
 	fetchState: 'loading', // loading | ready | empty | error
@@ -5265,6 +6106,10 @@ async function loadQaMatrixCatalog() {
 		qaMatrixState.selectedEnvIds = qaMatrixEffectiveSelection();
 		qaMatrixRender();
 		qaMatrixSetState(qaMatrixState.index.length === 0 ? 'empty' : 'ready', '');
+		// P13-2 (#24990): Edge channel discovery rides the same dialog-open
+		// load — best-effort, honest failure; the select itself only appears
+		// once the engine resolves to Edge.
+		void loadEdgeChannelCapabilities();
 		if (qaMatrixState.index.length === 0) {
 			qaMatrixSetState('empty', 'No device or browser configurations are available. Connect an execution provider or check the catalog.');
 		}
@@ -5386,6 +6231,9 @@ function syncQaCategoryToggles() {
 
 function syncQaSubmitState() {
 	if (!qaUi.submit) return;
+	// P13-2 (#24990): the Edge channel select follows the engine the current
+	// selection resolves to (cheap; recomputed on every sync).
+	syncQaEdgeChannelSelect();
 	const selected = qaUi.selectedTests.size;
 	// QA matrix (#15013): Start requires a valid URL and ≥1 selected
 	// configuration while the dialog is open (fetch error → 0 selected → held).
@@ -5954,21 +6802,166 @@ if (qaUi.dialog) {
 			for (const box of scopeBoxes()) box.checked = publicSmokeScope.has(box.value);
 			$('qa-allow-test-writes').checked = false;
 			syncUiuxParent();
+			syncDomParent();
+			validateDomDependencies();
 			refreshQaSelection();
 		});
 		qaUi.scopeSelectAll?.addEventListener('click', () => {
 			for (const box of scopeBoxes()) box.checked = true;
 			syncUiuxParent();
+			syncDomParent();
+			validateDomDependencies();
 			syncQaSelectionSummary();
 		});
 		qaUi.scopeDeselectAll?.addEventListener('click', () => {
 			for (const box of scopeBoxes()) box.checked = false;
 			syncUiuxParent();
+			syncDomParent();
+			validateDomDependencies();
 			syncQaSelectionSummary();
 		});
 		const uiuxParent = document.getElementById('qa-uiux-parent');
 		const uiuxGroup = document.getElementById('qa-scope-group-uiux');
 		const uiuxChildren = () => [...(uiuxGroup?.querySelectorAll('.qa-scope') ?? [])];
+		// Phase 13.1: DOM Engine Modules group behaves like the UI & UX group
+		// (parent reflects + drives children); dependency validation warns
+		// inline when a selected DOM module misses its required dependency.
+		const domParent = document.getElementById('qa-dom-parent');
+		const domGroup = document.getElementById('qa-scope-group-dom');
+		const domChildren = () => [...(domGroup?.querySelectorAll('.qa-scope') ?? [])];
+		const domDepNote = document.getElementById('qa-dom-dep-note');
+		const DOM_DEPENDENCY_MAP = {
+			'dom-interactions': ['dom-inspection'],
+			'dom-dynamic': ['dom-inspection'],
+			'dom-testgen': ['dom-inspection'],
+			'dom-bug-detection': ['dom-inspection']
+		};
+		const syncDomParent = () => {
+			if (!domParent || domChildren().length === 0) return;
+			const boxes = domChildren();
+			domParent.checked = boxes.length > 0 && boxes.every(box => box.checked);
+			domParent.indeterminate = !domParent.checked && boxes.some(box => box.checked);
+		};
+		const validateDomDependencies = () => {
+			if (!domDepNote) return;
+			const selectedDom = domChildren().filter(box => box.checked).map(box => box.value);
+			const problems = [];
+			for (const [value, deps] of Object.entries(DOM_DEPENDENCY_MAP)) {
+				if (!selectedDom.includes(value)) continue;
+				const missing = deps.filter(dep => !selectedDom.includes(dep));
+				if (missing.length) {
+					const name = domChildren().find(box => box.value === value)?.nextElementSibling?.textContent?.trim().split('\n')[0] ?? value;
+					problems.push(`${name} requires ${missing.join(' + ')} — select it or the module will be blocked at run start.`);
+				}
+			}
+			domDepNote.textContent = problems.length
+				? problems.join(' ')
+				: 'Module dependencies are validated before a run starts — a module whose dependency is not selected will be reported, never silently skipped.';
+			domDepNote.classList.toggle('qa-dom-dep-warning', problems.length > 0);
+		};
+		domParent?.addEventListener('change', () => {
+			for (const box of domChildren()) box.checked = domParent.checked;
+			syncDomParent();
+			validateDomDependencies();
+			syncQaSelectionSummary();
+		});
+		for (const box of domChildren()) {
+			box.addEventListener('change', () => {
+				syncDomParent();
+				validateDomDependencies();
+			});
+		}
+		syncDomParent();
+		validateDomDependencies();
+
+				// DOM Intelligence module picker (PROMPT A §11): module checkboxes are
+		// visible/enabled only when the dom-intelligence scope is checked.
+		const domModulesBox = () => document.getElementById('qa-dom-modules');
+		const domIntelScope = () => [...qaUi.scopeOptions.querySelectorAll('.qa-scope')].find(box => box.value === 'dom-intelligence');
+		const syncDomModulesVisibility = () => {
+			const on = domIntelScope()?.checked === true;
+			const box = domModulesBox();
+			if (!box) return;
+			box.classList.toggle('visible', on);
+			for (const input of box.querySelectorAll('.qa-dom-module')) input.disabled = !on;
+		};
+		domIntelScope()?.addEventListener('change', syncDomModulesVisibility);
+		syncDomModulesVisibility();
+		// PHASE 10N (#24353): Network & Runtime subcategory picker mirrors the
+		// DOM modules pattern — visible/enabled only when the network-runtime
+		// scope is checked; unchecked boxes stay in the DOM but disabled.
+		const networkRuntimeBox = () => document.getElementById('qa-network-runtime-modules');
+		const networkRuntimeScope = () => [...qaUi.scopeOptions.querySelectorAll('.qa-scope')].find(box => box.value === 'network-runtime');
+		const syncNetworkRuntimeVisibility = () => {
+			const on = networkRuntimeScope()?.checked === true;
+			const box = networkRuntimeBox();
+			if (!box) return;
+			box.classList.toggle('visible', on);
+			for (const input of box.querySelectorAll('.qa-network-subcategory')) input.disabled = !on;
+			// UCB-10 (#24469): the explicit API expectations textarea follows the
+			// network-runtime scope exactly like the subcategory picker.
+			const expectationsBox = document.getElementById('qa-api-expectations-wrap');
+			if (expectationsBox) {
+				expectationsBox.classList.toggle('visible', on);
+				const field = document.getElementById('qa-api-expectations');
+				if (field) field.disabled = !on;
+			}
+			// #24925: per-run Network & Runtime options (mode + thresholds)
+			// follow the scope like the subcategory picker; individual-request
+			// shows the URL field, regression shows the baseline field.
+			const nrOptions = document.getElementById('qa-network-runtime-options');
+			if (nrOptions) {
+				nrOptions.hidden = !on;
+				for (const input of nrOptions.querySelectorAll('input, select')) input.disabled = !on;
+				if (!on) {
+					const mode = document.getElementById('qa-network-runtime-mode');
+					if (mode?.value) { mode.value = ''; syncNetworkRuntimeModeFields(); }
+				}
+			}
+		};
+		const syncNetworkRuntimeModeFields = () => {
+			const mode = document.getElementById('qa-network-runtime-mode')?.value ?? '';
+			const urlWrap = document.getElementById('qa-network-runtime-request-url-wrap');
+			const baselineWrap = document.getElementById('qa-network-runtime-baseline-wrap');
+			if (urlWrap) urlWrap.hidden = mode !== 'individual-request';
+			if (baselineWrap) baselineWrap.hidden = mode !== 'regression';
+		};
+		document.getElementById('qa-network-runtime-mode')?.addEventListener('change', syncNetworkRuntimeModeFields);
+		syncNetworkRuntimeModeFields();
+		networkRuntimeScope()?.addEventListener('change', syncNetworkRuntimeVisibility);
+		syncNetworkRuntimeVisibility();
+		// PHASE 09 (#24368): Edge Dynamic DOM subcategory picker + run options
+		// mirror the same pattern — visible/enabled only when the edge-dynamic
+		// scope is checked; the options block follows the scope, not the
+		// subcategory checkboxes (a full scan still honors monitoring options).
+		const edgeDynamicBox = () => document.getElementById('qa-edge-dynamic-modules');
+		const edgeDynamicOptions = () => document.getElementById('qa-edge-dynamic-options');
+		const edgeDynamicScope = () => [...qaUi.scopeOptions.querySelectorAll('.qa-scope')].find(box => box.value === 'edge-dynamic');
+		const syncEdgeDynamicVisibility = () => {
+			const on = edgeDynamicScope()?.checked === true;
+			const box = edgeDynamicBox();
+			if (!box) return;
+			box.classList.toggle('visible', on);
+			for (const input of box.querySelectorAll('.qa-edge-dynamic-subcategory')) input.disabled = !on;
+			const options = edgeDynamicOptions();
+			if (options) options.hidden = !on;
+		};
+		edgeDynamicScope()?.addEventListener('change', syncEdgeDynamicVisibility);
+		syncEdgeDynamicVisibility();
+		// UCB-08 (#24467): Backend & DB subcategory picker mirrors the same
+		// pattern — visible/enabled only when the backend-db scope is
+		// checked; unchecked boxes stay in the DOM but disabled.
+		const backendDbBox = () => document.getElementById('qa-backend-db-modules');
+		const backendDbScope = () => [...qaUi.scopeOptions.querySelectorAll('.qa-scope')].find(box => box.value === 'backend-db');
+		const syncBackendDbVisibility = () => {
+			const on = backendDbScope()?.checked === true;
+			const box = backendDbBox();
+			if (!box) return;
+			box.classList.toggle('visible', on);
+			for (const input of box.querySelectorAll('.qa-backend-db-subcategory')) input.disabled = !on;
+		};
+		backendDbScope()?.addEventListener('change', syncBackendDbVisibility);
+		syncBackendDbVisibility();
 		const browserInline = document.getElementById('qa-scope-options')?.querySelector('.qa-browser-inline');
 		const syncUiuxParent = () => {
 			if (!uiuxParent || uiuxChildren().length === 0) return;
@@ -6062,6 +7055,28 @@ if (qaUi.dialog) {
 			return;
 		}
 		const scopeValues = selectedQaScopeValues();
+		const domModules = selectedDomModules();
+		const networkRuntimeSubcategories = selectedNetworkRuntimeSubcategories();
+		const edgeDynamicSubcategories = selectedEdgeDynamicSubcategories();
+		const backendDbSubcategories = selectedBackendDbSubcategories();
+		const edgeDynamicOptions = edgeDynamicRunOptions();
+		// #24925: per-run Network & Runtime options (mode incl. regression
+		// baseline, duration + timing thresholds). undefined = omitted.
+		const networkRuntimeOptions = networkRuntimeRunOptions();
+		// UCB-10 (#24469): explicit API expectations from the launcher textarea.
+		// undefined = omitted (derived baseline); {error} blocks the start with
+		// a visible message; {expectations} forwards the validated array.
+		const apiExpectationsInput = selectedApiExpectations();
+		if (apiExpectationsInput?.error) {
+			setQaFormError(apiExpectationsInput.error);
+			$('qa-customize').open = true;
+			return;
+		}
+		const apiExpectations = apiExpectationsInput?.parsed;
+		// UCB-05 (#24464): per-run cross-browser fan-out engines (checkbox
+		// group in the coverage section). [] = no per-run selection; the
+		// server-side env default then applies exactly as before.
+		const crossBrowserEngines = selectedFanoutEngines();
 		const scopeMessage = buildQaKickoffMessage(scopeValues);
 		if (scopeMessage === null && Array.isArray(scopeValues) && scopeValues.length === 0) {
 			setQaFormError('Check at least one item under “What to test”.');
@@ -6152,8 +7167,11 @@ if (qaUi.dialog) {
 			// through /api/sessions with qaExecutionMode hybrid (one browser).
 			const hybridOptions = hybridLaunchOptions({ config: state.config, mode: qaUi.executionMode?.value, envIds: selectedEnvIds, configurations: qaMatrixState.index });
 			if (hybridOptions) {
+				// P13-2 (#24990): Edge channel pin — only for Edge runs with an
+				// installed, non-default channel selected (undefined otherwise).
+				const browserChannel = browserChannelForRun($('qa-edge-channel')?.value, { engine: hybridOptions.engine, options: qaEdgeChannelState.options });
 				await createQaRun({ targetUrl, device, deviceLandscape, selectedTests, securityAuthorization, kickoffText,
-					scopeSelection: scopeValues, testCaseId: qaUi._testCaseId, allowTestWrites: $('qa-allow-test-writes')?.checked === true, testAccount, ...hybridOptions });
+					scopeSelection: scopeValues, domModuleSelection: domModules, networkRuntimeSelection: networkRuntimeSubcategories, edgeDynSelection: edgeDynamicSubcategories, edgeDynRunOptions: edgeDynamicOptions, networkRuntimeRunOptions: networkRuntimeOptions, backendDbSelection: backendDbSubcategories, apiExpectations, testCaseId: qaUi._testCaseId, allowTestWrites: $('qa-allow-test-writes')?.checked === true, testAccount, crossBrowserEngines, ...(browserChannel ? { browserChannel } : {}), ...hybridOptions });
 				for (const id of ['qa-account-username', 'qa-account-password', 'qa-account-login-url']) $(id).value = '';
 				$('qa-account-consent').checked = false;
 				qaUi.targetUrl.value = ''; $('qa-goal').value = '';
@@ -6167,11 +7185,11 @@ if (qaUi.dialog) {
 			// No parent runs, batches or version fan-out.
 			const matrixRun = await apiWithTimeout('/qa-matrix-runs', 20000, {
 				method: 'POST',
-				body: JSON.stringify({
-					browserMode: automatic ? 'automatic' : 'custom', targetUrl,
-					configurationEnvIds: selectedEnvIds, kickoffText, selectedTests,
-					securityAuthorization, scopeSelection: scopeValues, testCaseId: qaUi._testCaseId
-				})
+					body: JSON.stringify({
+						browserMode: automatic ? 'automatic' : 'custom', targetUrl,
+						configurationEnvIds: selectedEnvIds, kickoffText, selectedTests,
+						securityAuthorization, scopeSelection: scopeValues, domModuleSelection: domModules, networkRuntimeSelection: networkRuntimeSubcategories, edgeDynSelection: edgeDynamicSubcategories, edgeDynRunOptions: edgeDynamicOptions, networkRuntimeRunOptions: networkRuntimeOptions, backendDbSelection: backendDbSubcategories, apiExpectations, testCaseId: qaUi._testCaseId, crossBrowserEngines
+					})
 			});
 			if (!matrixRun.reused) {
 				qaUi.targetUrl.value = '';
@@ -6801,7 +7819,7 @@ async function applyPageRoute(route) {
 	document.body.dataset.page = route.name;
 	syncSidebarNav();
 	const workspace = document.querySelector('.app');
-	if (route.name === 'matrix-run') { workspace?.setAttribute('inert', ''); workspace?.setAttribute('aria-hidden', 'true'); }
+	if (route.name === 'matrix-run' || route.name === 'exec-detail') { workspace?.setAttribute('inert', ''); workspace?.setAttribute('aria-hidden', 'true'); }
 	else { workspace?.removeAttribute('inert'); workspace?.removeAttribute('aria-hidden'); }
 	$('tab-report').textContent = route.name === 'results' ? 'Overview' : isFullReviewRun(state.session) ? 'Full review' : 'Report';
 	document.body.dataset.pageLoading = 'true';
@@ -6810,13 +7828,28 @@ async function applyPageRoute(route) {
 	if (route.name !== 'account') closePageDialog(profileDialog);
 	if (route.name !== 'matrix-run') closeQaMatrixRunDialog({ updateRoute: false });
 	if (route.name !== 'matrix-run') runStartupView?.stop();
+	if (route.name !== 'exec-detail') { $('exec-detail-page')?.setAttribute('hidden', ''); unifiedExecutionsPanel?.stop(); }
 	if (route.name !== 'bugs' && state.bugsViewOpen) setBugsViewOpen(false);
+		if (route.name !== 'review-queue' && state.reviewQueueOpen) setReviewQueueOpen(false);
+		if (route.name !== 'dom-phases' && state.domPhasesViewOpen) setDomPhasesViewOpen(false);
 
 	try {
 		if (route.name === 'matrix-run') {
 			setPageRouteNotice('Loading your queued test run…');
 			void runStartupView?.load(route.runId);
 			document.title = 'Starting your test — QASE';
+			return;
+		}
+		if (route.name === 'exec-detail') {
+			setPageRouteNotice('Loading unified execution…');
+			document.title = 'Unified execution — Qase';
+			const back = $('exec-detail-back');
+			if (back && !back.dataset.wired) {
+				back.dataset.wired = '1';
+				back.onclick = () => void pageRouter.navigate({ name: 'runs' });
+			}
+			await showExecDetailPage(route.executionId);
+			$('exec-detail-title')?.focus?.({ preventScroll: true });
 			return;
 		}
 		if (route.name === 'new-run') {
@@ -6838,6 +7871,20 @@ async function applyPageRoute(route) {
 			setBugsViewOpen(true);
 			document.title = 'Bug tracker — Qase';
 			focusPageHeading($('bugs-title'));
+			return;
+		}
+		if (route.name === 'review-queue') {
+			setPageRouteNotice('Loading review queue…');
+			setReviewQueueOpen(true);
+			document.title = 'Finding review — Qase';
+			focusPageHeading($('review-queue-title'));
+			return;
+		}
+		if (route.name === 'dom-phases') {
+			setPageRouteNotice('Loading DOM phases…');
+			setDomPhasesViewOpen(true);
+			document.title = 'DOM Phases — Qase';
+			focusPageHeading($('dom-phases-title'));
 			return;
 		}
 		if (route.name === 'run' || route.name === 'results') {
@@ -7432,8 +8479,8 @@ const deviceMatrix = $('device-matrix') ? createDeviceMatrixView({
 openDeviceMatrixButton?.addEventListener('click', () => deviceMatrix?.open());
 
 /* ── Test cases (Phase 4) ───────────────────────────────────────── */
-function startRunForTestCase(testCase) {
-	openQaStart();
+async function startRunForTestCase(testCase) {
+	await openQaStart();
 	// DX Phase 3: assigned-env prefill goes through the ONE picker's data, not
 	// a disabled select. If the current selection isn't assigned to the case,
 	// switch to the first assigned environment (still one source of truth).
@@ -7452,6 +8499,7 @@ function startRunForTestCase(testCase) {
 	}
 	qaUi._testCaseId = testCase.caseNumber;
 	qaUi._testCaseSnapshot = testCase;
+	if (testCase.generation) { qaUi.targetUrl.value = testCase.sourceUrl; syncQaSubmitState(); }
 	el.composerInput.placeholder = `Run ${testCase.caseNumber} — ${testCase.title}`;
 }
 
@@ -7476,6 +8524,7 @@ const workflow = {
 	platformsOf,
 	caseEnvLines,
 	oneClickRun(testCase) {
+		if (testCase.generation) return startRunForTestCase(testCase);
 		const assigned = testCase.environmentIds ?? [];
 		if (!assigned.length) {
 			// Zero assigned environments → current device emulation with a note.
@@ -7569,6 +8618,25 @@ const runStartupView = $('run-startup-page') ? createRunStartupView({
 	back: () => void pageRouter.navigate({ name: 'runs' }),
 	details: openQaMatrixRunDialog
 }) : null;
+
+/* ── DAE F14 (#24694): Unified executions panel (list + detail + SSE) ── */
+
+const unifiedExecutionsPanel = $('exec-detail-page') ? createUnifiedExecutionsPanel({
+	api: (path, options) => apiWithTimeout(path, 20000, options),
+	container: $('exec-detail-body'),
+	openChildRun: runId => void pageRouter.navigate({ name: 'run', runId }, { replace: true }).catch(fail),
+	onExecutionsLoaded: () => {}
+}) : null;
+
+async function showExecDetailPage(executionId) {
+	$('exec-detail-page').hidden = false;
+	$('exec-detail-title').textContent = 'Unified execution';
+	try {
+		await unifiedExecutionsPanel?.openDetail(executionId);
+	} finally {
+		$('exec-detail-page').hidden = false;
+	}
+}
 
 const qaMatrixResultsView = $('qa-matrix-run-dialog') ? createQaMatrixResultsView({
 	container: $('qa-matrix-run-body'),
@@ -7708,6 +8776,11 @@ async function submitRunTarget() {
 	await launchPairs(pairs, `${testCase.caseNumber}: `);
 }
 
+
+async function loadSessionsForFilters() {
+	const sessions = await api('/sessions');
+	return sessions.filter(run => !run.mode || run.mode === 'qa');
+}
 
 async function runAllTests() {
 	if (!bulkRunView) return;
@@ -8399,8 +9472,16 @@ function activateDetailTab(tab, moveFocus = false) {
 	if (moveFocus) tab.focus();
 }
 
+function selectDetailTab(tab, moveFocus = false) {
+	if (tab === el.reportTab && isQaEvidenceRun(state.session) && state.session.status === 'done' && pageRouter.current().name === 'run') {
+		void pageRouter.navigate({ name: 'results', runId: state.sessionId });
+		return;
+	}
+	activateDetailTab(tab, moveFocus);
+}
+
 for (const tab of detailTabs) {
-	tab.onclick = () => activateDetailTab(tab);
+	tab.onclick = () => selectDetailTab(tab);
 	tab.onkeydown = event => {
 		const availableTabs = detailTabs.filter(candidate => !candidate.hidden);
 		const index = availableTabs.indexOf(tab);
@@ -8411,7 +9492,7 @@ for (const tab of detailTabs) {
 		else if (event.key === 'End') next = availableTabs.length - 1;
 		else return;
 		event.preventDefault();
-		activateDetailTab(availableTabs[next], true);
+		selectDetailTab(availableTabs[next], true);
 	};
 }
 
@@ -8423,6 +9504,9 @@ async function bootWorkspace() {
 	hideAuthGate();
 	renderSidebarAccount(state.user);
 	void refreshBugCounts();
+	// Phase 11 D: review queue pending count for the sidebar chip (fire-and-forget;
+	// the queue endpoint is cheap and the chip only renders when non-zero).
+	findingReviewView.load().catch(() => undefined);
 	await window.qaseEntryReady;
 
 	const config = await api('/config').catch(() => undefined);
@@ -8714,4 +9798,126 @@ if (devicePicker) {
 	testCaseView?.deviceList?.setPickerHost?.(devicePicker);
 	bulkRunView?.deviceList?.setPickerHost?.(devicePicker);
 	runTargetDevices?.setPickerHost?.(devicePicker);
+}
+
+// ── Edge Orchestration view wiring (PROMPT A · O7 #24976) ────────────────
+// ONE small appended block: lazy dynamic import (the browser bundle stays
+// lean for runs that never open the DOM Phases screen), element map from
+// the additive index.html section, and the view mounted with the app's own
+// api/toast/fail/role seams. SSE events reach the view through the
+// handleEvent 'edge-orchestration-*' cases above — no new transport.
+let edgeOrchestrationView = null;
+
+/** Lazily create + bind the Edge Orchestration view (idempotent). */
+async function ensureEdgeOrchestrationView() {
+	if (edgeOrchestrationView) return edgeOrchestrationView;
+	if (!$('edge-orchestration-section')) return null;
+	try {
+		const { createEdgeOrchestrationView } = await import('./edgeOrchestrationView.js');
+		edgeOrchestrationView = createEdgeOrchestrationView({
+			elements: {
+				notice: $('eo-notice'),
+				moduleTbody: $('eo-module-tbody'),
+				selectionSummary: $('eo-selection-summary'),
+				selectionWarning: $('eo-selection-warning'),
+				roleNotice: $('eo-role-notice'),
+				runId: $('eo-run-id'),
+				targetUrl: $('eo-target-url'),
+				mode: $('eo-mode'),
+				start: $('eo-start'),
+				cancel: $('eo-cancel'),
+				retryModule: $('eo-retry-module'),
+				rerunFailed: $('eo-rerun-failed'),
+				refresh: $('eo-refresh'),
+				groupInspection: $('eo-group-inspection'),
+				groupFull: $('eo-group-full'),
+				groupFailed: $('eo-group-failed'),
+				viewLogs: $('eo-view-logs'),
+				viewDependencies: $('eo-view-deps'),
+				viewFindings: $('eo-view-findings'),
+				viewEvidence: $('eo-view-evidence'),
+				generateReport: $('eo-generate-report'),
+				dashboard: $('eo-dashboard'),
+				dashboardEmpty: $('eo-dash-empty'),
+				stateChip: $('eo-state-chip'),
+				executionLine: $('eo-execution-line'),
+				progressLine: $('eo-progress-line'),
+				browserStatus: $('eo-browser-line'),
+				countsLine: $('eo-counts-line'),
+				errorsList: $('eo-errors'),
+				resultTbody: $('eo-result-tbody'),
+				resultEmpty: $('eo-result-empty'),
+				logView: $('eo-log-view'),
+				planView: $('eo-plan-view'),
+				reportView: $('eo-report-view'),
+				downloadReport: $('eo-download-report'),
+				reportRender: $('eo-report-render'),
+			},
+			api,
+			toast,
+			fail,
+			role: () => state.user?.role,
+		});
+		edgeOrchestrationView.bind();
+	} catch (error) {
+		// Honest degradation: the section shows the failure notice; nothing
+		// else in the workspace is affected.
+		fail(error);
+		return null;
+	}
+	return edgeOrchestrationView;
+}
+
+// PROMPT C · C6 (#25051): investigation dashboard — lazy dynamic import of
+// the additive view module; binds to the additive index.html section; the
+// server (investigationApi.js) is the enforcement point for auth, roles,
+// CSRF and the 14-status lifecycle. Read-only until the user acts.
+let edgeInvestigationView = null;
+
+/** Lazily create + bind the Edge Investigation view (idempotent). */
+async function ensureEdgeInvestigationView() {
+	if (edgeInvestigationView) return edgeInvestigationView;
+	const section = $('edge-investigation-section');
+	if (!section) return null;
+	try {
+		const { createEdgeInvestigationView } = await import('./edgeInvestigationView.js');
+		edgeInvestigationView = createEdgeInvestigationView({
+			fetchJson: async (path, { method, json } = {}) => api(path, { method, body: json ? JSON.stringify(json) : undefined }),
+			document,
+			role: state.user?.role ?? 'viewer',
+		});
+		edgeInvestigationView.bind(section);
+		$('ei-refresh')?.addEventListener('click', () => {
+			edgeInvestigationView.load().catch(() => { /* list render keeps the prior honest state */ });
+		});
+	} catch (error) {
+		// Honest degradation: only this section stays empty; nothing else
+		// in the workspace is affected.
+		fail(error);
+		return null;
+	}
+	return edgeInvestigationView;
+}
+
+// PROMPT B · Phase 5 (#25019/#25126): Edge DOM E2E Validation view — lazy
+// dynamic import of the additive view module; mounts into the additive
+// index.html section inside the DOM Phases screen. The view renders only
+// real API data from /api/edge-e2e-validation (report, scenarios, state);
+// readiness classification comes from the server; no success percentage;
+// nothing auto-runs — opening the screen only reads.
+let edgeE2eValidationView = null;
+
+/** Lazily create + mount the Edge E2E Validation view (idempotent). */
+async function ensureEdgeE2eValidationView() {
+	if (edgeE2eValidationView) return edgeE2eValidationView;
+	if (!$('edge-e2e-validation')) return null;
+	try {
+		const { ensureEdgeE2eValidationView: ensure } = await import('./edgeE2eValidationView.js');
+		edgeE2eValidationView = ensure();
+	} catch (error) {
+		// Honest degradation: only this section stays empty.
+		fail(error);
+		return null;
+	}
+	return edgeE2eValidationView;
 }

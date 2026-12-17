@@ -127,7 +127,7 @@ export function createCatalogRoutes({ catalogBackend, onError }) {
 		});
 
 		// ---- Catalog facet counts (Phase 3 UI) -------------------------------
-		app.get('/api/catalog/facets', async (_request, response) => {
+		app.get('/api/catalog/facets', async (request, response) => {
 			try {
 				const [categories, models, osVersions, browsers] = await Promise.all([
 					catalogBackend.list('deviceCategories'),

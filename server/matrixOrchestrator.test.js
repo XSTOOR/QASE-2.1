@@ -204,6 +204,26 @@ test('verdict fail → FAILED; verdict blocked → BLOCKED; session error → ER
 	assert.match(items[2].error, /browser crashed/);
 });
 
+// #23829: a completed run with verdict 'partial' executed its scope
+// end-to-end — the honest item status is PASSED, not BLOCKED.
+test('verdict partial → PASSED (#23829)', async () => {
+	const runs = runsFixture();
+	const { service } = matrixFixture({ items: [{}] });
+	const hooks = hooksFor(runs, null);
+	const realStart = hooks.startSession;
+	hooks.startSession = async (run, item) => {
+		const session = await realStart(run, item);
+		runs.finish(session.id, { status: 'done', report: { verdict: 'partial' } });
+		return session;
+	};
+	const orchestrator = createMatrixOrchestrator({ runs, matrix: service }, hooks);
+	orchestrator.start('matrix-test');
+	await new Promise((resolve) => setTimeout(resolve, 80));
+	const items = (await service.get()).items;
+	assert.equal(items[0].status, 'PASSED');
+	assert.equal(items[0].verdict, 'partial');
+});
+
 test('awaiting_input → BLOCKED — never PASSED', async () => {
 	const runs = runsFixture();
 	const { service } = matrixFixture({ items: [{}] });

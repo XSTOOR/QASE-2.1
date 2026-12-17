@@ -112,9 +112,9 @@ body.studio-workspace[data-page="results"] #qa-report-evidence { width: min(calc
   overflow-wrap: anywhere;
 }
 .qe-journey-step[aria-pressed="true"], .qe-live-switcher button[aria-pressed="true"] {
-  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+  border-color: rgb(179, 194, 237); border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
   border-radius: 6px;
-  background: color-mix(in srgb, var(--accent) 9%, var(--surface-1));
+  background: rgb(238, 242, 253); background: color-mix(in srgb, var(--accent) 9%, var(--surface-1));
 }
 .qe-journey-step:focus-visible, .qe-live-switcher button:focus-visible {
   outline: 2px solid var(--accent);
@@ -241,8 +241,8 @@ html body.studio-workspace[data-page="run"][data-qa-workspace="true"] .chat > .p
   align-items: center;
   gap: 6px;
   color: var(--qe-tone, var(--text-secondary));
-  background: color-mix(in srgb, var(--qe-tone, var(--text-muted)) 8%, var(--surface-1));
-  border: 1px solid color-mix(in srgb, var(--qe-tone, var(--text-muted)) 20%, var(--border));
+  background: rgb(238, 240, 245); background: color-mix(in srgb, var(--qe-tone, var(--text-muted)) 8%, var(--surface-1));
+  border: 1px solid rgb(190, 200, 218); border: 1px solid color-mix(in srgb, var(--qe-tone, var(--text-muted)) 20%, var(--border));
   border-radius: 6px;
   padding: 3px 8px;
   font-size: 11px;
@@ -261,7 +261,7 @@ html body.studio-workspace[data-page="run"][data-qa-workspace="true"] .chat > .p
 .qe-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
 .qe-compare > div { min-width: 0; padding: 9px 11px; background: var(--surface-1); }
 .qe-compare > div + div { border-inline-start: 1px solid var(--border); }
-.qe-assertion[data-outcome="fail"] .qe-compare > div + div { background: color-mix(in srgb, var(--qe-fail) 5%, var(--surface-1)); }
+.qe-assertion[data-outcome="fail"] .qe-compare > div + div { background: rgb(251, 245, 245); background: color-mix(in srgb, var(--qe-fail) 5%, var(--surface-1)); }
 .qe-compare dt { color: var(--text-muted); font-size: 11.5px; font-weight: 650; }
 .qe-compare dd { margin-top: 4px; color: var(--text); overflow-wrap: anywhere; white-space: pre-wrap; }
 .qe-details { min-width: 0; }
@@ -344,9 +344,213 @@ html[data-theme="dark"] body.studio-workspace[data-page="results"] #results-page
 /* QA engine results */
 .qe-phases { list-style: none; padding: 0; display: grid; gap: 6px; }
 .qe-phase small { color: var(--text-muted); }
+/* Phase XB2: cross-browser sub-execution rows. */
+.qe-phase-list { display: grid; gap: 6px; }
+.qe-phase { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; padding: 4px 0; border-bottom: 1px dashed var(--border); }
+.qe-phase:last-child { border-bottom: 0; }
+.qe-phase-badge { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; border: 1px solid var(--border); border-radius: 4px; padding: 1px 6px; color: var(--text-muted); }
+.qe-phase[data-state='completed'] .qe-phase-badge, .qe-phase-badge.done { color: #3e9e5b; border-color: #3e9e55; }
 .qe-finding-group h4 { margin: 14px 0 6px; font-size: 13px; text-transform: none; }
 .qe-finding { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin: 0 0 8px; background: var(--surface-1); }
 .qe-finding p { margin: 6px 0; overflow-wrap: anywhere; }
 .qe-finding .qe-path { display: block; color: var(--text-muted); overflow-wrap: anywhere; }
 .qe-finding-actions { display: flex; flex-wrap: wrap; gap: 12px; }
 .qe-finding-shot { display: block; max-width: 100%; max-height: 360px; margin-top: 8px; border: 1px solid var(--border); border-radius: 6px; object-fit: contain; }
+
+/* #23142 — inline screenshot layout: info LEFT, thumbnail RIGHT per the
+   reference design; stacked under ~720px with the screenshot after the info. */
+.qe-finding-body { display: grid; grid-template-columns: minmax(0, 1fr) 220px; gap: 12px; align-items: start; }
+.qe-finding-body:has(.qe-shot-figure:empty) { grid-template-columns: minmax(0, 1fr); }
+.qe-finding-info { min-width: 0; }
+.qe-shot-figure { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.qe-shot-strip { display: flex; flex-wrap: wrap; gap: 6px; }
+.qe-shot-thumb {
+	width: 220px; max-width: 100%; height: auto; max-height: 150px;
+	border: 1px solid var(--border); border-radius: 8px; object-fit: contain;
+	cursor: zoom-in; background: var(--surface-2, rgba(0, 0, 0, 0.25));
+	transition: border-color 0.15s ease, transform 0.15s ease;
+}
+.qe-shot-thumb:hover { border-color: var(--accent, #6ea8fe); transform: scale(1.01); }
+.qe-shot-thumb.is-loading { opacity: 0.4; } /* loading indicator until load proves real bytes */
+.qe-shot-error { margin: 0; font-size: 12px; color: var(--danger, #e5484d); border: 1px solid var(--border); border-radius: 8px; padding: 8px; max-width: 220px; }
+.qe-shot-more { align-self: flex-start; font-size: 12px; cursor: pointer; }
+@media (max-width: 720px) {
+	.qe-finding-body { grid-template-columns: minmax(0, 1fr); }
+	.qe-shot-thumb { width: 100%; max-height: 200px; }
+}
+
+/* Full-size screenshot preview overlay (#23142) — QASE dark theme, original
+   aspect ratio, prev/next navigation, ESC / backdrop / button close. */
+.qe-shot-preview {
+	position: fixed; inset: 0; z-index: 1200;
+	background: rgba(8, 10, 16, 0.88);
+	display: grid; place-items: center; padding: 24px;
+}
+.qe-shot-preview-frame {
+	max-width: min(96vw, 1280px); max-height: 92vh;
+	background: var(--surface-1, #14171d); border: 1px solid var(--border); border-radius: 10px;
+	padding: 14px; display: flex; flex-direction: column; gap: 10px;
+	box-shadow: 0 18px 60px rgba(0, 0, 0, 0.5);
+}
+.qe-shot-preview-img { max-width: 100%; max-height: 74vh; object-fit: contain; border-radius: 6px; }
+.qe-shot-preview-img.is-loading { opacity: 0.4; }
+.qe-shot-preview-meta { margin: 0; font-size: 12.5px; color: var(--text-muted); overflow-wrap: anywhere; }
+.qe-shot-preview-nav { display: flex; gap: 10px; justify-content: center; }
+.qe-shot-preview-close { align-self: flex-end; cursor: pointer; }
+.qe-shot-preview button { font: inherit; }
+
+/* Phase XB4 (#23156) — findings filter bar (browser / URL / category /
+   severity / status) over the existing card design. */
+.qe-filter-bar {
+	display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+	margin: 0 0 14px; padding: 10px;
+	border: 1px solid var(--border); border-radius: 10px;
+	background: var(--surface-1, #14171d);
+}
+.qe-filter-select, .qe-filter-input {
+	font: inherit; font-size: 12.5px;
+	color: var(--text); background: var(--surface-0, #0e1116);
+	border: 1px solid var(--border); border-radius: 8px;
+	padding: 5px 8px;
+}
+.qe-filter-input { min-width: 180px; }
+
+/* Phase XB4 (#23156) — Cross-Browser Bug Comparison Dashboard. */
+.qe-xb-tiles { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+.qe-xb-tile {
+	flex: 1 1 130px; min-width: 120px;
+	border: 1px solid var(--border); border-radius: 10px;
+	padding: 10px 12px; background: var(--surface-1, #14171d);
+	display: flex; flex-direction: column; gap: 4px;
+}
+.qe-xb-tile-value { font-size: 20px; font-weight: 700; color: var(--text); }
+.qe-xb-tile-label { font-size: 11.5px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.qe-xb-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 6px 0 14px; }
+.qe-xb-table th, .qe-xb-table td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.qe-xb-table th { color: var(--text-muted); font-weight: 600; font-size: 12px; }
+
+/* DAE F14 (#24694) — Unified executions dashboard. */
+.qe-run-list { list-style: none; padding: 0; margin: 8px 0; display: flex; flex-direction: column; gap: 6px; }
+.qe-run-row {
+	display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px;
+	border: 1px solid var(--border); border-radius: 10px;
+	padding: 8px 12px; background: var(--surface-1, #14171d);
+	font-size: 13px;
+}
+.qe-run-row.run-row-passed { border-left: 3px solid #3f9e63; }
+.qe-run-row.run-row-failed, .qe-run-row.run-row-error { border-left: 3px solid #d05656; }
+.qe-run-row.run-row-running { border-left: 3px solid #4f8fc0; }
+.qe-run-row.run-row-queued, .qe-run-row.run-row-pending { border-left: 3px solid var(--border); }
+.qe-run-row.run-row-blocked { border-left: 3px solid #c0903f; }
+.qe-run-row.run-row-cancelled, .qe-run-row.run-row-skipped { border-left: 3px solid var(--text-muted); }
+.qe-run-status { font-weight: 700; text-transform: capitalize; min-width: 72px; }
+.qe-run-target { color: var(--text); }
+.qe-run-meta { color: var(--text-muted); flex: 1 1 auto; }
+.qe-run-duration { color: var(--text-muted); }
+.qe-exec-summary { display: flex; flex-wrap: wrap; gap: 12px; margin: 4px 0 12px; font-size: 12.5px; color: var(--text-muted); }
+.qe-exec-site { margin: 14px 0 4px; font-size: 13.5px; }
+.qe-exec-site.run-row-passed { color: #3f9e63; }
+.qe-exec-site.run-row-failed, .qe-exec-site.run-row-error { color: #d05656; }
+.qe-exec-site.run-row-running { color: #4f8fc0; }
+.qe-exec-site.run-row-blocked { color: #c0903f; }
+.qe-exec-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 6px 0 14px; }
+.qe-exec-table th, .qe-exec-table td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.qe-exec-table th { color: var(--text-muted); font-weight: 600; font-size: 12px; }
+.qe-exec-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.qe-badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); text-transform: capitalize; }
+.qe-badge.badge-passed { color: #3f9e63; border-color: #3f9e63; }
+.qe-badge.badge-failed, .qe-badge.badge-error { color: #d05656; border-color: #d05656; }
+.qe-badge.badge-running { color: #4f8fc0; border-color: #4f8fc0; }
+.qe-badge.badge-blocked { color: #c0903f; border-color: #c0903f; }
+.qe-error { color: #d05656; }
+.qe-muted { color: var(--text-muted); }
+.qe-xb-tile-value { font-size: 20px; font-weight: 700; color: var(--text); }
+.qe-xb-tile-label { font-size: 11.5px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.qe-xb-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 6px 0 14px; }
+.qe-xb-table th, .qe-xb-table td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.qe-xb-table th { color: var(--text-muted); font-weight: 600; font-size: 12px; }
+@media (max-width: 720px) {
+	.qe-filter-bar { flex-direction: column; align-items: stretch; }
+	.qe-filter-input { min-width: 0; }
+	.qe-xb-tile { flex: 1 1 45%; }
+}
+
+/* Phase 13 S5 (#23584) — Safari defect ladder + S6 (#23585) — snapshot viewer. */
+.dom-snapshot-tree { list-style: none; padding-left: 0; margin: 4px 0; }
+.dom-snapshot-tree .dom-snapshot-tree { padding-left: 18px; border-left: 1px solid var(--border); margin-left: 6px; }
+.dom-snapshot-node { margin: 2px 0; font-size: 13px; }
+.dom-snapshot-node[data-interactive="true"] > .dom-snapshot-line > .dom-snapshot-tag { color: var(--accent, #4da3ff); font-weight: 600; }
+.dom-snapshot-tag { font-family: ui-monospace, monospace; font-size: 12.5px; }
+.dom-snapshot-attrs, .dom-snapshot-bounds, .dom-snapshot-style, .dom-snapshot-shadow { color: var(--text-muted); font-size: 11.5px; overflow-wrap: anywhere; }
+.dom-snapshot-shadow { color: var(--warning, #d9a03f); }
+.dom-snapshot-children { margin-top: 2px; }
+.dom-snapshot-children > summary { color: var(--text-muted); font-size: 11.5px; cursor: pointer; }
+
+/* Phase 10N (#24415) — Network & Runtime Dashboard (21 metric grid + lines). */
+.qe-metric-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 1px; margin: 10px 0 4px; background: var(--border); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.qe-metric-grid > .qe-metric { display: flex; flex-direction: column; gap: 3px; padding: 12px 14px; background: var(--surface-1); }
+.qe-metric dd { font: 630 24px/1.15 var(--font-ui); font-variant-numeric: tabular-nums; margin: 0; color: var(--qe-tone, var(--text)); }
+.qe-metric dt { color: var(--text-secondary); font-size: 11.5px; }
+.qe-summary-line, .qe-progress-line, .qe-severity-line, .qe-rerun-line, .qe-coverage-line { margin: 6px 0; font-size: 12.5px; color: var(--text-secondary); }
+.qe-progress-line { color: var(--qe-active, var(--accent, #4da3ff)); font-weight: 600; }
+.qe-severity-line { font-variant-numeric: tabular-nums; }
+.qe-metric-grid { --qe-tone: var(--text); }
+.qe-metric dd[data-tone="fail"] { color: var(--qe-fail, #d64545); }
+@media (max-width: 720px) { .qe-metric-grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); } }
+
+/* Phase 10N (#24430) — Network & Runtime findings panel. */
+.qe-nr-findings { display: grid; gap: 10px; margin: 8px 0; }
+.qe-nr-finding { display: grid; gap: 8px; padding: 12px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--border); }
+.qe-nr-meta { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px 12px; margin: 0; }
+.qe-nr-meta-row { display: flex; gap: 6px; min-width: 0; }
+.qe-nr-meta dt { color: var(--text-muted); font-size: 11.5px; white-space: nowrap; }
+.qe-nr-meta dd { margin: 0; font-size: 12.5px; overflow-wrap: anywhere; }
+.qe-nr-actual { font-size: 12.5px; color: var(--text-secondary); margin: 0; }
+.qe-nr-remediation { font-size: 12.5px; color: var(--text-secondary); margin: 0; }
+.qe-nr-remediation::before { content: ""; }
+.qe-tone-fail { color: var(--qe-fail, #d64545); }
+.qe-tone-neutral { color: var(--text-secondary); }
+.qe-nr-finding .qe-btn { font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-1); cursor: pointer; }
+.qe-nr-finding .qe-btn-primary { background: color-mix(in srgb, var(--qe-active, #4da3ff) 14%, var(--surface-1)); border-color: color-mix(in srgb, var(--qe-active, #4da3ff) 40%, var(--border)); font-weight: 600; }
+.qe-nr-finding .qe-btn:disabled { cursor: default; opacity: 0.85; }
+@media (max-width: 720px) { .qe-nr-meta { grid-template-columns: 1fr; } }
+
+/* Phase 3.3 (#24829/#24830) — Tool outcomes, blockers, execution metadata. */
+.qx-tool-table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin: 8px 0; }
+.qx-tool-table th { text-align: left; color: var(--text-muted); font-weight: 600; font-size: 11.5px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.qx-tool-row { border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); vertical-align: top; }
+.qx-tool-row td { padding: 8px; overflow-wrap: anywhere; }
+.qx-tool-id { white-space: nowrap; }
+.qx-tool-id small { display: block; color: var(--text-muted); }
+.qx-tool-page span { display: block; }
+.qx-tool-page small { display: block; color: var(--text-muted); }
+.qx-tool-result span { display: block; }
+.qx-tool-result span:first-child::before { content: "expected: "; color: var(--text-muted); }
+.qx-tool-result span:nth-child(2)::before { content: "actual: "; color: var(--text-muted); }
+.qx-tool-result small { display: block; color: var(--text-secondary); }
+.qx-tool-status { white-space: nowrap; }
+.qx-tool-evidence .qe-notice { display: inline; font-size: 11.5px; }
+@media (max-width: 720px) { .qx-tool-table, .qx-tool-row, .qx-tool-row td, .qx-tool-table th { display: block; width: 100%; box-sizing: border-box; } .qx-tool-head { display: none; } }
+
+/* Dec-17 (#24840): the Phase 3.3 / Dec-15 cards use qx-chip tone classes
+   (qx-pass / qx-fail / qx-gap / qx-warn / qx-neutral). These render inside
+   the qa-evidence workspace regardless of the fieldManual theme scope, and
+   must stay readable + wrap on narrow viewports. */
+.qx-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 10px; }
+.qx-chip { font: 500 11px/1.3 var(--font-mono, ui-monospace, monospace); padding: 4px 8px; border-radius: 3px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-muted); max-width: 100%; overflow-wrap: anywhere; }
+.qx-chip.qx-pass { color: var(--fm-good, #1e3a8a); background: var(--fm-good-soft, #e3e9fb); border-color: transparent; }
+.qx-chip.qx-fail { color: var(--fm-bad, #c2410c); background: var(--fm-bad-soft, #fbe3d7); border-color: transparent; }
+.qx-chip.qx-gap, .qx-chip.qx-warn { color: var(--fm-warn, #a16207); background: var(--fm-warn-soft, #fbf0d0); border-color: transparent; }
+.qx-chip.qx-neutral { color: var(--text-secondary); }
+.qx-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.qx-row { display: grid; grid-template-columns: 10px minmax(0, 1fr); gap: 10px; align-items: start; padding: 8px 6px; }
+.qx-dot { width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: var(--border-strong); }
+.qx-row-body { display: grid; gap: 2px; min-width: 0; }
+.qx-row-title { font-weight: 600; font-size: 12.5px; overflow-wrap: anywhere; }
+.qx-row-reason { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.qp-card-note { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+	.qx-tool-id, .qx-tool-status { white-space: normal; overflow-wrap: anywhere; }
+	.qx-chip { font-size: 10px; }
+	.qe-link { overflow-wrap: anywhere; }
+}

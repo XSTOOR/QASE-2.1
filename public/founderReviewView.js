@@ -371,8 +371,29 @@ export function renderFounderReview(session, actions = {}, doc = document) {
 	if (!isFounderReviewRun(session)) { root.append(renderLegacyFounderNotice(session, doc)); return root; }
 	root.append(renderHero(session, doc, actions));
 	if (!session.founder.report) root.append(renderStages(session, doc));
-	root.append(renderRecommendations(session, doc, actions), renderScorecard(session, doc), renderBusiness(session, doc), renderJourneys(session, doc), renderMarket(session, doc), renderSignals(session, doc, actions), ...renderFootnotes(session, doc));
+	root.append(renderRecommendations(session, doc, actions), renderScorecard(session, doc), renderBusiness(session, doc), renderJourneys(session, doc), renderMarket(session, doc), renderSignals(session, doc, actions));
+	// Phase 6 (#25220): the bridge's accessibility scans, when the review has
+	// them on record — additive; async-filled by fillFounderA11yScans (below).
+	const a11yMount = node(doc, 'div', 'a11y-scans-mount');
+	a11yMount.dataset.sessionId = session.id ?? '';
+	root.append(a11yMount);
+	root.append(...renderFootnotes(session, doc));
 	return root;
+}
+
+/**
+ * Phase 6 (#25220): fills the a11y mount point renderFounderReview left on
+ * the root (same contract as the SQA view's fillA11yScans). Failures and
+ * no-scans leave the mount empty — the review renders exactly as before.
+ */
+export async function fillFounderA11yScans(root, fetchImpl = globalThis.fetch) {
+	const mount = root?.querySelector?.('.a11y-scans-mount');
+	if (!mount || !mount.dataset?.sessionId) return undefined;
+	const { loadA11yScans, appendA11yScansSection } = await import('./a11yScansSection.js');
+	const data = await loadA11yScans(fetchImpl, mount.dataset.sessionId);
+	const section = appendA11yScansSection(mount.ownerDocument ?? document, data, { sessionId: mount.dataset.sessionId, extraClass: 'fdr-section' });
+	if (section) mount.append(section);
+	return section;
 }
 
 /** Reviews made by the previous Founder pipeline stay listed and readable. */

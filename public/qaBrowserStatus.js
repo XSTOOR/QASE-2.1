@@ -3,7 +3,9 @@
  */
 export function browserExecutionEngine(row) {
   const engine = row?.executionEngine ?? row?.browserSupport?.engine;
-  return ['chromium', 'firefox', 'webkit'].includes(engine) ? engine : null;
+  // UCB-04 (#24463): 'edge' is a first-class engine id (branded Microsoft
+  // Edge binary) alongside the bundled engines.
+  return ['chromium', 'firefox', 'webkit', 'edge'].includes(engine) ? engine : null;
 }
 
 export function focusedBrowserConfiguration(configurations, hybrid = false) {
@@ -37,8 +39,27 @@ export function qaBrowserStatus({ fetchState, configurations = [], envIds = [], 
   const row = selected[0];
   const title = [row.browser || 'Browser', row.browserVersion].filter(Boolean).join(' ');
   const device = [row.device, [row.os, row.osVersion].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
-  const execution = ({ browser_emulation: 'Browser emulation. Physical-device coverage requires a separate run.', simulator: 'Browser-engine simulation.', emulator: 'Emulated device.', physical_device: 'Physical device.', virtual_machine: 'Virtual machine.' })[row.executionType] || 'Execution follows the selected environment.';
-  return result('ready', title, `${device ? `${device}. ` : ''}${execution} Ready for this test run.`, 'change', 'Change browser');
+  // Phase 13 S2 (#23581): Safari availability provenance — REAL Safari on the
+  // remote WebDriver endpoint when the resolution upgraded the row, the honest
+  // engine-equivalent detail otherwise. Never CDP, never a silent label.
+  const safariProvenance = row.browserCode === 'safari'
+    ? (row.browserSupport?.realSafari
+      ? 'REAL Safari on the remote macOS WebDriver endpoint (Safari uses WebDriver, never CDP). '
+      : 'Safari engine label (engine-equivalent WebKit — real Safari requires the remote WebDriver endpoint). ')
+    : '';
+  // Phase 02 (#24437): Edge provenance — REAL Microsoft Edge via the Edge
+  // connection layer when the resolver upgraded the row (msedge channel
+  // executable, never a Chromium substitution); honest engine-equivalent
+  // label otherwise.
+  const edgeProvenance = row.browserCode === 'edge'
+    ? (row.browserSupport?.realEdge
+      ? 'REAL Microsoft Edge via the Edge connection layer (Playwright msedge channel). '
+      : 'Chromium engine label (engine-equivalent — real Edge requires the Edge connection layer). ')
+    : '';
+  const execution = row.browserCode === 'safari' && row.browserSupport?.realSafari
+    ? 'real Safari via WebDriver'
+    : ({ browser_emulation: 'Browser emulation. Physical-device coverage requires a separate run.', simulator: 'Browser-engine simulation.', emulator: 'Emulated device.', physical_device: 'Physical device.', virtual_machine: 'Virtual machine.' })[row.executionType] || 'Execution follows the selected environment.';
+  return result('ready', title, `${device ? `${device}. ` : ''}${safariProvenance}${edgeProvenance}${execution} Ready for this test run.`, 'change', 'Change browser');
 }
 
 export function renderQaBrowserStatus(model, document) {

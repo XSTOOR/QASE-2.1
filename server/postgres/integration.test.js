@@ -285,8 +285,11 @@ test(
 		const legacyFounder = { schemaVersion: 1, ownerUserId: contextA.actorUserId, targetUrl: 'https://fixture.invalid/', recommendationSet: { setVersion: 1, generatedAt: '2026-11-07T00:00:00.000Z', recommendations: [{ id: 'legacy-rec', title: 'Preserve legacy work' }] }, selections: ['legacy-rec'] };
 		await tenantARepository.saveFounderProjectState(legacyFounder);
 		const upgrade = await runPostgresMigrations(migrationPool);
-		assert.deepEqual(upgrade.applied.map(item => item.version), [45, 46]);
-		assert.equal(upgrade.currentVersion, 46);
+		// The schema was seeded at 44; the upgrade run must apply every
+		// migration from 45 through the current head, in strict order.
+		// (Written as [45] when 45 was head; derived now so adding
+		// migrations doesn't stale this assertion.)
+		assert.deepEqual(upgrade.applied.map(item => item.version), (await loadMigrations()).filter((migration) => migration.version >= 45).map((migration) => migration.version));
 		assert.deepEqual(await tenantARepository.getFounderProjectState(), legacyFounder, 'Migration 045 preserves the exact legacy selection and report.');
 
 		await t.test('Founder actions serialize across separate PostgreSQL replicas and preserve another report during delivery', { timeout: 30_000 }, async subtest => {

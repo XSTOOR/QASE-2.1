@@ -27,10 +27,21 @@
  * run always ends with a report even when the model or the internet is
  * unavailable.
  */
+import { resolveRunBudgetMs, remainingBudgetMs, budgetReportReached } from '../daexec/budget.js';
 import { checkRuntimeIdentity, runtimeName } from '../runRuntime.js';
 import { randomUUID } from 'node:crypto';
 import { createArtifactStore } from '../artifactStore.js';
 import { redact } from '../secrets.js';
+import { attachFunctionalMonitor, functionalEnabled } from '../functional/functionalBridge.js';
+import { attachInteractionMonitor, interactionEnabled } from '../interaction/bridge.js';
+import { runDomInspection } from '../dom/engine.js';
+import { resolveInspectionMode } from '../dom/inspectionFlags.js';
+import { attachDynamicMonitor, dynamicEnabled } from '../dynamic/dynamicBridge.js';
+import { attachLayoutMonitor, layoutEnabled } from '../layout/layoutBridge.js';
+import { attachRuntimeMonitor, runtimeEnabled } from '../runtime/runtimeBridge.js';
+import { attachAccessibilityMonitor, accessibilityEnabled } from '../accessibility/accessibilityBridge.js';
+import { attachDomIntelligenceMonitor, domModuleCoverageFrom } from '../domIntelligence/domIntelligenceBridge.js';
+import { attachSnapshotMonitor } from '../dom/snapshotBridge.js';
 import { createQaBrowser, primaryProfile, VIEWPORTS } from '../qa/browser.js';
 import { qaModelSettings } from '../qa/models.js';
 import { normalizeUrl } from '../qa/crawl.js';
@@ -96,7 +107,9 @@ export function createFounderRunState({ targetUrl, name, brief } = {}) {
 
 export function engineOptions(env = process.env) {
 	return {
-		budgetMs: positive(env.QASE_FOUNDER_MAX_MINUTES, 30, 120) * 60_000,
+		// DAE F13 (#24691): min clamp lowered 30 → 5 so the 5–7 minute
+		// execution target is representable via env (default stays 30).
+		budgetMs: Math.max(5, positive(env.QASE_FOUNDER_MAX_MINUTES, 30, 120)) * 60_000,
 		keyPages: positive(env.QASE_FOUNDER_KEY_PAGES, 8, 20),
 		credentialWaitMs: positive(env.QASE_QA_CREDENTIAL_WAIT_MINUTES, 10, 120) * 60_000,
 		briefWaitMs: positive(env.QASE_FOUNDER_BRIEF_WAIT_MINUTES, 5, 60) * 60_000,
@@ -136,7 +149,10 @@ async function waitForReply({ session, runStore, record, signal, waitMs, questio
 }
 
 /** Runs (or resumes) one Founder review to completion. */
-export async function runFounderEngine({ session, runStore, record, signal, env = process.env, settings = qaModelSettings(env), artifactStore = createArtifactStore(), fetchImpl: probeFetch = fetch, rootDir }) {
+export async function runFounderEngine({ session, runStore, record, signal, env = process.env, settings = qaModelSettings(env), artifactStore = createArtifactStore(), fetchImpl: probeFetch = fetch, rootDir,
+	// Phase 09 D2/D10: optional postgres dynamic-event repository (same
+	// contract as the QA engine; local mode leaves it null → runStore only).
+	repository = null }) {
 	if (session.founder?.report && session.founder.finalizedAt) {
 		await runStore.addMessage(session, { role: 'agent', kind: 'qa-step', text: 'This review is complete. Start a new Founder review to review the product again.' });
 		return;
@@ -146,13 +162,21 @@ export async function runFounderEngine({ session, runStore, record, signal, env 
 		return;
 	}
 	const options = engineOptions(env);
+	// DAE F13 (#24691): per-run budget override — the shared daexec/budget.js
+	// helper. session.executionBudgetMs wins over env; garbage falls back;
+	// standalone runs keep the env default exactly.
+	options.budgetMs = resolveRunBudgetMs(options.budgetMs, session);
 	if (session.founder?.version !== FOUNDER_ENGINE_VERSION) session.founder = createFounderRunState({ targetUrl: session.targetUrl });
 	const state = session.founder;
 	state.targetUrl = session.targetUrl;
 	state.status = 'running';
 	const started = Date.now();
 	let pausedMs = 0;
-	const budgetEnd = () => started + options.budgetMs - (state.elapsedMs ?? 0) + pausedMs;
+	// DAE F13 (#24691): budgetEnd uses the shared resume helper — long
+	// budgets keep their original behavior, short budgets (5–7 min class)
+	// stay honest (no floor inflation, never negative).
+	const budgetMs = remainingBudgetMs(options.budgetMs, state.elapsedMs ?? 0);
+	const budgetEnd = () => started + budgetMs + pausedMs;
 	const stageDeadline = id => {
 		const remaining = Math.max(30_000, budgetEnd() - Date.now());
 		const pending = STAGE_IDS.slice(STAGE_IDS.indexOf(id)).filter(stage => stage === id || !['done', 'skipped', 'failed'].includes(state.phases[stage]?.status));
@@ -160,7 +184,10 @@ export async function runFounderEngine({ session, runStore, record, signal, env 
 	};
 	const host = (() => { try { return new URL(session.targetUrl).host; } catch { return session.targetUrl; } })();
 	const stopped = () => signal?.aborted;
-	const limitation = (phase, message) => { if (!state.limitations.some(item => item.message === message)) state.limitations.push({ phase, message: String(message).slice(0, 500) }); };
+	// DAE F13 (#24691) round-4: same consumed-marker dedupe exception as the
+	// QA/SQA engines — a repeat truncation after a continuation slice gets a
+	// fresh live marker (the detector only matches unconsumed ones).
+	const limitation = (phase, message) => { if (!state.limitations.some(item => item.message === message && !item.consumedByContinuation)) state.limitations.push({ phase, message: String(message).slice(0, 500) }); };
 	const persist = async ({ checkpoint = false } = {}) => {
 		state.updatedAt = Date.now();
 		try { await runStore.commit(session, 'founder.state', { founder: redact(session.id, state), ...(checkpoint ? { checkpoint: true } : {}) }); } catch (error) { console.warn('[founder-engine] checkpoint failed:', error?.message); }
@@ -226,11 +253,97 @@ export async function runFounderEngine({ session, runStore, record, signal, env 
 	let fetchImpl = probeFetch;
 	const primary = primaryProfile(session);
 	const pageDossier = [];
+	// Functional interaction monitor (Phase 7): opt-in only, default OFF.
+	// Founder mode is read-only (allowWrites: false); safe interactions only.
+	let functionalBridge = null;
+	// Unified DOM interaction monitor (#25103 Phase 2): opt-in only; read-mode
+	// verb constraints (non-mutating only). Fire-and-guarded.
+	let interactionBridge = null;
+	// Dynamic DOM/SPA/animation monitor (Phase 8): opt-in only, default OFF.
+	// Fully passive — no interactions at all, read-only observation.
+	let dynamicBridge = null;
+	// Runtime diagnostics monitor (DOM Intelligence Phase 9): opt-in only,
+	// default OFF. Passive console/network/page-error harvest, masked and
+	// honestly classified — never changes review outcomes.
+	let runtimeBridge = null;
+	// Layout analysis monitor (DOM Intelligence Phase 5): opt-in only,
+	// default OFF. Read-only CSS/layout defect analysis — never changes
+	// review outcomes.
+	let layoutBridge = null;
+		// Accessibility analysis monitor (DOM Intelligence Phase 6): opt-in
+		// only, default OFF. axe-core + custom WCAG checks — never changes
+		// assessment outcomes.
+		let a11yBridge = null;
+		let snapshotBridge = null;
+		// DOM Intelligence central orchestrator (Phase 12, #22038): additive
+		// tracking of every enabled module; no-op when all flags are OFF.
+		let domIntel = null;
 
 	try {
 		await runStore.setStatus(session, 'running', 'Reviewing the product');
-		browser = await createQaBrowser({ session, allowWrites: false, env, publishFrame: frame => { try { runStore.publish?.(session, 'frame', { frame }); } catch { /* live view is best effort */ } } });
-		if (record) record.bridge = { getLastFrame: () => browser?.getLastFrame(), stopFrames: () => browser?.stopFrames() };
+		browser = await createQaBrowser({
+			session, allowWrites: false, env, runId: session.id,
+			logger: { info: (event, fields) => console.info(JSON.stringify({ event, run: session.id, ...fields })) },
+			publishFrame: frame => { try { runStore.publish?.(session, 'frame', { frame }); } catch { /* live view is best effort */ } }
+		});
+		functionalBridge = attachFunctionalMonitor({
+			enabled: functionalEnabled(env, 'founder'),
+			session, runStore, browser, env, artifactStore,
+			authorization: {}, // Founder mode never authorizes form submissions.
+			options: { maxScenarios: 20 },
+		});;
+		// #25103 (Phase 2): unified DOM Interaction Testing — opt-in via
+		// QASE_FOUNDER_INTERACTION_TESTS=true; read-mode verbs only (the
+		// bridge constrains founder to non-mutating verbs and never authorizes
+		// destructive actions). Fire-and-guarded, observation-only.
+		interactionBridge = attachInteractionMonitor({
+			enabled: interactionEnabled(env, 'founder'),
+			session, runStore, browser, env, artifactStore, repository,
+			mode: 'founder',
+		});
+		dynamicBridge = attachDynamicMonitor({
+			enabled: dynamicEnabled(env, 'founder'),
+			session, runStore, browser, env, repository, artifactStore,
+		});
+		runtimeBridge = attachRuntimeMonitor({
+			enabled: runtimeEnabled(env, 'founder'),
+			session, runStore, browser, env,
+			// Phase 10 Safari SFN4 (#23332): repository persistence + Layer-1
+			// in-page monitor, parity with the QA engine.
+			repository,
+		});
+		layoutBridge = attachLayoutMonitor({
+			enabled: layoutEnabled(env, 'founder'),
+			session, runStore, browser, env, artifactStore,
+		});
+		a11yBridge = attachAccessibilityMonitor({
+			enabled: accessibilityEnabled(env, 'founder'),
+			// Phase 3 (#25116): repository passes through so bridge scans
+			// persist to postgres (migration 053) like the QA executor path.
+			session, runStore, browser, env, artifactStore, repository,
+			// Phase 3 (#25116): the QA executor path only exists in QA mode —
+			// the default-ON QASE_QA_A11Y_EXECUTOR guard must NOT skip Founder
+			// scans (the executor never runs here).
+			options: { executorPathActive: false },
+		});
+		// DOM Snapshot & Change Detection monitor (Phase 4, activated #23171):
+		// QASE_FOUNDER_DOM_SNAPSHOTS=true — read-only observation at
+		// navigation seams; never alters workflow, outcomes or findings.
+		snapshotBridge = attachSnapshotMonitor({
+			enabled: String(env.QASE_FOUNDER_DOM_SNAPSHOTS ?? '').trim().replace(/^['"]|['"]$/g, '') === 'true',
+			session, runStore, browser, env, repository,
+		});
+		// DOM Intelligence central orchestrator (Phase 12, #22038): additive
+		// tracking of every enabled module; no-op when all flags are OFF.
+		domIntel = attachDomIntelligenceMonitor({ mode: 'founder', session, runStore, browser, env, artifactStore, options: { domModuleCoverage: domModuleCoverageFrom(session) } });
+		if (domIntel) {
+			await domIntel.init().catch(() => {});
+			if (snapshotBridge) domIntel.moduleHook('snapshot', snapshotBridge);
+		}
+		if (record) {
+			record.bridge = { getLastFrame: () => browser?.getLastFrame(), stopFrames: () => browser?.stopFrames() };
+			record.browser = browser;
+		}
 		fetchImpl = browser.guardedFetch(probeFetch);
 		if (!await browser.policyAllows(session.targetUrl, true)) throw Object.assign(new Error('The target is blocked by the browser safety policy (private or reserved network address).'), { policyBlocked: true });
 		browser.startFrames();
@@ -299,6 +412,7 @@ export async function runFounderEngine({ session, runStore, record, signal, env 
 				browser.setActivePage(page);
 				try {
 					await browser.goto(page, url, log, { quietMs: 1200 });
+					if (snapshotBridge) await snapshotBridge.captureAfterNavigation({ page, url }).catch(() => {});
 					const read = await page.evaluate(() => ({ title: document.title, description: document.querySelector('meta[name=description]')?.content ?? '', text: (document.body?.innerText ?? '').replace(/\n{2,}/g, '\n').slice(0, 2500) })).catch(() => ({ title: '', text: '' }));
 					pageDossier.push({ url, status: log.mainResponse?.status, ...read });
 				} catch { /* unreadable page */ } finally { await page.close().catch(() => {}); }
@@ -307,6 +421,137 @@ export async function runFounderEngine({ session, runStore, record, signal, env 
 			return `HTTP ${state.mainStatus}, ${plural(pageDossier.length, 'page')} read`;
 		});
 		if (!state.mainStatus) throw Object.assign(new Error('target_unreachable'), { expected: true });
+
+		// DOM Inspection standalone pass (Phase 03, #22430):
+		// QASE_FOUNDER_DOM_INSPECTION=true — one read-only inspection on the
+		// start page; the result is stashed on the session for the API.
+		if (resolveInspectionMode(env, 'founder') === 'standalone' && !stopped()) {
+			try {
+				const opened = await browser.openPage(primary);
+				try {
+					await browser.goto(opened.page, session.targetUrl, opened.log, { quietMs: 1200 }).catch(() => {});
+					const inspectionResult = await runDomInspection({ session, runStore, bridge: browser, page: opened.page, url: session.targetUrl, env, signal }).catch(() => null);
+					if (inspectionResult && domIntel) await domIntel.phaseCompleted('inspection', inspectionResult).catch(() => {});
+				} finally {
+					await opened.page?.close().catch(() => {});
+				}
+			} catch (error) {
+				console.warn('[founder-engine] standalone DOM inspection failed:', error?.message);
+			}
+		}
+
+		// Functional interaction cycle (Phase 7): opt-in only, read-only
+		// bounded interactions on the start page. Fire-and-guarded — never
+		// changes this review's outcomes.
+		if (functionalBridge && !stopped()) {
+			try {
+				const opened = await browser.openPage(primary);
+				try {
+					await browser.goto(opened.page, session.targetUrl, opened.log, { quietMs: 1200 }).catch(() => {});
+					const functionalReport = await functionalBridge.captureFunctional({ page: opened.page, url: session.targetUrl }).catch(() => null);
+					if (domIntel && functionalReport) await domIntel.phaseCompleted('functional', functionalReport).catch(() => {});
+				} finally {
+					await opened.page?.close().catch(() => {});
+				}
+			} catch (error) {
+				console.warn('[founder-engine] functional cycle failed:', error?.message);
+			}
+		}
+
+		// Unified DOM interaction cycle (#25103 Phase 2): opt-in only, read-mode
+		// verb constraints (non-mutating only). Fire-and-guarded — never changes
+		// this review's outcomes.
+		if (interactionBridge && !stopped()) {
+			try {
+				const opened = await browser.openPage(primary);
+				try {
+					await browser.goto(opened.page, session.targetUrl, opened.log, { quietMs: 1200 }).catch(() => {});
+					const interactionReport = await interactionBridge.captureInteraction({ page: opened.page, url: session.targetUrl }).catch(() => null);
+					// #25136 Phase 3: stash the raw cycle report for the report
+					// surfaces (md/html/steps timeline). Honest failure committed
+					// like a report instead of a silent skip.
+					if (interactionReport) {
+						session.domIntelPhaseReports ??= {};
+						session.domIntelPhaseReports.interaction = session.domIntelPhaseReports.interaction ?? [];
+						session.domIntelPhaseReports.interaction.push(interactionReport);
+						try { void runStore.commit(session, 'interaction-report', { report: interactionReport }).catch(() => {}); } catch { /* best effort */ }
+					}
+					if (domIntel && interactionReport) await domIntel.phaseCompleted('interaction', interactionReport).catch(() => {});
+				} finally {
+					await opened.page?.close().catch(() => {});
+				}
+			} catch (error) {
+				console.warn('[founder-engine] interaction cycle failed:', error?.message);
+			}
+		}
+
+		// Dynamic DOM/SPA/animation cycle (Phase 8): opt-in only, fully
+		// passive on the start page. Fire-and-guarded — never changes this
+		// review's outcomes.
+		if (dynamicBridge && !stopped()) {
+			try {
+				const opened = await browser.openPage(primary);
+				try {
+					await browser.goto(opened.page, session.targetUrl, opened.log, { quietMs: 1200 }).catch(() => {});
+					const dynamicReport = await dynamicBridge.captureDynamic({ page: opened.page, url: session.targetUrl }).catch(() => null);
+					if (domIntel && dynamicReport) await domIntel.phaseCompleted('dynamic', dynamicReport).catch(() => {});
+				} finally {
+					await opened.page?.close().catch(() => {});
+				}
+			} catch (error) {
+				console.warn('[founder-engine] dynamic cycle failed:', error?.message);
+			}
+		}
+		// Runtime diagnostics cycle (DOM Intelligence Phase 9): opt-in only,
+		// fully passive on the start page. Fire-and-guarded.
+		if (runtimeBridge && !stopped()) {
+			try {
+				const opened = await browser.openPage(primary);
+				try {
+					await browser.goto(opened.page, session.targetUrl, opened.log, { quietMs: 1200 }).catch(() => {});
+					const runtimeReport = await runtimeBridge.captureRuntime({ page: opened.page, log: opened.log }).catch(() => null);
+					if (domIntel && runtimeReport) await domIntel.phaseCompleted('runtime', runtimeReport).catch(() => {});
+				} finally {
+					await opened.page?.close().catch(() => {});
+				}
+			} catch (error) {
+				console.warn('[founder-engine] runtime diagnostics cycle failed:', error?.message);
+			}
+		}
+		// Layout analysis cycle (DOM Intelligence Phase 5): opt-in only,
+		// read-only on the start page. Fire-and-guarded — never changes this
+		// review's outcomes.
+		if (layoutBridge && !stopped()) {
+			try {
+				const opened = await browser.openPage(primary);
+				try {
+					await browser.goto(opened.page, session.targetUrl, opened.log, { quietMs: 1200 }).catch(() => {});
+					const layoutReport = await layoutBridge.captureLayout({ page: opened.page, url: session.targetUrl }).catch(() => null);
+					if (domIntel && layoutReport) await domIntel.phaseCompleted('layout', layoutReport).catch(() => {});
+				} finally {
+					await opened.page?.close().catch(() => {});
+				}
+			} catch (error) {
+				console.warn('[founder-engine] layout cycle failed:', error?.message);
+			}
+		}
+
+		// Accessibility analysis cycle (DOM Intelligence Phase 6): opt-in
+		// only, read-only on the start page. Never changes this review's outcomes.
+		if (a11yBridge && !stopped()) {
+			try {
+				const opened = await browser.openPage(primary);
+				try {
+					await browser.goto(opened.page, session.targetUrl, opened.log, { quietMs: 1200 }).catch(() => {});
+					const a11yReport = await a11yBridge.captureAccessibility({ page: opened.page, url: session.targetUrl }).catch(() => null);
+					if (domIntel && a11yReport) await domIntel.phaseCompleted('accessibility', a11yReport).catch(() => {});
+				} finally {
+					await opened.page?.close().catch(() => {});
+				}
+			} catch (error) {
+				console.warn('[founder-engine] a11y cycle failed:', error?.message);
+			}
+		}
 		await say(`The site is up. I read ${plural(pageDossier.length, 'key page')}: ${pageDossier.slice(0, 8).map(page => `\`${pathOf(page.url)}\``).join(', ')}.${state.loginWall ? ' The start page is a sign-in screen.' : ''}`, { id: `founder-open-${state.startedAt}` });
 
 		// 2. The owner's brief: ask once when the launcher left goals and customer blank.
@@ -462,11 +707,43 @@ export async function runFounderEngine({ session, runStore, record, signal, env 
 		if (record) { record.qaAnswer = undefined; record.founderReply = undefined; }
 		if (['qa_credentials', 'founder_brief'].includes(session.pendingQuestion?.kind)) { session.pendingQuestion = undefined; try { await runStore.commit(session, 'question', { question: null }); } catch { /* best effort */ } }
 		await browse?.close?.().catch?.(() => {});
+		// DOM Intelligence Phase 11: stash phase reports before bridge disposal.
+		try {
+			session.domIntelPhaseReports = {
+				functional: functionalBridge?.reports?.() ?? [],
+				dynamic: dynamicBridge?.cycles?.() ?? [],
+				runtime: runtimeBridge?.cycles?.() ?? [],
+				layout: layoutBridge?.reports?.() ?? [],
+				a11y: a11yBridge?.reports?.() ?? [],
+				// #25136 Phase 3: preserve interaction cycles stashed mid-run.
+				interaction: session.domIntelPhaseReports?.interaction ?? (interactionBridge?.reports?.() ?? []),
+			};
+		} catch { /* best effort */ }
+		// Central orchestrator finish (Phase 12): aggregate + stash
+		// session.domIntelligence for the report section. Never blocks.
+		if (domIntel) await domIntel.finish({ cancelled: stopped() }).catch(() => {});
+		await functionalBridge?.dispose().catch(() => {});
+		await dynamicBridge?.dispose().catch(() => {});
+		await runtimeBridge?.dispose().catch(() => {});
+		await layoutBridge?.dispose().catch(() => {});
+		await a11yBridge?.dispose().catch(() => {});
 		await browser?.close().catch(() => {});
 	}
 
 	// 10. Report — always runs.
 	if (stopped()) limitation(state.phase, 'Stopped by the user before every step finished; the review covers the work completed until then.');
+	// DAE F13 (#24691): a budget-truncated review (stages skipped by time)
+	// gets an explicit time-budget limitation — the unified controller's
+	// continuation detector matches TIME-budget markers only.
+	// (#24692: predicate extracted to budgetReportReached so it is
+	// unit-testable without a >60s real run.)
+	// DAE F13 round-4 (reviewer WARN): the marker fires only when stages
+	// were ACTUALLY left unrun — a run whose stages all completed and whose
+	// budget merely expired during the report stage must not claim "stages
+	// were skipped" (that false positive cost a spurious no-op relaunch).
+	const unrunStages = stopped() ? [] : STAGES.filter(([id]) => id !== 'report' && (!state.phases[id] || state.phases[id].status === 'running')).map(([id]) => id);
+	const reachedReport = budgetReportReached({ started, budgetMs, pausedMs, stopped: stopped() }) && unrunStages.length > 0;
+	if (reachedReport) limitation(state.phase || 'journeys', 'Review stages were skipped because the run time budget ended; the report covers the work completed until then.', true);
 	for (const [id] of STAGES) if (id !== 'report' && (!state.phases[id] || state.phases[id].status === 'running')) state.phases[id] = { status: 'skipped', detail: stopped() ? 'Stopped by user' : 'Not reached' };
 	if (stopped() && session.status === 'awaiting_input') await runStore.setStatus(session, 'running', 'Publishing the review');
 	state.phase = 'report';
@@ -484,8 +761,19 @@ export async function runFounderEngine({ session, runStore, record, signal, env 
 		state.report = report;
 		state.finalizedAt = new Date(report.ts).toISOString();
 		const findings = founderFindings(session, report).map(item => redact(session.id, { id: randomUUID(), ts: Date.now(), engine: session.engine, status: 'open', statusTs: Date.now(), statusNote: '', ...item }));
-		session.findings = findings;
-		for (const finding of findings) { try { await runStore.commit(session, 'finding', { finding }); } catch { /* best effort */ } }
+		// Phase 3 (#25116): the a11y bridge's full-engine scan candidates are
+		// published as run findings through the SAME seam (QA candidate shape,
+		// a11y-fingerprint dedupe; founder runs never duplicate the QA path —
+		// the executor path only runs in QA mode).
+		const a11yCandidates = a11yBridge?.candidates?.() ?? [];
+		const a11yFindings = a11yCandidates.map(item => redact(session.id, {
+			id: randomUUID(), ts: Date.now(), engine: item.engine ?? session.engine, status: 'open', statusTs: Date.now(), statusNote: '',
+			source: item.source, detector: item.detector, category: item.category, severity: item.severity, confidence: item.confidence,
+			title: item.title, url: item.url, selector: item.selector, expected: item.expected, actual: item.actual, evidence: item.evidence,
+			fix: item.fix, steps: item.steps, artifactId: item.artifactId, fingerprint: item.fingerprint, data: item.data
+		}));
+		session.findings = [...findings, ...a11yFindings];
+		for (const finding of session.findings) { try { await runStore.commit(session, 'finding', { finding }); } catch { /* best effort */ } }
 		state.status = 'done';
 		state.phases.report = { status: 'done', detail: `${report.readiness ?? '—'}/100 · ${report.verdictLabel}`, startedAt: state.phases.report.startedAt, endedAt: Date.now() };
 		state.elapsedMs = Date.now() - started - pausedMs;

@@ -21,6 +21,16 @@ import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { resolveBrowserSupport, BROWSER_SUPPORT_STATUS } from './browserSupportResolution.js';
+import { normalizeDomModuleSelection, normalizeNetworkRuntimeSelection, normalizeEdgeDynSelection, normalizeBackendDbSelection, normalizeUiConsistencySelection } from '../public/qaScopeCatalog.js';
+import { normalizeCrossBrowserEngines } from '../public/crossBrowserLaunch.js';
+
+/** UCB-05 (#24464): honest null for absent/invalid selections; the array is
+ *  already route-validated — this is defense in depth (dedupe + cap). */
+function normalizeFanoutEnginesOrNull(value) {
+	if (value === undefined || value === null) return null;
+	const normalized = normalizeCrossBrowserEngines(value);
+	return normalized.length ? normalized : null;
+}
 
 /** Per-item status vocabulary — the honest set, persisted per item.
  * #15043 (B1): QUEUED = scheduled-for-execution (between PENDING and RUNNING);
@@ -299,7 +309,7 @@ export function createMatrixService(backend, { environments, runs, testCases } =
 	 * against the live services exactly as POST /api/sessions does, then stores
 	 * honest per-item states. Execution is started separately (start).
 	 */
-	async function create(input, { defaultsUsed = false, ownerUserId = null } = {}) {
+	async function create(input, { defaultsUsed = false, ownerUserId = null, role } = {}) {
 		requireServices();
 		const testCaseId = String(input?.testCaseId ?? '').trim();
 		// #15043 (B1): QA-start runs carry no test case — the shared workflow
@@ -350,8 +360,9 @@ export function createMatrixService(backend, { environments, runs, testCases } =
 		// #15043 (B1): QA-start runs (no testCaseId) skip the case lookup —
 		// the workflow is the kickoff text travelling on the run record.
 		const testCase = testCaseId
-			? await testCases.resolveForRun(testCaseId, null)
+			? await testCases.resolveForRun(testCaseId, null, {role})
 			: { caseNumber: null, title: 'QA run' };
+		if (testCase.generation && targetUrl !== testCase.sourceUrl) throw new MatrixValidationError('Use the reviewed case source URL.');
 		let items;
 		if (configurationEnvIds) {
 			// Launcher mode: pin each item to the EXACT requested configuration.
@@ -439,6 +450,40 @@ export function createMatrixService(backend, { environments, runs, testCases } =
 			selectedTests: input?.selectedTests ?? null,
 			securityAuthorization: input?.securityAuthorization ?? null,
 			scopeSelection: input?.scopeSelection ?? null,
+			// PROMPT A §11 (#22953): per-module DOM Intelligence selection —
+			// forwarded from the matrix launcher payload so matrix runs honor
+			// the user's module choice, same as the hybrid /api/sessions path.
+			domModuleSelection: normalizeDomModuleSelection(input?.domModuleSelection) ?? null,
+			// PHASE 10N (#24353): Network & Runtime subcategory selection —
+			// forwarded from the matrix launcher payload (same path as the
+			// hybrid /api/sessions route).
+			networkRuntimeSelection: normalizeNetworkRuntimeSelection(input?.networkRuntimeSelection) ?? null,
+			// PHASE 09 (#24366): Edge Dynamic DOM & Animation subcategory
+			// selection — forwarded from the matrix launcher payload (same
+			// path as networkRuntimeSelection).
+			edgeDynSelection: normalizeEdgeDynSelection(input?.edgeDynSelection) ?? null,
+			// UCB-08 (#24467): Backend & Database Validation subcategory
+			// selection — forwarded from the matrix launcher payload (same
+			// path as edgeDynSelection).
+			backendDbSelection: normalizeBackendDbSelection(input?.backendDbSelection) ?? null,
+			// UIC-01 (#24543): Cross-Page UI Consistency subcategory
+			// selection — forwarded from the matrix launcher payload (same
+			// path as backendDbSelection). The route applies the env gate.
+			uiConsistencySelection: normalizeUiConsistencySelection(input?.uiConsistencySelection) ?? null,
+			// UCB-10 (#24469): explicit API expectations — validated by the
+			// route; stored raw-but-bounded (the session store validates the
+			// shape again on every spawn).
+			apiExpectations: Array.isArray(input?.apiExpectations) ? input.apiExpectations.slice(0, 20) : null,
+			// PHASE 09 (#24367): run-level Edge Dynamic DOM options —
+			// clamped passthrough (the session store clamps again).
+			edgeDynRunOptions: input?.edgeDynRunOptions ?? null,
+			// #24513 P2: run-level Network & Runtime options — clamped
+			// passthrough (the session store clamps again).
+			networkRuntimeRunOptions: input?.networkRuntimeRunOptions ?? null,
+			// UCB-05 (#24464): per-run cross-browser fan-out engines —
+			// normalized array (validated by the route; normalized again
+			// here for defense in depth), forwarded to every item session.
+			crossBrowserEngines: normalizeFanoutEnginesOrNull(input?.crossBrowserEngines),
 			status: 'pending',
 			defaultsUsed,
 			defaultsSnapshot,
@@ -479,6 +524,33 @@ export function createMatrixService(backend, { environments, runs, testCases } =
 			selectedTests: input?.selectedTests ?? null,
 			securityAuthorization: input?.securityAuthorization ?? null,
 			scopeSelection: input?.scopeSelection ?? null,
+			// PROMPT A §11 (#22953): per-module DOM Intelligence selection on
+			// parent runs (carried to batches via the same input passthrough).
+			domModuleSelection: normalizeDomModuleSelection(input?.domModuleSelection) ?? null,
+			// PHASE 10N (#24353): Network & Runtime subcategory selection on
+			// parent runs (same input passthrough as domModuleSelection).
+			networkRuntimeSelection: normalizeNetworkRuntimeSelection(input?.networkRuntimeSelection) ?? null,
+			// PHASE 09 (#24366): Edge Dynamic DOM & Animation subcategory
+			// selection on parent runs (same input passthrough).
+			edgeDynSelection: normalizeEdgeDynSelection(input?.edgeDynSelection) ?? null,
+			// UCB-08 (#24467): Backend & Database Validation subcategory
+			// selection on parent runs (same input passthrough).
+			backendDbSelection: normalizeBackendDbSelection(input?.backendDbSelection) ?? null,
+			// UIC-01 (#24543): Cross-Page UI Consistency subcategory
+			// selection on parent runs (same input passthrough).
+			uiConsistencySelection: normalizeUiConsistencySelection(input?.uiConsistencySelection) ?? null,
+			// UCB-10 (#24469): explicit API expectations on parent runs (same
+			// input passthrough).
+			apiExpectations: Array.isArray(input?.apiExpectations) ? input.apiExpectations.slice(0, 20) : null,
+			// PHASE 09 (#24367): run-level Edge Dynamic DOM options on parent
+			// runs (same input passthrough).
+			edgeDynRunOptions: input?.edgeDynRunOptions ?? null,
+			// #24513 P2: run-level Network & Runtime options on parent runs
+			// (same input passthrough).
+			networkRuntimeRunOptions: input?.networkRuntimeRunOptions ?? null,
+			// UCB-05 (#24464): per-run cross-browser fan-out engines on parent
+			// runs (same input passthrough).
+			crossBrowserEngines: normalizeFanoutEnginesOrNull(input?.crossBrowserEngines),
 			status: 'pending',
 			totalPlanned: Number(input?.totalPlanned ?? 0) || 0,
 			batchIds: [],

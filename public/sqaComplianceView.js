@@ -434,8 +434,7 @@ function renderLimitations(session, doc) {
 }
 
 /** The whole SQA tab (also used for the report tab once the run is finished). */
-export function renderComplianceView(session, actions = {}, doc = document) {
-	const root = node(doc, 'div', 'cmp-compliance');
+export function renderComplianceView(session, actions = {}, doc = document) {	const root = node(doc, 'div', 'cmp-compliance');
 	if (!isSqaComplianceRun(session)) {
 		root.append(renderLegacySqaNotice(session, doc));
 		return root;
@@ -444,11 +443,34 @@ export function renderComplianceView(session, actions = {}, doc = document) {
 	// Progress matters while testing; a finished report leads with its results.
 	if (!session.report) root.append(renderProgress(session, doc));
 	root.append(renderProduct(session, doc), renderFrameworks(session, doc), renderRequirements(session, doc, actions), renderEvidence(session, doc, actions));
+	// Phase 6 (#25220): the bridge's accessibility scans, when the run has
+	// them on record — additive; runs without scans render nothing. Loaded
+	// via renderComplianceViewAsync (below); the sync path leaves the mount
+	// point in place with dataset state for the async fill.
+	const a11yMount = node(doc, 'div', 'a11y-scans-mount');
+	a11yMount.dataset.sessionId = session.id ?? '';
+	root.append(a11yMount);
 	const limitations = renderLimitations(session, doc);
 	if (limitations) root.append(limitations);
 	root.append(renderSources(session, doc));
 	root.append(node(doc, 'p', 'cmp-disclaimer', session.report?.disclaimer ?? 'An automated compliance-readiness assessment of the publicly observable product. It is not legal advice, an audit opinion or a certification.'));
 	return root;
+}
+
+/**
+ * Phase 6 (#25220): fills the a11y mount point renderComplianceView left on
+ * the root. Async by design — the view is synchronous; the scans fetch rides
+ * after paint. Failures/no-scans leave the mount empty (honest absence).
+ * The app.js caller invokes this after appending the view to the DOM.
+ */
+export async function fillA11yScans(root, fetchImpl = globalThis.fetch) {
+	const mount = root?.querySelector?.('.a11y-scans-mount');
+	if (!mount || !mount.dataset?.sessionId) return undefined;
+	const { loadA11yScans, appendA11yScansSection } = await import('./a11yScansSection.js');
+	const data = await loadA11yScans(fetchImpl, mount.dataset.sessionId);
+	const section = appendA11yScansSection(mount.ownerDocument ?? document, data, { sessionId: mount.dataset.sessionId });
+	if (section) mount.append(section);
+	return section;
 }
 
 /** Runs made by the retired SQA workflow stay listed and readable as plain transcripts. */

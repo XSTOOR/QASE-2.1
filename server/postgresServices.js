@@ -7,7 +7,10 @@ import { isEngineId } from './browserEngines.js';
 import { aggregateSessionFindings, applyStatusTiming, setFindingStatus, timingForEvent, markReportPhase, markExecutionStarted } from './store.js';
 import { invalidTransition, recordLifecyclePhase } from './runLifecycle.js';
 import { createPostgresFeedbackRepository } from './postgres/feedbackRepository.js';
-import { normalizeQaScopeSelection } from '../public/qaScopeCatalog.js';
+import { normalizeQaScopeSelection, normalizeDomModuleSelection, normalizeNetworkRuntimeSelection, normalizeEdgeDynSelection, normalizeBackendDbSelection, normalizeUiConsistencySelection } from '../public/qaScopeCatalog.js';
+import { normalizeBrowserChannelSelection } from './qa/browserChannelSelection.js';
+import { resolveEdgeDynRunOptions } from './edgeDyn/runner.js';
+import { resolveNetworkRuntimeRunOptions } from './networkRuntime/scope.js';
 
 function clone(value) {
 	return structuredClone(value);
@@ -56,6 +59,25 @@ function createSession(title, now, options = {}) {
 		testCaseId: options.testCaseId,
 		/** #14633 (NI02 Phase 1): matrix run that spawned this session, if any. */
 		matrixRunId: options.matrixRunId,
+		/** Admin control plane (Phase 5): origin run of a retry replay, if any. */
+		retriedFromRunId: typeof options.retriedFromRunId === 'string' ? options.retriedFromRunId : undefined,
+		/** P13-2 (#24990): Edge release channel pin (parity with the local store). */
+		browserChannel: normalizeBrowserChannelSelection(options.browserChannel, { engine: options.engine }),
+		/** QA scope selection (parity with the local store's createSession). */
+		scopeSelection: normalizeQaScopeSelection(options.scopeSelection) ?? undefined,
+		/** Per-module DOM Intelligence selection (parity with the local store). */
+		domModuleSelection: normalizeDomModuleSelection(options.domModuleSelection) ?? undefined,
+		/** PHASE 10N (#24353): Network & Runtime subcategory selection (parity with the local store). */
+		networkRuntimeSelection: normalizeNetworkRuntimeSelection(options.networkRuntimeSelection) ?? undefined,
+		/** PHASE 09 (#24366): Edge Dynamic DOM & Animation subcategory selection (parity with the local store). */
+		edgeDynSelection: normalizeEdgeDynSelection(options.edgeDynSelection) ?? undefined,
+		backendDbSelection: normalizeBackendDbSelection(options.backendDbSelection) ?? undefined,
+		/** UIC-01 (#24543): Cross-Page UI Consistency subcategory selection (parity with the local store). */
+		uiConsistencySelection: normalizeUiConsistencySelection(options.uiConsistencySelection) ?? undefined,
+		/** PHASE 09 (#24367): Edge Dynamic DOM run-level options, clamped (parity with the local store). */
+		edgeDynRunOptions: options.edgeDynRunOptions ? resolveEdgeDynRunOptions(options.edgeDynRunOptions).clamped : undefined,
+		/** #24513 P2: Network & Runtime run-level options, clamped (parity with the local store). */
+		networkRuntimeRunOptions: resolveNetworkRuntimeRunOptions(options.networkRuntimeRunOptions) ?? undefined,
 		ownerUserId: options.ownerUserId ?? currentRequestActor()?.actorUserId ?? options.tenantContext?.actorUserId
 	};
 	if (options.drytisIntegration !== undefined) {
@@ -74,6 +96,8 @@ function summary(session) {
 		engine: isEngineId(session.engine) ? session.engine : 'chromium',
 		device: isDeviceId(session.device) ? session.device : DEFAULT_DEVICE_ID,
 		deviceLandscape: session.deviceLandscape === true,
+		/** P13-2 (#24990): Edge channel pin (omitted for legacy/other runs). */
+		...(typeof session.browserChannel === 'string' && session.browserChannel ? { browserChannel: session.browserChannel } : {}),
 		createdAt: session.createdAt,
 		updatedAt: session.updatedAt,
 		startedAt: session.startedAt,
@@ -499,6 +523,31 @@ export function createPostgresApplicationServices({
 			ownerUserId: options?.ownerUserId ?? currentRequestActor()?.actorUserId ?? tenantContext?.actorUserId
 		});
 	},
+	/**
+	 * Phase 11 B (#21821): cross-run occurrence append, mirroring the local
+	 * store's linkOccurrence. The original finding's record (in its own run's
+	 * aggregate) gains the occurrence; the original row is never deleted or
+	 * rewritten. Persisted through the same queued event log.
+	 */
+	async linkOccurrence(currentSession, newFinding, originalRef, occurrence) {
+		if (!originalRef?.id) return undefined;
+		const target = originalRef.runId && originalRef.runId !== currentSession.id
+			? await runStore.getAny(originalRef.runId).catch(() => sessions.get(originalRef.runId))
+			: currentSession;
+		if (!target?.findings) return undefined;
+		const stored = target.findings.find(item => item.id === originalRef.id);
+		if (!stored) return undefined;
+		stored.occurrences = [...(Array.isArray(stored.occurrences) ? stored.occurrences : []), occurrence].slice(-50);
+		stored.occurrenceCount = (stored.occurrenceCount ?? 1) + 1;
+		if (target === currentSession) await commit(target, 'finding_occurrence', { findingId: stored.id, occurrence });
+		else {
+			// The original lives in another run: persist through its own queue
+			// when loaded, else the new finding's dedupe metadata carries the link.
+			const queued = queues.has(target.id) ? await enqueue(target.id, () => repository.save(target, { expectedVersion: versions.get(target.id), ...eventActor('session', {}, tenantContext) })).catch(() => undefined) : undefined;
+			publish(target, 'finding_occurrence', { findingId: stored.id, occurrence });
+		}
+		return stored;
+	},
 	markReportPhase(session, phase) {
 		markReportPhase(session, phase);
 	},
@@ -575,6 +624,7 @@ export function createPostgresApplicationServices({
 	const services = createRuntimeApplicationServices(runStore, {
 		auth,
 		deviceRuntime,
+		tenantContext,
 		feedbackStore: feedbackRepository ?? createPostgresFeedbackRepository({ pool: repository.pool ?? repository, tenantContext })
 	});
 	services.tenantContext = tenantContext;

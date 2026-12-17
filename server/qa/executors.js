@@ -664,4 +664,317 @@ async function darkMode(ctx, scenario, { auditPage }) {
 	return { candidates, tested: scenario.targets.length, evidence, inconclusive };
 }
 
-export const EXECUTORS = { keyboard, history, persistence, offline, slow_network: slowNetwork, performance, memory, storage, seo, pwa, i18n, media, permissions, websocket, authz, roles, search, dark_mode: darkMode };
+
+/** Accessibility (Phase 6): full a11y engine scan — AX tree + static checks + axe + keyboard/focus, deduped, classified, WCAG-mapped. */
+async function accessibility(ctx, scenario) {
+	const { createAccessibilityEngine } = await import('./accessibility/engine.js');
+	const projectId = ctx.a11yProjectId ?? '';
+	const runId = ctx.a11yRunId ?? '';
+	// Persist each scan's audit record as a JSON artifact per project/run/
+	// page/step (Ticket 7 / Req 11). The engine invokes persistScan only for
+	// performed scans — skipped ones return before it, so the skip reason
+	// lives in evidence, never as a fake audit artifact. When the shared
+	// artifact cap is exhausted the record is dropped and we say so in
+	// evidence (never silently).
+	const persistScan = ctx.saveArtifact ? async scan => {
+		const name = `a11y-${String(scan.stepId ?? 'step').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 60)}-${scan.scanId}.json`;
+		const artifactId = await ctx.saveArtifact(JSON.stringify(scan.report ?? scan, null, 2), name, `Accessibility audit ${scan.scanId} on ${pathOf(scan.url)}: ${scan.status}`);
+		if (!artifactId) cappedArtifacts++;
+		return artifactId;
+	} : null;
+	// Phase 07.B (migration 053): postgres scan persistence. When the run
+	// store exposes the tenant-scoped repository, each completed scan is
+	// ALSO persisted as qa_accessibility_scans + qa_accessibility_findings
+	// rows (dedupe fingerprint per finding, comparison summary on the scan).
+	// Local mode keeps the artifact path only — comparison stays honest
+	// (no postgres rows, no invented present/resolved data).
+	const repository = ctx.a11yRepository ?? null;
+	// Phase 07.D: per-finding screenshots — capped (default 5 per run,
+	// QASE_A11Y_MAX_FINDING_SHOTS bounded 0–25). One screenshot per scan
+	// showing the page state the findings were observed on; every finding's
+	// data.screenshotArtifactId references the artifact of its scan. Capped
+	// honestly: findings beyond the cap carry no screenshot and the report
+	// says so (evidence line) — never a fabricated or reused image.
+	const maxFindingShots = (() => {
+		const raw = Number(process.env.QASE_A11Y_MAX_FINDING_SHOTS);
+		if (!Number.isFinite(raw)) return 5;
+		return Math.max(0, Math.min(25, Math.floor(raw)));
+	})();
+	let findingShotsUsed = 0;
+	const engine = createAccessibilityEngine({
+		cdp: ctx.browser.cdp ?? null,
+		projectId,
+		runId,
+		env: process.env,
+		persistScan
+	});
+	const candidates = [];
+	const evidence = [];
+	let tested = 0;
+	let skipped = 0;
+	let cappedArtifacts = 0;
+	for (const url of scenario.targets) {
+		if (!timeLeft(ctx)) break;
+		await withPage(ctx, url, {}, async page => {
+			const scan = await engine.scan(page, { url, stepId: scenario.id });
+			tested += scan.tested ?? 0;
+			if (scan.status === 'skipped') {
+				skipped++;
+				evidence.push(`Accessibility scan skipped on ${pathOf(url)}: ${scan.reason ?? 'unknown reason'} — recorded, never silent.`);
+				return;
+			}
+			// Phase 07.D: per-finding screenshot — one page-state shot per
+			// scan while the budget lasts. Every finding of THIS scan gets
+			// data.screenshotArtifactId pointing at it; the shot shows the
+			// page as scanned (annotating individual elements is not possible
+			// without re-render, so the scan-level shot + element selectors
+			// in the report are the evidence pair). Cap + honest reason.
+			let scanShotArtifactId = null;
+			const scanFindings = scan.findings ?? [];
+			if (ctx.save && maxFindingShots > 0 && findingShotsUsed < maxFindingShots && scanFindings.length > 0) {
+				const shotBytes = await page.screenshot({ type: 'jpeg', quality: 60 }).catch(() => undefined);
+				if (shotBytes) {
+					scanShotArtifactId = await ctx.save(shotBytes, `Accessibility scan ${scan.scanId} on ${pathOf(url)}: ${scanFindings.length} finding(s) page state`);
+					if (scanShotArtifactId) {
+						findingShotsUsed++;
+						for (const finding of scanFindings) {
+							if (finding?.data) finding.data.screenshotArtifactId = scanShotArtifactId;
+						}
+					}
+				}
+			}
+			if (scanFindings.length > 0 && !scanShotArtifactId) {
+				evidence.push(`${scanFindings.length} a11y finding(s) on ${pathOf(url)} without a per-finding screenshot (cap ${maxFindingShots} reached or capture failed) — element selectors and DOM evidence remain in the audit record.`);
+			}
+			// Phase 07.B: postgres persistence (migration 053) for every
+			// performed scan. Failure degrades to evidence honesty — the
+			// scan still counts, it is just not stored.
+			if (repository?.persistAccessibilityScan) {
+				try {
+					const persistedScan = await repository.persistAccessibilityScan({
+						runId,
+						payload: {
+							scanId: scan.scanId,
+							url,
+							stepId: scenario.id,
+							scanStatus: scan.status,
+							axeVersion: scan.checks?.axe?.axeVersion ?? scan.report?.axeVersion ?? null,
+							ruleTags: scan.ruleTags ?? [],
+							browserEngine: scan.browserEngine ?? null,
+							counts: scan.report?.counts ?? {},
+							comparison: scan.comparison ?? {},
+							reasons: scan.report?.reasons ?? [],
+							durationMs: scan.durationMs ?? 0,
+							timestamp: scan.report?.timestamp ?? new Date().toISOString(),
+							findings: scan.findings ?? [],
+							report: scan.report ?? null,
+						},
+					});
+					if (persistedScan?.inserted) {
+						evidence.push(`a11y scan ${scan.scanId} persisted to postgres: ${persistedScan.findings ?? 0} finding row(s), comparison ${persistedScan.comparison?.firstSeen ?? 0} first seen / ${persistedScan.comparison?.duplicates ?? 0} repeated.`);
+					} else if (persistedScan?.inserted === 0) {
+						evidence.push(`a11y scan ${scan.scanId} was already persisted (duplicate scanId, no second row).`);
+					}
+				} catch (persistError) {
+					evidence.push(`a11y scan ${scan.scanId} could not be persisted to postgres: ${String(persistError?.message ?? persistError).slice(0, 160)} — findings remain in this report.`);
+				}
+			}
+			// Phase 4 (#25127): local-mode surface. The QA executor's scans
+			// were only visible as JSON artifacts + postgres rows — the local
+			// a11y-analysis API read session activities/keys that nothing
+			// wrote. Hook present → the scan rides the session's activity
+			// stream (accessibility-analysis), projected to the fields the
+			// public scan shape reads. Best effort: a reporting failure never
+			// fails the scan itself.
+			if (typeof ctx.onA11yScan === 'function') {
+				try {
+					ctx.onA11yScan({
+						scanId: scan.scanId,
+						url,
+						stepId: scenario.id,
+						scanStatus: scan.status,
+						axeVersion: scan.checks?.axe?.axeVersion ?? scan.report?.axeVersion ?? null,
+						ruleTags: scan.ruleTags ?? [],
+						browserEngine: scan.browserEngine ?? null,
+						counts: scan.report?.counts ?? {},
+						comparison: scan.comparison ?? {},
+						reasons: scan.report?.reasons ?? [],
+						durationMs: scan.durationMs ?? 0,
+						timestamp: scan.report?.timestamp ?? new Date().toISOString(),
+						findings: scan.findings ?? [],
+						report: { violations: scan.report?.violations ?? null },
+					});
+				} catch { /* best effort — the scan result stands on its own */ }
+			}
+			// candidate() normalizes + computes the QA fingerprint (keyed on
+			// data.key = the engine's a11y fingerprint, selector excluded via
+			// data.ignoreSelector) — WITHOUT this wrap, mergeCandidates would
+			// collapse every a11y finding into a single bug report.
+			candidates.push(...scan.candidates.map(item => candidate(item)));
+			const counts = scan.report?.violations ?? {};
+			evidence.push(`a11y scan on ${pathOf(url)}: ${scan.status}, ${scan.findings?.length ?? 0} finding(s) (${counts.verifiedViolations ?? 0} verified, ${counts.potentialViolations ?? 0} potential), ${scan.durationMs}ms.`);
+			if (scan.status !== 'completed') {
+				evidence.push(`a11y scan on ${pathOf(url)} NOT completed: ${scan.reason ?? 'partial'} — not reported as successful.`);
+			}
+		});
+	}
+	if (cappedArtifacts > 0) {
+		evidence.push(`${cappedArtifacts} accessibility audit record(s) could not be persisted — the run's artifact limit is full. Findings remain in this report.`);
+	}
+	return {
+		candidates,
+		tested,
+		evidence,
+		notApplicable: tested + skipped === 0 ? 'No pages could be scanned for accessibility.' : undefined
+	};
+}
+
+/**
+ * Phase 12 unified DOM Engine (T2): one orchestrator unit over the run's
+ * core pages. Mirrors the accessibility executor's shape — dynamic import,
+ * per-target withPage, candidates wrapped through candidate(), JSON audit
+ * artifact via ctx.saveArtifact, honest non-completion evidence.
+ *
+ * DEFAULT OFF: the planner only creates a dom_engine scenario when the
+ * session opted in (session.domEngine, T5: coverage selection), so this
+ * executor is dead code for every run without the opt-in.
+ *
+ * Single browser: the orchestrator context receives ctx.browser — the SAME
+ * browser, context and page the QA run already opened. No second instance,
+ * existing authentication/cookies preserved.
+ */
+async function domEngine(ctx, scenario) {
+	const { createDomEngineOrchestrator, createSharedResults, DOM_MODULE_STATUSES } = await import('./dom/orchestrator.js');
+	const { domModulesFor } = await import('./dom/modules.js');
+	const { domAuditRecord, persistDomAudit, degradedStatus } = await import('./dom/artifacts.js');
+	const { resolveDomFlags, applyModuleSubset } = await import('./dom/flags.js');
+	// T7 settings: validated QASE_DOM_* knobs. Invalid values already fell
+	// back to documented defaults with a warning — surfaced in evidence, so
+	// a bad knob degrades the run's configuration, never silently.
+	const { flags, warnings } = resolveDomFlags(ctx.env ?? {});
+	// QASE_DOM_ENABLED=false is a hard kill switch for coverage-enabled runs
+	// (it cannot force the engine ON — coverage honesty contract, T5).
+	if (flags.enabled === false) {
+		return { candidates: [], tested: 0, evidence: [...(ctx.domCoverageReasons ?? []).map(r => `DOM Engine coverage: ${r}`), ...warnings.map(w => `DOM Engine setting: ${w}`), 'DOM Engine disabled by QASE_DOM_ENABLED=false — no modules ran (skipped, not silent).'], notApplicable: true };
+	}
+	// T6 live progress: the orchestrator's activity sink (real transitions
+	// only — initializing/running/terminal) forwards to the engine-provided
+	// domModuleEvent (activityLog.note → runStore.addActivity → SSE). Bounded
+	// by the validated flags cap so pathological module counts cannot flood
+	// the feed.
+	let domEvents = 0;
+	let domEventUrl = '';
+	const activity = (name, extra = {}) => {
+		if (typeof ctx.domModuleEvent !== 'function' || domEvents >= flags.maxEvents) return;
+		domEvents++;
+		const match = /^dom:([^:]+):(.+)$/.exec(name ?? '');
+		if (match) ctx.domModuleEvent(match[1], match[2], { reason: extra.reason, url: domEventUrl });
+	};
+	const orchestrator = createDomEngineOrchestrator({ activity });
+	const candidates = [];
+	const evidence = [];
+	let tested = 0;
+	// Validated-knob warnings (T7): invalid env values fell back to defaults
+	// — surfaced here, so a bad knob degrades the run's configuration, never
+	// silently.
+	for (const warning of warnings) evidence.push(`DOM Engine setting: ${warning}`);
+	// Coverage reasons (T5): why the DOM Engine is on and which modules the
+	// selection justifies — surfaced once per scenario, never silent.
+	if (Array.isArray(ctx.domCoverageReasons) && ctx.domCoverageReasons.length) {
+		for (const reason of ctx.domCoverageReasons) evidence.push(`DOM Engine coverage: ${reason}`);
+	}
+	// T7: QASE_DOM_MODULE_IDS narrows the coverage-derived module set (can
+	// only narrow, never widen). Warnings surfaced in evidence. A coverage
+	// object without moduleIds = full registry; narrowing against the KNOWN
+	// registry ids, not against a missing list.
+	const coverageIds = Array.isArray(ctx.domCoverage?.moduleIds) ? ctx.domCoverage.moduleIds : ['snapshot', 'css_layout'];
+	const subset = applyModuleSubset(coverageIds, flags);
+	for (const warning of subset.warnings) evidence.push(`DOM Engine setting: ${warning}`);
+	for (const url of scenario.targets) {
+		if (!timeLeft(ctx)) break;
+		domEventUrl = url;
+		await withPage(ctx, url, {}, async page => {
+			const context = {
+				browser: ctx.browser,
+				page,
+				profile: ctx.profile,
+				// T7 per-module soft timeout: Promise.race wrapper injected as
+				// runModule — the orchestrator calls it instead of the raw
+				// module.run. A module exceeding the timeout resolves as a
+				// skipped module with a time-budget reason (never killed
+				// mid-write; the losing promise is abandoned, not cancelled).
+				runModule: undefined,
+				// session identity for association: the QA run id (a11yRunId is
+				// the engine's session id) and the honest project id (empty on
+				// standalone runs, never invented).
+				session: { id: ctx.a11yRunId ?? '', projectId: ctx.a11yProjectId ?? '' },
+				url,
+				deadline: ctx.deadline,
+				signal: ctx.signal,
+				shared: createSharedResults(),
+				saveArtifact: ctx.saveArtifact ?? null,
+				candidate: item => candidate(item),
+				// DOM coverage selection (T5: moduleIds derived from
+				// scopeSelection, narrowed by QASE_DOM_MODULE_IDS in T7; tests
+				// inject a module list instead of mutating the registry).
+				// `domCoverage: {}` (no moduleIds key) means the full registry
+				// (domModulesFor contract) — the flag subset only narrows when
+				// it actually restricts the registry set.
+				coverage: flags.moduleIds && subset.moduleIds.length && subset.moduleIds.length < coverageIds.length
+					? { moduleIds: subset.moduleIds }
+					: (ctx.domCoverage ?? {})
+			};
+			// T7 per-module soft timeout (validated flags). Enforced with a
+			// Promise.race wrapper the orchestrator calls instead of the raw
+			// module.run. A module exceeding the budget resolves as skipped
+			// with a time-budget reason — never killed mid-write; the losing
+			// promise is abandoned, not cancelled.
+			context.runModule = module => {
+				const ms = flags.timeoutMs;
+				return Promise.race([
+					module.run(context),
+					new Promise(resolve => { const timer = setTimeout(() => resolve({ status: 'skipped', reason: `module exceeded the ${ms}ms QASE_DOM_TIMEOUT_MS budget` }), ms); if (typeof timer.unref === 'function') timer.unref(); })
+				]);
+			};
+			context.moduleTimeoutMs = flags.timeoutMs;
+			const modules = domModulesFor(context.coverage);
+			const result = await orchestrator.run(modules, context);
+			tested++;
+			// Persist the orchestrator's audit record (T6: durable association
+			// + orphan prevention + honest degradation). domAuditRecord returns
+			// null when the result has nothing to persist (invalid result, or
+			// the empty/skipped run) — nothing is written, the evidence notes it.
+			const record = domAuditRecord({ runId: ctx.a11yRunId ?? '', projectId: ctx.a11yProjectId ?? '', scenarioId: scenario.id, url, result });
+			let reported = { status: result.status };
+			if (ctx.saveArtifact && record) {
+				const outcome = await persistDomAudit(ctx, record, scenario.id);
+				reported = degradedStatus(result, outcome);
+				// T9/T10: hand the PERSISTED record (+ artifact id) back to the
+				// engine so publish builds the summary from what was stored.
+				if (typeof ctx.onDomAudit === 'function' && outcome.artifactId) {
+					try { ctx.onDomAudit(record, outcome.artifactId); } catch { /* reporting is best effort */ }
+				}
+				if (outcome.error) evidence.push(`DOM Engine audit record for ${pathOf(url)} could not be persisted — ${outcome.error}. Statuses remain in evidence; the page run is reported as ${reported.status}.`);
+				if (outcome.artifactId && typeof ctx.domModuleEvent === 'function') ctx.domModuleEvent('audit', 'recorded', { reason: `artifact ${outcome.artifactId}` });
+			}
+			// candidate() wrap (same contract as accessibility): computes the QA
+			// fingerprint so mergeCandidates keeps DISTINCT DOM defects apart.
+			candidates.push(...result.candidates.map(item => candidate(item)));
+			const statuses = Object.values(result.modules ?? {});
+			const counts = Object.fromEntries(DOM_MODULE_STATUSES.map(s => [s, statuses.filter(v => v === s).length]));
+			evidence.push(`DOM Engine on ${pathOf(url)}: ${reported.status}; modules — completed ${counts.completed ?? 0}, partially ${counts['partially-completed'] ?? 0}, failed ${counts.failed ?? 0}, skipped ${counts.skipped ?? 0}, cancelled ${counts.cancelled ?? 0}.`);
+			for (const [id, status] of Object.entries(result.modules ?? {})) {
+				if (status !== 'completed') evidence.push(`DOM module ${id} on ${pathOf(url)} NOT completed (${status}): ${result.reasons?.[id] ?? 'no reason recorded'} — not reported as successful.`);
+			}
+		});
+	}
+	return {
+		candidates,
+		tested,
+		evidence,
+		notApplicable: tested === 0 ? 'No pages could be processed by the DOM Engine.' : undefined
+	};
+}
+
+
+export const EXECUTORS = { keyboard, history, persistence, offline, slow_network: slowNetwork, performance, memory, storage, seo, pwa, i18n, media, permissions, websocket, authz, roles, search, dark_mode: darkMode, accessibility, dom_engine: domEngine };

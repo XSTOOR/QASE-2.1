@@ -222,3 +222,100 @@ test('steps round-trip through the row mapper with string or parsed steps', () =
 	// Guard the contract here: stringified steps must be JSON-parseable.
 	assert.deepEqual(JSON.parse(CASE_ROW.steps), ['Open cart', 'Pay']);
 });
+
+// ---------------------------------------------------------------------------
+// P13-4 (#24992, migration 088) · generation-context columns
+// ---------------------------------------------------------------------------
+test('P13-4: INSERT carries browser_channel/browser_version/dom_module/generation_source', async () => {
+	const pool = scriptedPool(({ text }) => {
+		if (text.startsWith('INSERT INTO test_cases')) {
+			return { rows: [{ ...CASE_ROW, case_number: 'TC-0006', browser_channel: 'beta', browser_version: '142.0.3595.94', dom_module: 'login-form', generation_source: 'dom' }], rowCount: 1 };
+		}
+		return { rows: [] };
+	});
+	const repository = createPostgresTestCaseRepository(pool, { tenantContext: TENANT });
+	const row = await repository.create(TENANT, {
+		title: 'Edge case', steps: [], tags: [], environmentIds: [],
+		source: 'auto', browserChannel: 'beta', browserVersion: '142.0.3595.94',
+		domModule: 'login-form', generationSource: 'dom',
+	});
+	assert.equal(row.browser_channel, 'beta');
+	const insert = pool._calls.find((call) => call.text.startsWith('INSERT INTO test_cases'));
+	assert.match(insert.text, /browser_channel, browser_version, dom_module, generation_source/);
+	assert.equal(insert.params.find((p) => p === 'beta'), 'beta');
+	assert.equal(insert.params.find((p) => p === '142.0.3595.94'), '142.0.3595.94');
+	assert.equal(insert.params.find((p) => p === 'login-form'), 'login-form');
+	assert.equal(insert.params.find((p) => p === 'dom'), 'dom');
+});
+
+test('P13-4: manual INSERT leaves the four columns null', async () => {
+	const pool = scriptedPool(({ text }) => {
+		if (text.startsWith('INSERT INTO test_cases')) return { rows: [{ ...CASE_ROW }], rowCount: 1 };
+		return { rows: [] };
+	});
+	const repository = createPostgresTestCaseRepository(pool, { tenantContext: TENANT });
+	await repository.create(TENANT, { title: 'Manual', steps: [], tags: [], environmentIds: [] });
+	const insert = pool._calls.find((call) => call.text.startsWith('INSERT INTO test_cases'));
+	const tail = insert.params.slice(-4);
+	assert.deepEqual(tail, [null, null, null, null]);
+});
+
+test('P13-4: list filters include the generation-context dimensions', async () => {
+	const pool = scriptedPool(({ text }) => (text.startsWith('SELECT * FROM test_cases') ? { rows: [] } : { rows: [] }));
+	const repository = createPostgresTestCaseRepository(pool, { tenantContext: TENANT });
+	await repository.list(TENANT, { browserChannel: 'beta', domModule: 'login-form', generationSource: 'dom' });
+	const select = pool._calls.find((call) => call.text.startsWith('SELECT * FROM test_cases'));
+	assert.match(select.text, /browser_channel = \$\d+/);
+	assert.match(select.text, /dom_module = \$\d+/);
+	assert.match(select.text, /generation_source = \$\d+/);
+	assert.ok(select.params.includes('beta'));
+	assert.ok(select.params.includes('login-form'));
+	assert.ok(select.params.includes('dom'));
+});
+
+test('P13-4: UPDATE accepts the four generation-context assignments', async () => {
+	const pool = scriptedPool(({ text }) => {
+		if (text.startsWith('UPDATE test_cases')) return { rows: [{ ...CASE_ROW, browser_channel: 'dev' }], rowCount: 1 };
+		return { rows: [] };
+	});
+	const repository = createPostgresTestCaseRepository(pool, { tenantContext: TENANT });
+	await repository.update(TENANT, 'TC-0001', { browserChannel: 'dev', browserVersion: '143.0', domModule: 'nav', generationSource: 'a11y-finding' });
+	const update = pool._calls.find((call) => call.text.startsWith('UPDATE test_cases'));
+	assert.match(update.text, /browser_channel = \$\d+/);
+	assert.match(update.text, /browser_version = \$\d+/);
+	assert.match(update.text, /dom_module = \$\d+/);
+	assert.match(update.text, /generation_source = \$\d+/);
+	assert.ok(update.params.includes('dev'));
+	assert.ok(update.params.includes('143.0'));
+	assert.ok(update.params.includes('nav'));
+	assert.ok(update.params.includes('a11y-finding'));
+});
+
+test('P13-4: rowToTestCase projects the generation-context columns (snake_case + camelCase)', async () => {
+	const pool = scriptedPool(({ text }) => (text.startsWith('SELECT * FROM test_cases') ? { rows: [{ ...CASE_ROW_PARSED, browser_channel: 'canary', browser_version: '144.0', dom_module: 'edge-dynamic', generation_source: 'ai-inference' }] } : { rows: [] }));
+	const repository = createPostgresTestCaseRepository(pool, { tenantContext: TENANT });
+	const service = createTestCaseService(repository, { environments: null, tenantContext: TENANT });
+	const record = await service.get('TC-0001');
+	assert.equal(record.browserChannel, 'canary');
+	assert.equal(record.browserVersion, '144.0');
+	assert.equal(record.domModule, 'edge-dynamic');
+	assert.equal(record.generationSource, 'ai-inference');
+});
+
+test('P13-4: facade content PATCH never rewrites the generation context', async () => {
+	const pool = scriptedPool(({ text }) => {
+		if (text.startsWith('SELECT * FROM test_cases')) return { rows: [CASE_ROW_PARSED] };
+		if (text.startsWith('UPDATE test_cases')) return { rows: [{ ...CASE_ROW, title: 'Renamed' }], rowCount: 1 };
+		return { rows: [] };
+	});
+	const repository = createPostgresTestCaseRepository(pool, { tenantContext: TENANT });
+	const service = createTestCaseService(repository, { environments: null, tenantContext: TENANT });
+	// A content patch that tries to smuggle generation-context values must
+	// not produce assignments for them.
+	await service.update('TC-0001', { title: 'Renamed', browserChannel: 'beta', domModule: 'hijack' });
+	const update = pool._calls.find((call) => call.text.startsWith('UPDATE test_cases'));
+	assert.ok(!/browser_channel = /.test(update.text), 'facade must drop browserChannel from content patches');
+	assert.ok(!/dom_module = /.test(update.text), 'facade must drop domModule from content patches');
+	assert.ok(!/generation_source = /.test(update.text));
+	assert.ok(!/browser_version = /.test(update.text));
+});

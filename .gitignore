@@ -14,6 +14,9 @@ temp/
 *.zip
 *.zip.sha256
 artifacts/
+# Phase 1-3 (#24591) browser-test fixture output (real screenshots from the
+# QA Lab runs — test data, never source): never commit test artifact dirs.
+server/.qase-test-artifacts-*/
 
 # Private runtime state and credentials
 .env
@@ -63,3 +66,10 @@ userDocs/
 QASE-hybrid-*/
 deploy-backups/
 /*.jpg
+
+# Live preview service worktree — never repo content
+QASE-Push-SQA-ebee732/
+
+# Private admin archives and local Studio smoke scripts
+/.admin-backup*.tar.gz
+/.qase-test-*.mjs

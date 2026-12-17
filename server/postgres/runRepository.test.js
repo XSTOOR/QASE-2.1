@@ -56,7 +56,9 @@ test('hybrid state uses optional additive storage and survives authoritative rea
   let stored;
   const fake = scriptedPool(call => {
     if (call.text.startsWith('INSERT INTO qa_runs')) { stored = call.params.at(-1); return { rows: [{ lock_version: 0, updated_at: NOW }] }; }
-    if (call.text.startsWith('UPDATE qa_runs')) { stored = call.params.at(-1); return { rows: [{ lock_version: 1, updated_at: NOW, next_event_sequence: 3 }] }; }
+    // UCB-05 (#24464): $42 hybrid_qa is no longer the LAST param (cross_browser_engines $43 follows) —
+    // locate it by position of the hybrid marker in the UPDATE text.
+    if (call.text.startsWith('UPDATE qa_runs')) { stored = call.text.includes('hybrid_qa = $42') ? call.params[41] : call.params.at(-1); return { rows: [{ lock_version: 1, updated_at: NOW, next_event_sequence: 3 }] }; }
     if (call.text.includes('FROM qa_runs')) return { rows: [{ id: RUN_ID, run_mode: 'qa', status: 'interrupted', title: 'Hybrid', created_at: NOW, updated_at: NOW, hybrid_qa: JSON.parse(stored), created_by_user_id: TENANT.actorUserId }] };
     return { rows: [] };
   });
@@ -66,7 +68,29 @@ test('hybrid state uses optional additive storage and survives authoritative rea
   assert.match(fake.calls.find(call => call.text.startsWith('INSERT INTO qa_runs')).text, /hybrid_qa/);
   await repository.save(run, { expectedVersion: 0, eventType: 'hybrid.state', payload: { status: 'paused' } });
   const update = fake.calls.find(call => call.text.startsWith('UPDATE qa_runs'));
-  assert.match(update.text, /hybrid_qa = \$39/); assert.equal(update.params.length, 39);
+  assert.match(update.text, /hybrid_qa = \$42/); assert.equal(update.params.length, 47);
+  // Phase 10N (#24353): save() also persists the network runtime selection.
+  assert.match(update.text, /network_runtime_selection = \$40/);
+  // Phase 09 (#24366): save() also persists the Edge Dynamic DOM selection
+  // (edge_dyn_selection $41 sits BEFORE the optional hybrid_qa $42 so the
+  // non-hybrid param tail stays contiguous).
+  assert.match(update.text, /edge_dyn_selection = \$41/);
+  // UCB-05 (#24464): save() also persists the cross-browser fan-out engines
+  // ($43 AFTER the optional hybrid_qa $42 — same contiguity convention).
+  assert.match(update.text, /cross_browser_engines = \$43/);
+  // UCB-08 (#24467): save() also persists the Backend & Database selection
+  // ($44, after cross_browser_engines; hybrid_qa stays at $42).
+  assert.match(update.text, /backend_db_selection = \$44/);
+  // UCB-10 (#24469): save() also persists explicit API expectations
+  // ($45, after backend_db_selection; hybrid_qa stays at $42).
+  assert.match(update.text, /api_expectations = \$45/);
+  // UIC-01 (#24543): save() also persists the Cross-Page UI Consistency
+  // selection ($46, after api_expectations; hybrid_qa stays at $42).
+  assert.match(update.text, /ui_consistency_selection = \$46/);
+  // Phase 09 completion (#24914): edge_dyn_run_options rides the tail at
+  // $47 (hybrid) / $46 (non-hybrid).
+  assert.match(update.text, /edge_dyn_run_options = \$47/);
+  assert.equal(update.params.length, 47);
   const loaded = await repository.get(RUN_ID);
   assert.equal(loaded.session.qaExecutionMode, 'hybrid');
   assert.equal(loaded.session.hybrid.actions[0].status, 'uncertain');
@@ -74,6 +98,83 @@ test('hybrid state uses optional additive storage and survives authoritative rea
   const legacy = scriptedPool(call => ({ rows: [{ lock_version: 0, updated_at: NOW }] }));
   await createPostgresRunRepository({ pool: legacy.pool, tenantContext: TENANT, now: () => NOW }).create(session());
   assert.doesNotMatch(legacy.calls.find(call => call.text.startsWith('INSERT INTO qa_runs')).text, /hybrid_qa/);
+});
+
+// DAE #24696: BIND-PARITY REGRESSION TESTS — the UPDATE tail's placeholder
+// numbering is hybrid-conditional (the $42 hybrid_qa slot exists only when
+// hybrid), so the non-hybrid tail must bind $42..$45. A static $46 in the
+// non-hybrid UPDATE shipped 46 referenced placeholders with 45 params and
+// SHIFTED every trailing value (crossBrowserEngines → $42-that-doesn't-bind,
+// etc.) — a real-Postgres bind failure the INSERT parity checks caught for
+// the INSERT but nothing caught for the UPDATE. These assertions pin the
+// invariant for BOTH paths, forever.
+test('non-hybrid UPDATE binds every placeholder it references — no shifted params (DAE #24696)', async () => {
+  const fake = scriptedPool(call => {
+    if (call.text.startsWith('INSERT INTO qa_runs')) return { rows: [{ lock_version: 0, updated_at: NOW }] };
+    if (call.text.startsWith('UPDATE qa_runs')) return { rows: [{ lock_version: 1, updated_at: NOW, next_event_sequence: 3 }] };
+    return { rows: [] };
+  });
+  const repository = createPostgresRunRepository({ pool: fake.pool, tenantContext: TENANT, now: () => NOW });
+  // A plain non-hybrid QA run — the default path every standard save takes.
+  const run = session({ mode: 'qa', crossBrowserEngines: ['chromium'], scopeSelection: { kind: 'page', pages: ['/'] } });
+  await repository.create(run, { eventType: 'run.created', actorType: 'user' });
+  await repository.save(run, { expectedVersion: 0, eventType: 'run.updated', payload: {} });
+  const update = fake.calls.find(call => call.text.startsWith('UPDATE qa_runs'));
+  // No hybrid slot in the non-hybrid statement.
+  assert.doesNotMatch(update.text, /hybrid_qa/);
+  // The tail binds $42..$45 — NOT $46 (which would reference a param the
+  // array never supplies).
+  assert.match(update.text, /cross_browser_engines = \$42/);
+  assert.match(update.text, /backend_db_selection = \$43/);
+  assert.match(update.text, /api_expectations = \$44/);
+  assert.match(update.text, /ui_consistency_selection = \$45/);
+  assert.match(update.text, /edge_dyn_run_options = \$46/);
+  // BIND PARITY — the invariant that failed in production shape:
+  // every $n referenced by the statement must be supplied by the params
+  // array, and the highest must equal params length (no phantom tail).
+  const placeholders = [...update.text.matchAll(/\$(\d+)/g)].map(match => Number(match[1]));
+  const maxPlaceholder = Math.max(...placeholders);
+  assert.equal(
+    new Set(placeholders).size,
+    update.params.length,
+    `distinct placeholders (${new Set(placeholders).size}) must equal params length (${update.params.length})`
+  );
+  assert.equal(
+    maxPlaceholder,
+    update.params.length,
+    `highest placeholder $${maxPlaceholder} must equal params length (${update.params.length})`
+  );
+  // The values are POSITIONALLY CORRECT: the params at the tail positions
+  // carry the matching payloads (not shifted one slot). The jsonb helpers
+  // serialize to JSON strings (crossBrowserEnginesJson) — compare parsed.
+  assert.deepEqual(JSON.parse(update.params[41]), ['chromium'], 'cross_browser_engines param at $42');
+  assert.equal(update.params.length, 46, 'non-hybrid UPDATE param count');
+});
+
+// Same parity invariant for the hybrid UPDATE (already covered by the
+// hybrid test above for count; here the positional values are pinned).
+test('hybrid UPDATE tail stays positionally aligned after the hybrid slot (DAE #24696)', async () => {
+  let stored;
+  const fake = scriptedPool(call => {
+    if (call.text.startsWith('INSERT INTO qa_runs')) { stored = call.params.at(-1); return { rows: [{ lock_version: 0, updated_at: NOW }] }; }
+    if (call.text.startsWith('UPDATE qa_runs')) { return { rows: [{ lock_version: 1, updated_at: NOW, next_event_sequence: 3 }] }; }
+    return { rows: [] };
+  });
+  const repository = createPostgresRunRepository({ pool: fake.pool, tenantContext: TENANT, now: () => NOW });
+  const run = session({
+    mode: 'qa', qaExecutionMode: 'hybrid', crossBrowserEngines: ['firefox'],
+    hybrid: { version: 1, scenarios: [], actions: [] }
+  });
+  await repository.create(run, { eventType: 'run.created', actorType: 'user' });
+  await repository.save(run, { expectedVersion: 0, eventType: 'hybrid.state', payload: { status: 'paused' } });
+  const update = fake.calls.find(call => call.text.startsWith('UPDATE qa_runs'));
+  assert.match(update.text, /hybrid_qa = \$42/);
+  const placeholders = [...update.text.matchAll(/\$(\d+)/g)].map(match => Number(match[1]));
+  assert.equal(new Set(placeholders).size, update.params.length, 'distinct placeholders = params length');
+  assert.equal(Math.max(...placeholders), update.params.length, 'highest placeholder = params length');
+  // Positional correctness: $43 = crossBrowserEngines payload (jsonb string).
+  assert.deepEqual(JSON.parse(update.params[42]), ['firefox'], 'cross_browser_engines param at $43');
+  assert.equal(update.params.length, 47, 'hybrid UPDATE param count (+1 edge_dyn_run_options #24914)');
 });
 const CHILD_TABLE_NAMES = [
 	'qa_messages', 'qa_activities', 'qa_plan_items', 'qa_findings', 'qa_reports'
@@ -276,6 +377,24 @@ test('create replaces normalized children and commits its durable event before s
 	assert.equal(fake.calls[eventIndex].params[6], 'user');
 	assert.equal(fake.calls[eventIndex].params[7], TENANT.actorUserId);
 	assert.doesNotMatch(JSON.stringify(fake.calls), /must-never-be-persisted/);
+	assert.equal(fake.calls.at(-1).text, 'COMMIT');
+});
+
+test('Full review persists its child references in the run transaction alongside DOM and browser options', async () => {
+	const { createFullReviewState } = await import('../fullReview/state.js');
+	const fake = scriptedPool(call => call.text.startsWith('INSERT INTO qa_runs')
+		? { rows: [{ lock_version: '0', updated_at: new Date(NOW) }], rowCount: 1 }
+		: { rows: [], rowCount: 1 });
+	const repository = createPostgresRunRepository({ pool: fake.pool, tenantContext: TENANT, now: () => NOW });
+	const fullReview = createFullReviewState({ targetUrl: 'https://studio.test/', children: { qa: 'test-child' } });
+	const parent = session({ mode: 'full', fullReview });
+	await repository.create(parent, { eventType: 'full_review.state', actorType: 'user', actorUserId: TENANT.actorUserId });
+	const insert = fake.calls.find(call => call.text.startsWith('INSERT INTO qa_runs'));
+	assert.equal(insert.params[7], 'full');
+	assert.match(insert.text, /edge_dyn_run_options, browser_channel/);
+	const update = fake.calls.find(call => call.text.startsWith('UPDATE qa_runs SET full_review'));
+	assert.deepEqual(update.params, [TENANT.organizationId, TENANT.projectId, parent.id, JSON.stringify(fullReview)]);
+	assert.ok(fake.calls.indexOf(insert) < fake.calls.indexOf(update));
 	assert.equal(fake.calls.at(-1).text, 'COMMIT');
 });
 
@@ -756,16 +875,34 @@ test('token usage round-trips on the run row and surfaces in list summaries', as
 		literalCount === 2,
 		`expected exactly 2 literal VALUES expressions (NULL, 0), found ${literalCount} — column/expr imbalance?`
 	);
-	// Param tail after cohort: createdAt(-12), updatedAt(-13), queued_at(-11,
-	// null without queuedAt), paused_at(-10), selected_tests, security_authorization,
-	// then the environment block, then matrix_run_id (trailing, null).
-	assert.equal(runInsert.params[runInsert.params.length - 1], null);          // matrix_run_id
-	assert.equal(runInsert.params[runInsert.params.length - 2], null);          // runtime_facts
-	assert.equal(runInsert.params[runInsert.params.length - 3], null);          // execution_provider_actual
-	assert.equal(runInsert.params[runInsert.params.length - 4], null);          // execution_level_actual
-	assert.equal(runInsert.params[runInsert.params.length - 11], null);         // queued_at
-	assert.equal(runInsert.params[runInsert.params.length - 10], null);         // paused_at
-	assert.equal(runInsert.params[runInsert.params.length - 12].getTime(), new Date(NOW).getTime()); // updated_at
+	// Param tail after cohort, mapped BY COLUMN NAME (parsed from the INSERT
+	// itself) so trailing columns — retried_from_run_id was added after
+	// matrix_run_id and shifted every position — can never break this again.
+	const namedParams = new Map();
+	for (const column of columnList.split(',').map(name => name.trim())) {
+		namedParams.set(column, null);
+	}
+	const tailColumns = (runInsert.text.match(/VALUES \(([\s\S]*?)\)\s*RETURNING/) ?? [])[1]?.split(',') ?? [];
+	// Column list and VALUES expressions correspond 1:1 (literals included).
+	for (let i = 0; i < tailColumns.length; i++) {
+		const expr = tailColumns[i].trim();
+		const column = [...namedParams.keys()][i];
+		if (expr.startsWith('$')) namedParams.set(column, runInsert.params[Number(expr.slice(1)) - 1]);
+	}
+	assert.equal(namedParams.get('matrix_run_id'), null, 'matrix_run_id param');
+	assert.equal(namedParams.get('retried_from_run_id'), null, 'retried_from_run_id param');
+	assert.equal(namedParams.get('runtime_facts'), null, 'runtime_facts param');
+	assert.equal(namedParams.get('execution_provider_actual'), null, 'execution_provider_actual param');
+	assert.equal(namedParams.get('execution_level_actual'), null, 'execution_level_actual param');
+	assert.equal(namedParams.get('queued_at'), null, 'queued_at param');
+	assert.equal(namedParams.get('paused_at'), null, 'paused_at param');
+	// Phase 09 (#24366): edge_dyn_selection rides the run INSERT (jsonb).
+	assert.equal(namedParams.get('edge_dyn_selection'), null, 'edge_dyn_selection param');
+	assert.equal(
+		namedParams.get('updated_at')?.getTime(),
+		new Date(NOW).getTime(),
+		'updated_at param'
+	);
 
 	// save: token_usage is updated on the run row (append-only usage rows stay untouched).
 	const saveStart = fake.calls.length;
@@ -821,8 +958,80 @@ test('token usage round-trips on the run row and surfaces in list summaries', as
 	assert.equal(legacyRecord.session.tokenUsage, undefined);
 });
 
-test('loadAll hydrates the exact current aggregate shape and keeps version separate', async () => {
+// Phase 09 completion (#24914): edge_dyn_run_options round-trips through the
+// Postgres run row — INSERT binds the jsonb object, UPDATE keeps positional
+// parity, and loadAll hydrates it back onto the session aggregate. NULL
+// (legacy runs, engine defaults) stays undefined, never a fabricated object.
+test('edge_dyn_run_options round-trips on the run row (Phase 09 #24914)', async () => {
+	const options = {
+		monitoringDurationMs: 15_000,
+		animationTimeoutMs: 5_000,
+		renderThresholdMs: 2_000,
+		viewportWidth: 1280,
+		viewportHeight: 800
+	};
 	const fake = scriptedPool(call => {
+		if (call.text.startsWith('INSERT INTO qa_runs')) return { rows: [{ lock_version: 0, updated_at: NOW }] };
+		if (call.text.startsWith('UPDATE qa_runs')) return { rows: [{ lock_version: 1, updated_at: NOW, next_event_sequence: 3 }] };
+		if (call.text.includes('FROM qa_runs')) return { rows: [{
+			id: RUN_ID,
+			title: 'Edge dynamic run',
+			target_url: 'https://example.com/',
+			status: 'done',
+			pending_question: null,
+			context_usage: { used: 5 },
+			secret_names: [],
+			edge_dyn_run_options: { ...options },
+			created_at: new Date(NOW - 1_000),
+			updated_at: new Date(NOW),
+			lock_version: '1'
+		}], rowCount: 1 };
+		return { rows: [], rowCount: 0 };
+	});
+	const repository = createPostgresRunRepository({ pool: fake.pool, tenantContext: TENANT, now: () => NOW });
+
+	// create: the INSERT column list carries the new column and binds the
+	// clamped options object as jsonb.
+	await repository.create(session({ edgeDynRunOptions: { ...options } }), { eventType: 'run.created', actorType: 'user' });
+	const runInsert = fake.calls.find(call => call.text.startsWith('INSERT INTO qa_runs'));
+	assert.match(runInsert.text, /edge_dyn_run_options/);
+	const columnList = (runInsert.text.match(/INSERT INTO qa_runs \(([\s\S]*?)\)\s*VALUES/) ?? [])[1] ?? '';
+	const columns = columnList.split(',').map(name => name.trim());
+	const valuesList = (runInsert.text.match(/VALUES \(([\s\S]*?)\)\s*RETURNING/) ?? [])[1]?.split(',') ?? [];
+	const optionsIndex = columns.indexOf('edge_dyn_run_options');
+	assert.ok(optionsIndex >= 0, 'edge_dyn_run_options present in INSERT columns');
+	const optionsExpr = valuesList[optionsIndex]?.trim();
+	assert.match(optionsExpr, /^\$\d+$/, 'options column is bound (not a literal)');
+	assert.deepEqual(JSON.parse(runInsert.params[Number(optionsExpr.slice(1)) - 1]), options, 'INSERT binds the options jsonb');
+
+	// save: the UPDATE tail keeps bind parity with the new $46 slot.
+	await repository.save(session({ edgeDynRunOptions: { ...options } }), { expectedVersion: 0, eventType: 'run.updated', payload: {} });
+	const update = fake.calls.find(call => call.text.startsWith('UPDATE qa_runs'));
+	assert.match(update.text, /edge_dyn_run_options = \$46/);
+	const placeholders = [...update.text.matchAll(/\$(\d+)/g)].map(match => Number(match[1]));
+	assert.equal(Math.max(...placeholders), update.params.length, 'highest placeholder equals params length (no phantom tail)');
+	assert.deepEqual(JSON.parse(update.params[45]), options, 'UPDATE binds the options at $46');
+
+	// hydrate: the jsonb column lands back on the session aggregate.
+	const [record] = await repository.loadAll();
+	assert.deepEqual(record.session.edgeDynRunOptions, options);
+
+	// legacy: NULL hydrates to undefined — never a zero-filled object.
+	const legacy = scriptedPool(call => {
+		if (call.text.includes('FROM qa_runs')) return { rows: [{
+			id: RUN_ID, title: 'Legacy run', target_url: null, status: 'idle',
+			pending_question: null, context_usage: { used: 5 }, secret_names: [],
+			edge_dyn_run_options: null,
+			created_at: new Date(NOW - 1_000), updated_at: new Date(NOW), lock_version: '1'
+		}], rowCount: 1 };
+		return { rows: [], rowCount: 0 };
+	});
+	const legacyRepository = createPostgresRunRepository({ pool: legacy.pool, tenantContext: TENANT, now: () => NOW });
+	const [legacyRecord] = await legacyRepository.loadAll();
+	assert.equal(legacyRecord.session.edgeDynRunOptions, undefined, 'NULL column hydrates to undefined');
+});
+
+test('loadAll hydrates the exact current aggregate shape and keeps version separate', async () => {	const fake = scriptedPool(call => {
 		if (call.text.includes('FROM qa_runs')) return { rows: [{
 			id: RUN_ID,
 			title: 'Hydrated run',
@@ -955,6 +1164,7 @@ test('get and list read PostgreSQL authoritatively without crossing tenant scope
 		executionDurationSeconds: undefined,
 		reportDurationSeconds: undefined,
 		findingCount: 1,
+		criticalCount: 0,
 		messageCount: 3,
 		todoTotal: 0,
 		todoCompleted: 0,
@@ -1103,4 +1313,197 @@ test('finding_status events rewrite findings and the lifecycle columns round-tri
 	assert.equal(trackedRow.status, 'wont_fix');
 	assert.equal(trackedRow.statusNote, 'by design');
 	assert.equal(trackedRow.statusTs, NOW - 200);
+});
+
+// Phase 03 (#22428): the dormant Postgres DOM-inspection insert must be
+// structurally valid SQL — matching column and value-expression counts
+// (the pre-existing off-by-one on the id column is fixed by migration 052's
+// gen_random_uuid() default) and the three new columns bound in order.
+test('persistDomInspection generates balanced INSERT SQL with the selector-status columns (#22428)', async () => {
+	const fake = scriptedPool(call => ({ rows: [], rowCount: 1 }));
+	const repository = createPostgresRunRepository({ pool: fake.pool, tenantContext: TENANT, now: () => NOW });
+	const element = {
+		elementId: 'e1', parentElementId: null, tagName: 'button', elementType: 'button',
+		attributes: { id: 'go' }, text: 'Go', cssSelector: '#go', xpathSelector: '//*[@id="go"]',
+		fingerprint: 'a'.repeat(32), fingerprintConfidence: 'high',
+		rect: { x: 0, y: 0, width: 10, height: 10 }, visibilityState: 'visible',
+		interactionState: {}, selectorReliability: { score: 'high' },
+		selectorStatuses: { css: { status: 'valid-unique' }, xpath: { status: 'valid-unique' }, combined: 'valid-unique' }
+	};
+	const result = await repository.persistDomInspection({ runId: RUN_ID, payload: { inspectionId: '0.run.1', pageUrl: 'https://x.test/', elements: [element] } });
+	assert.equal(result.inserted, 1);
+	const insert = fake.calls.find(call => call.text.startsWith('INSERT INTO qa_dom_inspections'));
+	assert.ok(insert, 'insert captured');
+	// Column list vs value expression count, per row tuple.
+	const columnList = insert.text.match(/INSERT INTO qa_dom_inspections\s*\(([^)]+)\)/)[1].split(',').map(s => s.trim());
+	const tuple = insert.text.slice(insert.text.indexOf('VALUES ') + 7, insert.text.indexOf('ON CONFLICT')).replace(/,\s*\(/, '').replace(/\)\s*,\s*$/, '').trim();
+	const placeholders = (tuple.match(/\$\d+/g) ?? []).length;
+	const hasUuidFn = /gen_random_uuid\(\)/.test(tuple);
+	assert.equal(placeholders + (hasUuidFn ? 1 : 0), columnList.length,
+		`every column has exactly one value expression (${columnList.length} columns, ${placeholders} params${hasUuidFn ? ' + gen_random_uuid()' : ''})`);
+	// The new columns are present and bound in order.
+	assert.ok(columnList.includes('fingerprint') && columnList.includes('fingerprint_confidence') && columnList.includes('selector_statuses'));
+	const fingerprintIndex = columnList.indexOf('fingerprint');
+	assert.equal(insert.params[7 + fingerprintIndex - 8], 'a'.repeat(32), 'fingerprint param bound after the 8 base params');
+	// The persisted selectorStatuses jsonb validates against migration 052's
+	// CHECK shape (css/xpath entries carry .status; combined is a plain string).
+	const statuses = JSON.parse(insert.params[insert.params.length - 1]);
+	assert.equal(statuses.css.status, 'valid-unique');
+	assert.equal(statuses.combined, 'valid-unique');
+	assert.match(columnList.join(','), /selector_reliability,\s*selector_statuses/);
+});
+
+test('persistDynamicEvents generates balanced INSERT SQL with the context-complete columns (#22715)', async () => {
+	const fake = scriptedPool(call => ({ rows: [], rowCount: 1 }));
+	const repository = createPostgresRunRepository({ pool: fake.pool, tenantContext: TENANT, now: () => NOW });
+	const event = {
+		eventId: 'de-1-0000-aaaa', sequence: 0, pageUrl: 'https://x.test/',
+		testStep: 'step-1', dynamicClass: 'Expected Dynamic Change', severity: null,
+		priority: null, source: 'mutation', eventStatus: 'completed',
+		dynamicVersion: '1.0.0', snapshotRef: null, evidenceRef: null,
+		animationId: null, animationType: null, animationState: null,
+		elementFingerprint: 'li|#item||Item', observedAt: '2026-12-03T00:00:00.000Z',
+		executionId: 'exec-1', testRunId: null, browserEngine: 'chromium', browserVersion: '131',
+		contextKind: 'shadow', contextId: null, frameId: 'main',
+		shadowHostFingerprint: 'live-list|#live-list||', triggerRef: null,
+		verificationStatus: 'unverified', noiseRulesApplied: ['timer-driven'],
+		details: { reason: 'UI update' }, prevState: { visible: true },
+		currState: { visible: false }, reason: 'UI update: became-hidden.',
+		// Phase 09 D (#22753): taxonomy + lifecycle fields.
+		findingLifecycle: 'expected behavior', evidenceStages: ['completion'],
+	};
+	const result = await repository.persistDynamicEvents({ runId: RUN_ID, payload: { events: [event] } });
+	assert.equal(result.inserted, 1);
+	const insert = fake.calls.find(call => call.text.startsWith('INSERT INTO qa_dynamic_events'));
+	assert.ok(insert, 'insert captured');
+	const columnList = insert.text.match(/INSERT INTO qa_dynamic_events\s*\(([^)]+)\)/)[1].split(',').map(s => s.trim());
+	const tuple = insert.text.slice(insert.text.indexOf('VALUES ') + 7, insert.text.indexOf('ON CONFLICT')).replace(/,\s*\(/, '').replace(/\)\s*,\s*$/, '').trim();
+	const placeholders = (tuple.match(/\$\d+/g) ?? []).length;
+	const hasUuidFn = /gen_random_uuid\(\)/.test(tuple);
+	assert.equal(placeholders + (hasUuidFn ? 1 : 0), columnList.length,
+		`every column has exactly one value expression (${columnList.length} columns, ${placeholders} params${hasUuidFn ? ' + gen_random_uuid()' : ''})`);
+	// Params bound = one per numbered placeholder (tenant $1-$3 included).
+	assert.equal(insert.params.length, placeholders, 'param count matches numbered placeholders');
+	// The Phase 09 B columns exist and bind in order (contextKind at its index).
+	for (const col of ['execution_id', 'test_run_id', 'browser_engine', 'browser_version', 'context_kind', 'context_id', 'frame_id', 'shadow_host_fingerprint', 'trigger_ref', 'verification_status', 'prev_state', 'curr_state']) {
+		assert.ok(columnList.includes(col), `column ${col} present`);
+	}
+	// Phase 09 D columns present and bound.
+	for (const col of ['finding_lifecycle', 'evidence_stages']) {
+		assert.ok(columnList.includes(col), `column ${col} present`);
+	}
+	// Old columns keep their writers (noise_rules_applied, details).
+	assert.ok(columnList.includes('noise_rules_applied') && columnList.includes('details'));
+	// context_kind is column index 25 (0-based) in the full 38-column list; its
+	// event param lands at params[24] — same column-minus-one convention as the
+	// #22428 dom-inspection balance test (tenant params occupy indices 0-2).
+	const contextKindIndex = columnList.indexOf('context_kind');
+	assert.equal(insert.params[contextKindIndex - 1], 'shadow', 'contextKind param bound at its column position (tenant params occupy indices 0-2)');
+	// Verification status default honored from the record.
+	const verificationIndex = columnList.indexOf('verification_status');
+	assert.equal(insert.params[verificationIndex - 1], 'unverified');
+	// Phase 09 D: lifecycle + evidence stages bound at their column positions.
+	const lifecycleIndex = columnList.indexOf('finding_lifecycle');
+	assert.equal(insert.params[lifecycleIndex - 1], 'expected behavior', 'findingLifecycle param bound at its column position');
+	const stagesIndex = columnList.indexOf('evidence_stages');
+	assert.equal(insert.params[stagesIndex - 1], JSON.stringify(['completion']), 'evidenceStages param bound as jsonb string');
+	// jsonb cast markers on the five jsonb columns (details, noise rules,
+	// state pair, evidence stages).
+	assert.equal((tuple.match(/::jsonb/g) ?? []).length, 5, 'five jsonb-cast placeholders');
+});
+
+test('persistDynamicEvents carries brand identity inside details jsonb (#24365)', async () => {	const fake = scriptedPool(call => ({ rows: [], rowCount: 1 }));
+	const repository = createPostgresRunRepository({ pool: fake.pool, tenantContext: TENANT, now: () => NOW });
+	const branded = {
+		eventId: 'de-9-0000-aaaa', sequence: 0, pageUrl: 'https://x.test/',
+		dynamicClass: 'Informational', source: 'spa', eventStatus: 'completed',
+		browserEngine: 'chromium', browserVersion: '120.0.2',
+		browserName: 'Microsoft Edge 120.0.2', browserBrand: 'edge', brandFallback: false,
+		details: { reason: 'obs' },
+	};
+	await repository.persistDynamicEvents({ runId: RUN_ID, payload: { events: [branded] } });
+	const insert = fake.calls.find(call => call.text.startsWith('INSERT INTO qa_dynamic_events'));
+	const detailsIndex = insert.text.match(/INSERT INTO qa_dynamic_events\s*\(([^)]+)\)/)[1].split(',').map(s => s.trim()).indexOf('details');
+	const details = JSON.parse(insert.params[detailsIndex - 1]);
+	assert.equal(details.browserName, 'Microsoft Edge 120.0.2');
+	assert.equal(details.browserBrand, 'edge');
+	assert.equal(details.brandFallback, false);
+	assert.equal(details.reason, 'obs', 'original details preserved alongside brand facts');
+
+	// Plain engine run (no brand fields) → details untouched.
+	const plain = {
+		eventId: 'de-9-0001-bbbb', sequence: 1, pageUrl: 'https://x.test/',
+		dynamicClass: 'Informational', source: 'spa', eventStatus: 'completed',
+		browserEngine: 'chromium', details: { reason: 'obs' },
+	};
+	await repository.persistDynamicEvents({ runId: RUN_ID, payload: { events: [plain] } });
+	const insert2 = fake.calls.filter(call => call.text.startsWith('INSERT INTO qa_dynamic_events')).pop();
+	const details2 = JSON.parse(insert2.params[detailsIndex - 1]);
+	assert.equal(details2.reason, 'obs');
+	assert.equal(details2.browserName, undefined, 'no brand keys invented on plain runs');
+});
+
+// #25073 Phase 1: the unified interaction-run insert must be structurally
+// valid SQL — matching column and value-expression counts on BOTH tables
+// (run row + step rows), with the jsonb columns bound in order, following
+// the #22428/#22715 balance-test convention.
+test('persistInteractionRun generates balanced INSERT SQL for runs and steps (#25073)', async () => {
+	const fake = scriptedPool(call => ({ rows: [], rowCount: 1 }));
+	const repository = createPostgresRunRepository({ pool: fake.pool, tenantContext: TENANT, now: () => NOW });
+	const step = {
+		stepId: 's-1', stepIndex: 0, verb: 'click', locator: '#go', frame: 'main',
+		status: 'Passed', input: null, expected: 'form reacts', timings: { durationMs: 12 },
+		evidence: { dispatched: true }, evidenceReferences: [{ artifactId: 'art-1', kind: 'screenshot' }],
+		authorizedDestructive: false, domDiff: null, failureClassification: null, reason: null
+	};
+	const result = await repository.persistInteractionRun({
+		runId: RUN_ID,
+		payload: {
+			interactionRunId: 'interaction-chromium-r1-1', executionId: 'exec-1', engine: 'chromium',
+			pageUrl: 'https://x.test/', mode: 'qa', status: 'completed',
+			summary: { stepsTotal: 1, stepsExecuted: 1, passed: 1, failed: 0, error: 0, refused: 0, skipped: 0 },
+			restrictions: ['no external navigation'], notes: ['All steps executed.'],
+			steps: [step]
+		}
+	});
+	assert.deepEqual(result, { interactionRunId: 'interaction-chromium-r1-1', insertedRuns: 1, insertedSteps: 1 });
+
+	const runInsert = fake.calls.find(call => call.text.startsWith('INSERT INTO qa_interaction_runs'));
+	assert.ok(runInsert, 'run insert captured');
+	const runColumns = runInsert.text.match(/INSERT INTO qa_interaction_runs\s*\(([^)]+)\)/)[1].split(',').map(s => s.trim());
+	const runPlaceholders = (runInsert.text.match(/\$\d+/g) ?? []).length;
+	assert.equal(runPlaceholders, runColumns.length, `run row: one placeholder per column (${runColumns.length})`);
+	assert.equal(runInsert.params.length, runColumns.length, 'run row param count matches');
+	// jsonb casts on the four jsonb columns.
+	assert.equal((runInsert.text.match(/::jsonb/g) ?? []).length, 4, 'four jsonb-cast placeholders (summary/restrictions/notes/payload)');
+	const summaryIndex = runColumns.indexOf('summary');
+	assert.equal(JSON.parse(runInsert.params[summaryIndex]).passed, 1, 'summary jsonb bound at its column position');
+	const restrictionsIndex = runColumns.indexOf('restrictions');
+	assert.equal(JSON.parse(runInsert.params[restrictionsIndex])[0], 'no external navigation');
+
+	const stepInsert = fake.calls.find(call => call.text.startsWith('INSERT INTO qa_interaction_steps'));
+	assert.ok(stepInsert, 'step insert captured');
+	const stepColumns = stepInsert.text.match(/INSERT INTO qa_interaction_steps\s*\(([^)]+)\)/)[1].split(',').map(s => s.trim());
+	const tuple = stepInsert.text.slice(stepInsert.text.indexOf('VALUES ') + 7, stepInsert.text.indexOf('ON CONFLICT')).replace(/,\s*\(/, '').replace(/\)\s*,\s*$/, '').trim();
+	const stepPlaceholders = (tuple.match(/\$\d+/g) ?? []).length;
+	const hasUuidFn = /gen_random_uuid\(\)/.test(tuple);
+	assert.equal(stepPlaceholders + (hasUuidFn ? 1 : 0), stepColumns.length,
+		`step tuple: every column has exactly one value expression (${stepColumns.length} columns, ${stepPlaceholders} params${hasUuidFn ? ' + gen_random_uuid()' : ''})`);
+	// 4 base params (org/project/run/interaction_run_id) + one per step-specific
+	// placeholder; the tuple's $1-$4 ARE the base params, so the count matches 1:1.
+	assert.equal(stepInsert.params.length, stepPlaceholders, 'step param count matches numbered placeholders');
+	const baseParams = 4;
+	const verbIndex = stepColumns.indexOf('verb');
+	assert.equal(stepInsert.params[baseParams + (verbIndex - 5)], 'click', 'verb bound at its tuple position');
+	const statusIndex = stepColumns.indexOf('step_status');
+	assert.equal(stepInsert.params[baseParams + (statusIndex - 5)], 'Passed', 'status bound at its tuple position');
+	const evidenceIndex = stepColumns.indexOf('evidence');
+	const evidence = JSON.parse(stepInsert.params[baseParams + (evidenceIndex - 5)]);
+	assert.equal(evidence.evidence.dispatched, true);
+	assert.equal(evidence.evidenceReferences[0].artifactId, 'art-1');
+	assert.equal((tuple.match(/::jsonb/g) ?? []).length, 3, 'three jsonb-cast placeholders (locator/timings/evidence)');
+
+	// Idempotent skip when the payload carries no interactionRunId.
+	const skipped = await repository.persistInteractionRun({ runId: RUN_ID, payload: { steps: [] } });
+	assert.deepEqual(skipped, { interactionRunId: null, inserted: 0, skipped: true, reason: 'no interactionRunId' });
 });

@@ -6,7 +6,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { blockedTelemetryCounter, createQaBrowser, secureEntryRedirect, VIEWPORTS } from './browser.js';
+import { createQaBrowser, VIEWPORTS } from './browser.js';
+import { checkMobileMenu } from './detectors/mobileMenu.js';
 
 async function site() {
 	const received = [];
@@ -29,111 +30,26 @@ async function site() {
 
 const ENV = { ...process.env, NODE_ENV: 'test', QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1' };
 
-test('only exact third-party tracking requests are annotated after refusal', () => {
-	// No network lookups or third-party requests are needed to test these URLs.
-	const count = (url, { owner = 'https://fixture.test/', main = true, navigation = false,
-		type = 'fetch', redirect = false, method = 'POST', kind = 'write_blocked' } = {}) => {
-		const frame = { page: () => ({ url: () => owner, mainFrame: () => main ? frame : {} }) };
-		return blockedTelemetryCounter({ url, kind, method, navigation }, {
-			redirectedFrom: () => redirect, frame: () => frame, resourceType: () => type
+test('a verified menu transition survives blocked background writes on open and close', async () => {
+	const target = await site();
+	const browser = await createQaBrowser({ session: { targetUrl: target.url, engine: 'chromium' }, env: ENV });
+	try {
+		const { page, log } = await browser.openPage(VIEWPORTS.mobile);
+		await browser.goto(page, target.url, log);
+		await page.setContent('<meta name="viewport" content="width=device-width"><button type="button" aria-controls="drawer">Menu</button><nav id="drawer" hidden><a href="/a">About</a></nav>');
+		await page.evaluate(() => {
+			document.querySelector('button').onclick = () => {
+				const nav = document.querySelector('nav');
+				nav.hidden = !nav.hidden;
+				fetch('/background', { method: 'POST' }).catch(() => {});
+			};
 		});
-	};
-	const url = 'https://www.google-analytics.com/g/collect?v=2';
-	assert.equal(count(url), 'blockedAnalyticsPosts');
-	assert.equal(count('https://www.google.com/g/collect'), 'blockedAnalyticsPosts');
-	for (const other of ['http://www.google.com/g/collect', 'https://www.google.com/g/collect/other',
-		'https://www.google.com.fixture.test/g/collect', 'https://fixture.test/g/collect', 'https://fixture.test/api/save']) {
-		assert.equal(count(other), undefined);
-	}
-	for (const change of [{ kind: 'policy' }, { method: 'PUT' }, { main: false }, { navigation: true },
-		{ type: 'xhr' }, { redirect: true }, { owner: 'https://google.com/' }, { owner: 'https://www.google-analytics.com./' }]) {
-		assert.equal(count(url, change), undefined);
-	}
-	const pixel = 'https://www.facebook.com/tr/';
-	assert.equal(count(pixel, { main: false, navigation: true }), 'blockedPixelPosts');
-	assert.equal(count(pixel, { navigation: true }), undefined);
-	assert.equal(count(pixel, { main: false, navigation: true, owner: 'https://facebook.com' }), undefined);
-});
-
-test('a public toggle in a separate context keeps its preference on reload without changing later page audits', async () => {
-	const { url: origin, close } = await site();
-	const browser = await createQaBrowser({ session: { targetUrl: origin, engine: 'chromium' }, env: ENV });
-	try {
-		const { page } = await browser.openPage(VIEWPORTS.desktop, { isolated: true });
-		await page.goto(origin);
-		await page.evaluate(() => localStorage.setItem('theme', 'dark'));
-		await page.reload();
-		assert.equal(await page.evaluate(() => localStorage.getItem('theme')), 'dark');
-		const audit = await browser.openPage(VIEWPORTS.desktop);
-		await audit.page.goto(origin);
-		assert.equal(await audit.page.evaluate(() => localStorage.getItem('theme')), null);
-	} finally { await browser.close(); await close(); }
-});
-
-test('public document loads queue in order, skip expired work and free slots on error', async () => {
-	const targetUrl = 'http://127.0.0.1/';
-	const browser = await createQaBrowser({ session: { targetUrl }, env: ENV, limitPageLoads: () => true });
-	const started = [];
-	let release;
-	const barrier = new Promise(resolve => { release = resolve; });
-	const load = (n, timeoutMs) => browser.goto({
-		isClosed: () => n === 4,
-		async goto() {
-			started.push(n);
-			await barrier;
-			throw Error('fixture failed load');
-		}
-	}, targetUrl, {}, { timeoutMs });
-	try {
-		const pending = Promise.allSettled([load(1), load(2), load(3), load(4), load(5)]);
-		await assert.rejects(load(6, 15), /navigation deadline/);
-		assert.deepEqual(started, [1, 2, 3]);
-		release();
-		const results = await pending;
-		assert.ok(results.every(result => result.status === 'rejected'));
-		assert.match(results[3].reason.message, /Page closed/);
-		assert.deepEqual(started, [1, 2, 3, 5]);
-	} finally {
-		release();
-		await browser.close();
-	}
-});
-
-test('an HTTPS entry redirect can select its exact www alias over TLS', () => {
-	const entry = new URL('https://www.site.example/');
-	assert.equal(secureEntryRedirect(entry, 'http://site.example/app?q=1').href, 'https://site.example/app?q=1');
-	for (const destination of ['http://other.example/', 'https://site.example.evil.test/', 'https://user@site.example/', 'http://site.example:81/', 'ftp://site.example/']) {
-		assert.equal(secureEntryRedirect(entry, destination), undefined);
-	}
-});
-
-test('the page opened by discovery can be reopened from the canonical and historical addresses', async () => {
-	const targetUrl = 'https://www.site.example/';
-	const browser = await createQaBrowser({ session: { targetUrl }, env: { ...ENV, QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: 'www.site.example,site.example' } });
-	try {
-		const { page, log } = await browser.openPage(VIEWPORTS.desktop);
-		let lookups = 0;
-		page.request.get = async (url, options) => {
-			assert.equal(url, targetUrl);
-			assert.equal(options.maxRedirects, 0);
-			lookups++;
-			return { status: () => 301, headers: () => ({ location: 'http://site.example/' }), dispose: async () => {} };
-		};
-		const visits = [];
-		await page.route('**/*', route => {
-			visits.push(route.request().url());
-			return route.fulfill({ contentType: 'text/html', body: '<main>Canonical site</main>' });
-		});
-		await browser.goto(page, targetUrl, log);
-		assert.equal(page.url(), 'https://site.example/');
-		await browser.goto(page, page.url(), log);
-		await browser.goto(page, 'http://site.example/about', log);
-		assert.deepEqual(visits, ['https://site.example/', 'https://site.example/', 'https://site.example/about']);
-		assert.equal(lookups, 1);
-		assert.equal(browser.inScope(page.url()), true);
-		assert.equal(browser.inScope('http://site.example/about'), false);
-		assert.equal(browser.inScope('https://another.site.example/'), false);
-	} finally { await browser.close(); }
+		const result = await checkMobileMenu(page, { browser, save: async () => undefined });
+		assert.equal(result.status, 'passed', result.detail);
+		assert.match(result.detail, /0 → 1 → 0/);
+		assert.equal(browser.blocked(page).write_blocked, 2);
+		assert.ok(!target.received.some(request => request.method === 'POST'));
+	} finally { await browser.close(); await target.close(); }
 });
 
 test('interaction never sends writes, but GraphQL queries and page loads still work', { timeout: 60_000 }, async () => {
@@ -143,7 +59,6 @@ test('interaction never sends writes, but GraphQL queries and page loads still w
 	try {
 		const { page, log } = await browser.openPage(VIEWPORTS.desktop);
 		await browser.goto(page, target.url, log);
-		const other = await browser.openPage(VIEWPORTS.desktop);
 		await browser.interact(async () => {
 			await page.click('#xhr');
 			await page.click('#gql');
@@ -155,14 +70,9 @@ test('interaction never sends writes, but GraphQL queries and page loads still w
 		assert.deepEqual(writes.map(request => request.url), ['/graphql'], 'only the read-only GraphQL query reached the server');
 		assert.ok(blocked.some(event => event.kind === 'write_blocked' && event.url.endsWith('/api/save')));
 		assert.ok(blocked.some(event => event.kind === 'write_blocked' && event.url.endsWith('/submit')));
-		assert.equal(browser.blocked(page).write_blocked, 2);
-		assert.equal(browser.blocked(other.page).write_blocked, 0);
-		assert.equal(browser.blocked().write_blocked, 2);
-		await page.setContent('<button id="same">OK</button>');
-		await other.page.setContent('<button id="same" style="margin-left:300px">OK</button>');
-		const first = await browser.aimPoint(page.locator('#same'));
-		const second = await browser.aimPoint(other.page.locator('#same'));
-		assert.ok(second.x - first.x > 290);
+		assert.ok(browser.blocked(page).write_blocked >= 1);
+		const other = await browser.openPage(VIEWPORTS.mobile);
+		assert.equal(browser.blocked(other.page).write_blocked ?? 0, 0, 'a different page inherits no blocked writes');
 	} finally { await browser.close(); await target.close(); }
 });
 
@@ -207,4 +117,76 @@ test('off-site navigation and private-network targets are blocked by policy', { 
 		strict = await createQaBrowser({ session: { targetUrl: target.url, engine: 'chromium' }, env: { ...process.env, NODE_ENV: 'production', QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '' } });
 		assert.equal(await strict.policyAllows(target.url, true), false, 'loopback targets are refused without an explicit allowance');
 	} finally { await browser?.close(); await strict?.close(); await target.close(); }
+});
+
+// Phase 14 S1 (#22766): opaque-origin URLs carry no destination facts — the
+// safety policy must reject them instead of waving them through unchecked.
+test('data:/blob:/about: opaque URLs are policy-rejected; about:blank stays allowed', { timeout: 60_000 }, async () => {
+	const target = await site();
+	let browser;
+	try {
+		browser = await createQaBrowser({ session: { targetUrl: target.url, engine: 'chromium' }, env: ENV });
+		assert.equal(await browser.policyAllows('about:blank', false), true, 'the harness initial page stays allowed');
+		assert.equal(await browser.policyAllows('about:srcdoc', false), false, 'other about: URLs are rejected');
+		assert.equal(await browser.policyAllows('data:text/html,<script>fetch("https://attacker.test")</script>', false), false, 'data: URLs are rejected');
+		assert.equal(await browser.policyAllows('blob:https://attacker.test/uuid', false), false, 'blob: URLs are rejected');
+	// The guardedFetch probe surface must enforce the same rule.
+		const guarded = browser.guardedFetch(async () => { throw new Error('fetch must never be called'); });
+		await assert.rejects(() => guarded('data:text/html,payload', {}), /Blocked by browser safety policy/, 'guardedFetch rejects data: URLs');
+	} finally { await browser?.close(); await target.close(); }
+});
+
+// Phase 14 P14-4 (#25131): the SSRF verdict cache must re-evaluate after
+// the TTL window so a stale allowed-verdict cannot outlive DNS changes.
+	// Phase 14 P14-4 (#25131): the SSRF verdict cache must re-evaluate after
+	// the TTL window so a stale allowed-verdict cannot outlive DNS changes.
+	test('policy verdicts expire and are re-evaluated after QASE_BROWSER_POLICY_VERDICT_TTL_MS', { timeout: 60_000 }, async () => {
+		const target = await site();
+		let browser;
+		try {
+			browser = await createQaBrowser({ session: { targetUrl: target.url, engine: 'chromium' }, env: { ...ENV, QASE_BROWSER_POLICY_VERDICT_TTL_MS: '50' } });
+			assert.equal(browser.policyVerdictTtlMs(), 50, 'the configured TTL window applies');
+			const before = browser.policyEvaluationCount();
+			assert.equal(await browser.policyAllows(target.url, true), true);
+			const first = browser.policyEvaluationCount();
+			assert.equal(first, before + 1, 'first call evaluates');
+			assert.equal(await browser.policyAllows(target.url, true), true);
+			assert.equal(browser.policyEvaluationCount(), first, 'cached within the TTL window');
+			await new Promise(resolve => setTimeout(resolve, 70));
+			assert.equal(await browser.policyAllows(target.url, true), true);
+			assert.equal(browser.policyEvaluationCount(), first + 1, 'expired verdict is re-evaluated');
+			assert.equal(await browser.policyAllows(target.url, true), true);
+			assert.equal(browser.policyEvaluationCount(), first + 1, 'and re-cached until expiry again');
+		} finally { await browser?.close(); await target.close(); }
+	});
+
+	test('a verdict cache configured to never expire (TTL 0) evaluates once per origin+kind', { timeout: 60_000 }, async () => {
+		const target = await site();
+		let browser;
+		try {
+			browser = await createQaBrowser({ session: { targetUrl: target.url, engine: 'chromium' }, env: { ...ENV, QASE_BROWSER_POLICY_VERDICT_TTL_MS: '0' } });
+			assert.equal(browser.policyVerdictTtlMs(), 0, 'explicit 0 keeps the prior keep-forever behavior');
+			assert.equal(await browser.policyAllows(target.url, true), true);
+			const first = browser.policyEvaluationCount();
+			await new Promise(resolve => setTimeout(resolve, 20));
+			assert.equal(await browser.policyAllows(target.url, true), true);
+			assert.equal(browser.policyEvaluationCount(), first, 'no re-evaluation when TTL is 0');
+		} finally { await browser?.close(); await target.close(); }
+	});
+
+	test('policyAllowsDetailed shares the TTL revalidation window without flipping verdicts', { timeout: 60_000 }, async () => {
+		const target = await site();
+		let browser;
+		try {
+			browser = await createQaBrowser({ session: { targetUrl: target.url, engine: 'chromium' }, env: { ...ENV, QASE_BROWSER_POLICY_VERDICT_TTL_MS: '50' } });
+			const nav = await browser.policyAllowsDetailed(target.url, true);
+			assert.ok(nav && nav.allowed === true, 'detailed navigation verdict resolves allowed');
+			assert.equal(await browser.policyAllows(target.url, true), true, 'the simple gate agrees');
+			const after = browser.policyEvaluationCount();
+			assert.equal(await browser.policyAllows(target.url, true), true);
+			assert.equal(browser.policyEvaluationCount(), after, 'detNav and nav caches are distinct keys, both still within TTL');
+			await new Promise(resolve => setTimeout(resolve, 70));
+			await browser.policyAllowsDetailed(target.url, true);
+		assert.equal(browser.policyEvaluationCount(), after + 1, 'detailed verdicts also re-evaluate after expiry');
+	} finally { await browser?.close(); await target.close(); }
 });

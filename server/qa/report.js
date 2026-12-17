@@ -5,6 +5,9 @@
  */
 import { SEVERITIES, severityRank } from './findings.js';
 import { CAPABILITY_COUNT } from './capabilities.js';
+import { plannedSaveGap } from './formOutcome.js';
+import { navigationFailureHeadline } from './navigationDiagnostics.js';
+import { summarizeStatuses } from './executionStatus.js';
 
 export function verdictFor({ findings, loaded, coverageGaps }) {
 	if (!loaded) return 'blocked';
@@ -17,12 +20,41 @@ export function bySeverity(findings) {
 	return Object.fromEntries(SEVERITIES.map(severity => [severity, findings.filter(item => item.severity === severity).length]));
 }
 
-function deterministicSummary({ target, findings, coverage, verdict }) {
+/**
+ * #24398: structured navigation-failure block rendered from actual execution
+ * data (category, original error verbatim, retry count, HTTP status, timeout,
+ * timestamp, recommended action). Also exposed as the report's own
+ * `navigationFailure` record for the frontend and the .md/.pdf renderers.
+ * Legacy runs without the record are byte-identical.
+ */
+function navigationFailureReport(navigationFailure) {
+	if (!navigationFailure?.category) return null;
+	const fields = [`Error category: ${navigationFailure.category}`];
+	if (navigationFailure.originalError) fields.push(`Error: ${navigationFailure.originalError}`);
+	if (navigationFailure.browser) fields.push(`Browser: ${navigationFailure.browser}${navigationFailure.browserVersion ? ` ${navigationFailure.browserVersion}` : ''} (${navigationFailure.engine ?? 'unknown engine'})`);
+	if (navigationFailure.executionStage) fields.push(`Execution stage: ${navigationFailure.executionStage}`);
+	if (Number.isFinite(navigationFailure.httpStatus)) fields.push(`HTTP status: ${navigationFailure.httpStatus}`);
+	fields.push(`Retry attempts: ${navigationFailure.attemptCount ?? 0}${(navigationFailure.attempts ?? []).length ? ` (${navigationFailure.attempts.map(a => `#${a.attempt} ${a.category}`).join(', ')})` : ''}`);
+	if (navigationFailure.navigationTimeoutMs) fields.push(`Navigation timeout: ${navigationFailure.navigationTimeoutMs} ms`);
+	if (navigationFailure.finalUrl && navigationFailure.finalUrl !== navigationFailure.targetUrl) fields.push(`Final URL: ${navigationFailure.finalUrl}`);
+	if (navigationFailure.readiness) fields.push(`Document readiness: ${navigationFailure.readiness}`);
+	if (navigationFailure.ts) fields.push(`Timestamp: ${new Date(navigationFailure.ts).toISOString()}`);
+	if (navigationFailure.recommendedAction) fields.push(`Recommended action: ${navigationFailure.recommendedAction}`);
+	return { text: `Safari website loading failure — ${fields.join(' · ')}`, fields, headline: navigationFailureHeadline(navigationFailure) };
+}
+
+function deterministicSummary({ target, findings, coverage, verdict, navigationFailure }) {
 	const counts = bySeverity(findings);
 	const parts = SEVERITIES.filter(severity => counts[severity]).map(severity => `${counts[severity]} ${severity}`);
 	const top = findings.slice(0, 3).map(item => item.title).join('; ');
 	const scope = coverage.selectedTools ? 'the selected checks (' + coverage.selectedTools.join(', ') + ')' : `${coverage.pages} page${coverage.pages === 1 ? '' : 's'} across ${coverage.viewports.length} viewport${coverage.viewports.length === 1 ? '' : 's'}, ${coverage.interactions} recorded interactions, ${coverage.forms} forms and ${coverage.securityChecks} security checks`;
-	if (verdict === 'blocked') return `QASE could not load ${target}, so no testing was possible. See the limitations for the exact error.`;
+	if (verdict === 'blocked') {
+		// #24398: render the real diagnostics when present; the legacy generic
+		// sentence stays ONLY for runs without a diagnostics record.
+		const block = navigationFailureReport(navigationFailure);
+		if (block) return `QASE could not load ${target}, so no testing was possible. ${block.text}`;
+		return `QASE could not load ${target}, so no testing was possible. See the limitations for the exact error.`;
+	}
 	if (coverage.selectedTools && verdict === 'partial') return 'The selected checks could not be fully verified. See the individual checks for details.';
 	if (!findings.length) return `QASE tested ${scope} on ${target} and found no defects that passed verification.`;
 	return `QASE tested ${scope} on ${target} and confirmed ${findings.length} defect${findings.length === 1 ? '' : 's'} (${parts.join(', ')}). Most important: ${top}.`;
@@ -138,10 +170,16 @@ export async function refineWithReasoner({ models, target, findings, checks, cov
 	};
 }
 
-export function buildReport({ session, findings, dismissed, coverage, limitations, models, triageStats, loaded, refined = {}, runtime, adaptive }) {
+export function buildReport({ session, findings, dismissed, coverage, limitations, models, triageStats, loaded, refined = {}, runtime, adaptive, domSummary, navigationFailure }) {
 	const sorted = [...findings].sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
+	// #24398: structured navigation diagnostics — only present when navigation
+	// actually failed with a record; legacy reports are unchanged.
+	const navigationBlock = navigationFailureReport(navigationFailure);
 	// The completion gate overrides a clean verdict: an incomplete run is never a "pass".
-	const coverageGaps = limitations.some(item => item.affectsCoverage) || (adaptive && adaptive.gate.status !== 'complete');
+	// A planned save that was never confirmed with a matching visible receipt is a
+	// coverage gap too — the save stays a report gap until its own form has a receipt.
+	const formSaveGaps = (session.hybrid?.plan?.scenarios ?? []).map(plannedSaveGap).filter(Boolean);
+	const coverageGaps = formSaveGaps.length > 0 || limitations.some(item => item.affectsCoverage) || (adaptive && adaptive.gate.status !== 'complete');
 	const verdict = adaptive?.gate.status === 'blocked' ? 'blocked' : verdictFor({ findings: sorted, loaded, coverageGaps });
 	const covered = coverage.selectedTools ? (adaptive?.plan.scenarios ?? []).filter(item => item.tested).map(item => item.title) : [
 		`${coverage.pages} page${coverage.pages === 1 ? '' : 's'} crawled and audited (${coverage.viewports.join(', ')})`,
@@ -157,10 +195,13 @@ export function buildReport({ session, findings, dismissed, coverage, limitation
 	return {
 		ts: Date.now(),
 		verdict,
+		// #24398: structured navigation diagnostics — only present when navigation
+		// actually failed with a record; legacy reports are unchanged.
+		...(navigationBlock ? { navigationFailure: { ...navigationFailure, headline: navigationBlock.headline, reportText: navigationBlock.text } } : {}),
 		summary: (loaded && coverage.selectedTools && checkedSummary(adaptive?.plan?.scenarios, sorted, coverage, limitations))
-			|| refined.summary || deterministicSummary({ target: session.targetUrl, findings: sorted, coverage, verdict }),
+			|| refined.summary || deterministicSummary({ target: session.targetUrl, findings: sorted, coverage, verdict, navigationFailure }),
 		covered,
-		notCovered: [...new Set([...limitations.map(item => item.message),
+		notCovered: [...new Set([...limitations.map(item => item.message), ...formSaveGaps,
 			...(adaptive?.selections ?? []).filter(row => row.gap).map(row => row.title + ': ' + row.reason)])],
 		recommendations: refined.recommendations?.length ? refined.recommendations : sorted.slice(0, 6).map(item => `[${item.severity}] ${item.title}`),
 		targetUrl: session.targetUrl,
@@ -170,7 +211,21 @@ export function buildReport({ session, findings, dismissed, coverage, limitation
 		qaEngine: {
 			version: 2,
 			selectedCoverage: adaptive?.selections ?? [],
+			formOutcomes: (session.hybrid?.plan?.scenarios ?? []).flatMap(item => item.formOutcomes ?? []),
+			formSaveGaps,
+			runtimeDiagnostics: session.hybrid?.runtimeDiagnostics,
+			domCaseEvidence: session.hybrid?.domCaseEvidence,
+			formValidation: session.hybrid?.pageReview?.formValidation ?? [],
 			coverage,
+			// Phase 12 T9/T10: the DOM Engine summary (aggregate of the stored
+			// audit records). Key omitted when null — DOM-off reports are
+			// byte-identical. Exposed on qaEngine (the live evidence view and
+			// autogen read this) AND at the top level (markdown/PDF renderers).
+			...(domSummary ? { domSummary } : {}),
+			// Navigation Testing Engine (#24510): the Check-ID-stamped check
+			// records — additive; key omitted when the run did no navigation
+			// checks (legacy reports stay byte-identical).
+			...(session.hybrid?.navigationChecks?.length ? { navigationChecks: session.hybrid.navigationChecks } : {}),
 			models: {
 				reasoner: { model: models.state.reasoner.model, used: models.state.reasoner.calls > 0, calls: models.state.reasoner.calls, failures: models.state.reasoner.failures, tokens: models.state.reasoner.inputTokens + models.state.reasoner.outputTokens, enabled: models.state.reasoner.enabled, lastError: models.state.reasoner.lastError },
 				jev: { model: models.state.jev.model, used: models.state.jev.calls > 0, calls: models.state.jev.calls, failures: models.state.jev.failures, tokens: models.state.jev.inputTokens + models.state.jev.outputTokens, enabled: models.state.jev.enabled, lastError: models.state.jev.lastError }
@@ -201,11 +256,35 @@ export function adaptiveReport({ session, findings, dismissed, coverage, limitat
 		...(item.navigation ? { navigation: item.navigation, artifactId: item.artifactId } : {})
 	}));
 	const byGroup = group => findings.filter(item => coverageRows.some(row => row.group === group && row.findingIds?.includes(item.id)));
-	const findingLine = item => `[${item.severity}] ${item.title} — ${pathOf(item.url)}`;
+	// Navigation Testing Engine (#24510): destination-mismatch findings carry
+	// the Check ID, both destinations and the observed heading inline — the
+	// report line is the traceable record for NAV-XXX.
+	const findingLine = item => {
+		const base = `[${item.severity}] ${item.title} — ${pathOf(item.url)}`;
+		if (item.detector === 'navigation.destination_mismatch' && item.data?.checkId) {
+			const d = item.data;
+			const parts = [
+				`Check ID: ${d.checkId}`,
+				d.expectedDestination ? `expected destination: ${d.expectedDestination}` : null,
+				d.actualDestination ? `actual destination: ${pathOf(d.actualDestination)}` : null,
+				d.observedHeading ? `observed heading: "${d.observedHeading}"` : null,
+				(item.evidenceRefs ?? [])[0]?.ref ? `evidence: ${item.evidenceRefs[0].ref}` : null
+			].filter(Boolean);
+			return `${base} (${parts.join(', ')})`;
+		}
+		return base;
+	};
 	const pageRows = Object.entries(graph.pages).slice(0, 80).map(([url, page]) => ({ url: pathOf(url), title: page.heading || page.title || '', auth: page.auth ?? 'public', status: page.status ?? 200, discoveredBy: page.discoveredBy, findings: findings.filter(item => item.url === url).length, features: Object.entries(page.features ?? {}).filter(([key, value]) => typeof value === 'number' && value > 0 && !['links', 'controls', 'headings'].includes(key)).map(([key]) => key) }));
 	const reasoner = models.state.reasoner; const jev = models.state.jev;
 	const tokens = { reasoner: { calls: reasoner.calls, input: reasoner.inputTokens, output: reasoner.outputTokens }, jev: { calls: jev.calls, input: jev.inputTokens, output: jev.outputTokens }, byTask: routing.tokens, total: reasoner.inputTokens + reasoner.outputTokens + jev.inputTokens + jev.outputTokens };
 	const section = (id, title, items) => ({ id, title, items: items.filter(item => item !== undefined && item !== '').map(item => typeof item === 'string' ? item.slice(0, 600) : item) });
+	const diagnostics = session.hybrid?.runtimeDiagnostics;
+	const runtimeIndex = diagnostics ? [
+		'Runtime monitoring ' + diagnostics.status + ' · ' + diagnostics.events.length + ' retained events',
+		...diagnostics.events.filter(event => event.reason || event.performance).slice(-10).map(event =>
+			[event.classification, event.method, event.url, event.status, event.reason,
+				event.performance && (event.durationMs ?? event.observedMs) + ' ms', event.id].filter(Boolean).join(' · '))
+	] : [];
 	const sections = [
 		section('summary', '1. Executive summary', [`Verdict: ${verdict}. Completion gate: ${gate.status}.`, `${findings.length} confirmed finding(s); ${counts.passed} of ${coverageRows.length} categories passed, ${counts.failed} failed.`]),
 		section('gate', '2. Completion gate', gate.checks.map(check => `${check.ok ? '✓' : '✗'} ${check.id}: ${check.detail}`)),
@@ -218,7 +297,7 @@ export function adaptiveReport({ session, findings, dismissed, coverage, limitat
 		section('capabilities', coverage.selectedTools ? '9. Selected check coverage' : `9. Capability matrix (${CAPABILITY_COUNT} categories)`, [`${Object.entries(counts).map(([state, n]) => `${STATE_LABEL[state]} ${n}`).join(' · ')}`]),
 		section('severity', '10. Findings by severity', SEVERITIES.map(severity => `${severity}: ${findings.filter(item => item.severity === severity).length}`)),
 		section('findings', '11. Findings', findings.slice(0, 40).map(findingLine)),
-		section('evidence', '12. Evidence index', findings.slice(0, 40).map(item => `${item.title}: ${item.artifactId ? `screenshot ${item.artifactId}; ` : ''}${(item.steps ?? []).length} step(s); ${String(item.evidence ?? '').split('\n')[0].slice(0, 160)}`)),
+		section('evidence', '12. Evidence index', [...runtimeIndex, ...findings.slice(0, 40).map(item => `${item.title}: ${item.artifactId ? `screenshot ${item.artifactId}; ` : ''}${(item.steps ?? []).length} step(s); ${String(item.evidence ?? '').split('\n')[0].slice(0, 160)}`)]),
 		// DOM integrity is reported with motion and interaction: both come from watching the page change.
 		...['functional', 'layout', 'motion', 'a11y', 'performance', 'security'].map((group, index) => {
 			const groups = group === 'motion' ? ['motion', 'dom'] : [group];
@@ -241,6 +320,11 @@ export function adaptiveReport({ session, findings, dismissed, coverage, limitat
 		completion: gate,
 		capabilityMatrix: coverageRows,
 		capabilitySummary: { total: coverageRows.length, ...counts },
+		// UCB-03 (#24462): unified 8-status summary of the coverage rows —
+		// legacy states mapped losslessly; Skipped/Not Started NEVER folded
+		// into Passed (summarizeStatuses keeps the buckets apart and the
+		// passRate denominator is executed-only).
+		unifiedStatusSummary: summarizeStatuses(coverageRows),
 		plan: { revisions: plan.revisions, scenarios, ...(plan.toolPriority ? { toolPriority: plan.toolPriority } : {}) },
 		applicationGraph: { pages: pageRows, transitions: graph.transitions.length, roles: graph.roles, features: Object.fromEntries(Object.entries(graph.features).filter(([, n]) => n > 0)), auth: { detected: graph.auth.detected, signedIn, identifierStep: graph.auth.identifierStep, reauthentications: graph.auth.reauthentications ?? 0, blockedReason: graph.auth.blockedReason, verifiedBy: graph.auth.verifiedBy } },
 		observation,

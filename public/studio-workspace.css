@@ -575,8 +575,8 @@ body.studio-workspace .findings-selection {
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: color-mix(in srgb, var(--surface-1) 94%, transparent);
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--text) 7%, transparent);
+  background: rgba(124, 124, 124, 0.485); background: color-mix(in srgb, var(--surface-1) 94%, transparent);
+  box-shadow: 0 6px 18px rgba(1, 2, 3, 0.065); box-shadow: 0 6px 18px color-mix(in srgb, var(--text) 7%, transparent);
   backdrop-filter: blur(10px);
 }
 body.studio-workspace .findings-selection-all {
@@ -593,7 +593,7 @@ body.studio-workspace .findings-selection-count {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-body.studio-workspace .finding.is-selected { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+body.studio-workspace .finding.is-selected { border-color: rgb(174, 191, 237); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
 body.studio-workspace .finding-select {
   position: absolute;
   z-index: 2;
@@ -816,14 +816,14 @@ body.studio-workspace .qa-security-auth-scope { display: block; margin-top: 6px;
 body.studio-workspace .qa-security-auth-scope textarea { font: 13px var(--font-ui); }
 body.studio-workspace .founder-intro {
   padding: 14px;
-  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+  border-color: rgb(186, 200, 237); border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
   border-radius: 10px;
-  background: color-mix(in srgb, var(--accent) 7%, var(--surface-1));
+  background: rgb(242, 244, 253); background: color-mix(in srgb, var(--accent) 7%, var(--surface-1));
 }
 body.studio-workspace .founder-intro > span {
-  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+  border-color: rgb(184, 198, 237); border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
   border-radius: 8px;
-  background: color-mix(in srgb, var(--accent) 11%, var(--surface-1));
+  background: rgb(235, 239, 253); background: color-mix(in srgb, var(--accent) 11%, var(--surface-1));
   color: var(--accent);
 }
 body.studio-workspace .founder-intro strong {
@@ -861,8 +861,8 @@ body.studio-workspace .founder-modal textarea:focus-visible {
   outline-offset: 2px;
 }
 body.studio-workspace .founder-authorization {
-  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
-  background: color-mix(in srgb, var(--accent) 6%, var(--surface-1));
+  border-color: rgb(186, 200, 237); border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+  background: rgb(243, 246, 254); background: color-mix(in srgb, var(--accent) 6%, var(--surface-1));
 }
 body.studio-workspace summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 body.studio-workspace .toasts .toast { background: var(--surface-1); color: var(--text); }
@@ -895,7 +895,7 @@ body.studio-workspace .page-route-notice[data-state="loading"]::before {
   background: var(--accent);
   content: "";
 }
-body.studio-workspace .page-route-notice[data-state="error"] { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
+body.studio-workspace .page-route-notice[data-state="error"] { border-color: rgb(234, 238, 244); border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
 body.studio-workspace .page-route-notice .btn { flex: none; min-height: 30px; }
 
 /* Product polish: the launcher owns one real scroll region. Keeping the
@@ -920,7 +920,7 @@ body.studio-workspace :is(.qa-modal, .sqa-modal, .founder-modal) .modal-body {
 body.studio-workspace :is(.qa-modal, .sqa-modal, .founder-modal) .modal-foot {
   position: static;
   flex: 0 0 auto;
-  box-shadow: 0 -8px 20px color-mix(in srgb, var(--bg) 8%, transparent);
+  box-shadow: 0 -8px 20px rgba(18, 18, 19, 0.074); box-shadow: 0 -8px 20px color-mix(in srgb, var(--bg) 8%, transparent);
 }
 
 /* My account is a compact settings surface with a fixed identity header,
@@ -1078,7 +1078,7 @@ body.studio-workspace .account-dialog :is(input, textarea) {
 body.studio-workspace .account-dialog textarea { min-height: 76px; resize: vertical; }
 body.studio-workspace .account-dialog :is(input, textarea):focus-visible {
   border-color: var(--accent);
-  outline: 2px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  outline: 2px solid rgba(13, 24, 60, 0.259); outline: 2px solid color-mix(in srgb, var(--accent) 35%, transparent);
   outline-offset: 1px;
 }
 body.studio-workspace .account-actions { display: flex; justify-content: flex-end; }
@@ -1172,7 +1172,7 @@ body.studio-workspace .pane-resizer { display: none; }
   }
   body.studio-workspace .pane-resizer:is(:hover, :focus-visible)::after,
   html[data-pane-resizing] body.studio-workspace .pane-resizer::after {
-    background: color-mix(in srgb, var(--accent) 64%, transparent);
+    background: rgba(19, 36, 90, 0.39); background: color-mix(in srgb, var(--accent) 64%, transparent);
   }
   body.studio-workspace .pane-resizer--runs { grid-column: 1; }
   body.studio-workspace .pane-resizer--agent { grid-column: 2; }
@@ -1371,7 +1371,7 @@ body.studio-workspace .route-page-mark {
   width: 42px;
   height: 42px;
   place-items: center;
-  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--border));
+  border: 1px solid rgb(180, 195, 237); border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--border));
   border-radius: 12px;
   background: var(--accent-soft);
   color: var(--accent);
@@ -1484,8 +1484,8 @@ body.studio-workspace .route-page .modal-foot {
   min-height: 72px;
   padding: 14px clamp(24px, 5vw, 64px);
   border-top: 1px solid var(--border);
-  background: color-mix(in srgb, var(--surface-1) 94%, transparent);
-  box-shadow: 0 -10px 28px color-mix(in srgb, var(--bg) 8%, transparent);
+  background: rgba(124, 124, 124, 0.485); background: color-mix(in srgb, var(--surface-1) 94%, transparent);
+  box-shadow: 0 -10px 28px rgba(18, 18, 19, 0.074); box-shadow: 0 -10px 28px color-mix(in srgb, var(--bg) 8%, transparent);
 }
 
 body.studio-workspace .account-dialog.route-page {
@@ -1677,12 +1677,12 @@ body.studio-workspace .results-page-meta > span {
   white-space: nowrap;
 }
 body.studio-workspace .results-page-meta #results-page-status {
-  border-color: color-mix(in srgb, #2253c5 35%, var(--border));
-  color: color-mix(in srgb, #153580 76%, var(--text));
+  border-color: rgb(175, 192, 228); border-color: color-mix(in srgb, #2253c5 35%, var(--border));
+  color: rgb(20, 41, 85); color: color-mix(in srgb, #153580 76%, var(--text));
 }
 body.studio-workspace .results-page-meta #results-page-status[data-status="blocked"] {
-  border-color: color-mix(in srgb, #d97706 42%, var(--border));
-  color: color-mix(in srgb, #b45309 78%, var(--text));
+  border-color: rgb(222, 197, 170); border-color: color-mix(in srgb, #d97706 42%, var(--border));
+  color: rgb(90, 54, 34); color: color-mix(in srgb, #b45309 78%, var(--text));
 }
 body.studio-workspace .results-page-actions {
   display: flex;

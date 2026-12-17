@@ -98,8 +98,8 @@ html[data-qase-layout="studio-mock"] .studio-host-rail {
 }
 
 .studio-host-item.is-active {
-	border-color: color-mix(in srgb, var(--studio-host-action) 28%, transparent);
-	background: color-mix(in srgb, var(--studio-host-action) 10%, transparent);
+	border-color: rgba(56, 56, 56, 0.219); border-color: color-mix(in srgb, var(--studio-host-action) 28%, transparent);
+	background: rgba(23, 23, 23, 0.091); background: color-mix(in srgb, var(--studio-host-action) 10%, transparent);
 	color: var(--studio-host-action);
 }
 
@@ -259,7 +259,7 @@ html[data-studio-resizing="true"][data-qase-layout="studio-mock"] body {
 
 .studio-context-user {
 	margin-left: 18px !important;
-	background: color-mix(in srgb, var(--studio-host-action) 10%, transparent);
+	background: rgba(23, 23, 23, 0.091); background: color-mix(in srgb, var(--studio-host-action) 10%, transparent);
 }
 
 .studio-context-agent {
@@ -338,7 +338,7 @@ html[data-qase-layout="studio-mock"] .studio-tool-header {
 }
 
 .studio-theme-control select:hover {
-	border-color: color-mix(in srgb, var(--studio-host-action) 55%, var(--studio-host-border));
+	border-color: rgb(124, 124, 124); border-color: color-mix(in srgb, var(--studio-host-action) 55%, var(--studio-host-border));
 }
 
 .studio-theme-control select:focus-visible {
@@ -371,7 +371,7 @@ html[data-qase-layout="studio-mock"] .studio-tool-header {
 }
 
 .studio-context-toggle:hover {
-	border-color: color-mix(in srgb, var(--studio-host-action) 55%, var(--studio-host-border));
+	border-color: rgb(124, 124, 124); border-color: color-mix(in srgb, var(--studio-host-action) 55%, var(--studio-host-border));
 }
 
 html[data-qase-layout="studio-mock"] .app,

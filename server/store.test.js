@@ -26,6 +26,20 @@ test('hybrid durable events are written before publication and filesystem failur
   assert.throws(() => store.emit(session, 'hybrid.state', {}, { durable: true }));
 });
 
+test('explicit checkpoint includes unannounced edits even when the session was cached', async t => {
+  const previous = process.cwd();
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'qase-store-flush-'));
+  t.after(async () => { process.chdir(previous); await fs.rm(directory, { recursive: true, force: true }); });
+  process.chdir(directory);
+  const store = await import('./store.js?flush=' + randomUUID());
+  const session = store.createSession('Before the edit');
+  store.flushSessions({ strict: true });
+  session.title = 'After the edit';
+  store.flushSessions();
+  const saved = JSON.parse(await fs.readFile(path.join(directory, '.qase', 'sessions.json'), 'utf8'));
+  assert.equal(saved.find(item => item.id === session.id).title, session.title);
+});
+
 test('Windows session checkpoints retry a brief atomic replacement lock', { skip: process.platform !== 'win32' }, async t => {
   const before = process.cwd();
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'qase-store-replace-'));

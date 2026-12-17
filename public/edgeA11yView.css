@@ -1,0 +1,37 @@
+/* Edge Phase 07 (#24487): Accessibility Analysis view.
+   Mirrors edgeLayoutView.css conventions (elv- → eav-). */
+
+.eav-root { display: flex; flex-direction: column; gap: 0.75rem; padding: 0.5rem 0; }
+.eav-root[hidden] { display: none; }
+
+.eav-notice { font-size: 0.85rem; color: #5a626a; margin: 0; min-height: 1.2em; }
+.eav-notice[data-tone="ok"] { color: #1a7f37; }
+.eav-notice[data-tone="fail"] { color: #b42318; }
+
+.eav-controls { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.eav-controls select { min-width: 12rem; }
+
+.eav-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+.eav-table th, .eav-table td { text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--border, #e4e7ea); vertical-align: top; }
+.eav-empty { color: #6a7178; font-size: 0.85rem; padding: 0.5rem 0; }
+
+.eav-detail { border: 1px solid var(--border, #d7dce1); border-radius: 8px; padding: 0.75rem; display: flex; flex-direction: column; gap: 0.6rem; }
+.eav-detail h4 { margin: 0; }
+.eav-meta { font-size: 0.8rem; color: #5a626a; margin: 0; }
+
+.eav-section { border-top: 1px dashed var(--border, #e4e7ea); padding-top: 0.5rem; }
+.eav-section h5 { margin: 0 0 0.25rem; font-size: 0.85rem; }
+.eav-line { margin: 0.1rem 0; font-size: 0.8rem; }
+
+.eav-finding { border: 1px solid var(--border, #e4e7ea); border-radius: 6px; margin: 0.3rem 0; font-size: 0.82rem; }
+.eav-finding summary { cursor: pointer; padding: 0.35rem 0.5rem; }
+.eav-finding-body { padding: 0.4rem 0.6rem 0.5rem; border-top: 1px solid var(--border, #eef0f2); display: flex; flex-direction: column; gap: 0.3rem; }
+.eav-finding-line { margin: 0; }
+.eav-remediation { margin: 0; color: #1f6feb; }
+.eav-actions { margin: 0.2rem 0 0; display: flex; flex-wrap: wrap; gap: 0.35rem; }
+
+.eav-shot { margin: 0.25rem 0; }
+.eav-shot img { max-width: 320px; max-height: 200px; border: 1px solid var(--border, #d7dce1); border-radius: 4px; display: block; }
+.eav-shot figcaption { font-size: 0.75rem; color: #6a7178; margin-top: 0.15rem; }
+
+.eav-pager { display: flex; gap: 0.5rem; align-items: center; font-size: 0.8rem; }

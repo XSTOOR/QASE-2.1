@@ -57,3 +57,29 @@ test('markdown report omits the block for legacy runs without scopeSelection', (
 	};
 	assert.doesNotMatch(buildReportMarkdown(session), /What was tested/);
 });
+
+test('store persists a whitelisted backendDbSelection on run creation (UCB-08 #24467)', async t => {
+	const store = await freshStore();
+	t.after(() => { store.flushSessions(); process.chdir(originalDirectory); });
+	const session = store.createSession('Backend run', { scopeSelection: ['backend-db'], backendDbSelection: ['connectivity', 'bogus-subcategory', 'connectivity', 'integrity'] });
+	assert.deepEqual(session.backendDbSelection, ['connectivity', 'integrity']);
+	// Full-scan-as-explicit-array never reaches the store in production (the
+	// route normalizes all-4 to undefined and omits the field); a DIRECT call
+	// with an all-4 array trips the store's type guard, exactly like the
+	// networkRuntime all-20 precedent (verified parity, not an accident).
+	assert.throws(() => store.createSession('Backend full scan', { scopeSelection: ['backend-db'], backendDbSelection: ['connectivity', 'schema', 'integrity', 'persistence'] }),
+		/invalid backend database selection/);
+	// Garbage degrades to full-scan (undefined), not an error.
+	const garbage = store.createSession('Backend garbage', { scopeSelection: ['backend-db'], backendDbSelection: 'garbage' });
+	assert.equal(garbage.backendDbSelection, undefined);
+	// A meaningful-but-invalid array (unknown ids only) is rejected by the
+	// store's type guard — same contract as networkRuntimeSelection.
+	assert.throws(() => store.createSession('Bad', { backendDbSelection: ['totally-unknown'] }), /invalid backend database selection/);
+	// Legacy runs are untouched (undefined, not []).
+	const legacy = store.createSession('Legacy run', {});
+	assert.equal(legacy.backendDbSelection, undefined);
+	// The selection survives a store flush/reload round-trip.
+	store.flushSessions();
+	const reloaded = JSON.parse(await fs.readFile(path.join(process.cwd(), '.qase', 'sessions.json'), 'utf8'));
+	assert.deepEqual(reloaded.find(item => item.id === session.id).backendDbSelection, ['connectivity', 'integrity']);
+});

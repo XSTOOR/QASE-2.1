@@ -115,3 +115,94 @@ test('independent worker and API stores retrieve evidence from the shared root',
 	assert.equal(api.list('shared-run').length, 1);
 	assert.equal(api.get('shared-run', meta.artifactId).bytes.toString(), 'evidence');
 });
+
+// ---- P14-2 (#25129): evidence integrity -------------------------------------
+
+test('save persists a sha256 digest that verifies on read', () => {
+	const store = createArtifactStore({ root: tempRoot() });
+	const png = Buffer.from('89504e470d0a1a0a6789', 'hex');
+	const meta = store.save({ id: 'integ-run' }, { fileName: 'shot.png', bytes: png });
+	assert.equal(meta.integrity.algorithm, 'sha256');
+	assert.match(meta.integrity.sha256, /^[a-f0-9]{64}$/);
+	const found = store.get('integ-run', meta.artifactId);
+	assert.ok(found);
+	// get() succeeds exactly because the digest matched.
+	assert.equal(found.bytes.length, png.length);
+	const withVerdict = store.getWithIntegrity('integ-run', meta.artifactId);
+	assert.deepEqual(withVerdict.integrity, { verified: true, reason: null });
+});
+
+test('tampered bytes fail the read honestly (QASE_ARTIFACT_INTEGRITY), never serve', () => {
+	const root = fixedRoot();
+	const store = createArtifactStore({ root });
+	const meta = store.save({ id: 'tamper-run' }, { fileName: 'shot.png', bytes: Buffer.from('original-evidence') });
+	// Mutate the stored bytes behind the store's back.
+	const filePath = path.join(dirOf(root, 'tamper-run'), meta.fileName);
+	fs.writeFileSync(filePath, Buffer.from('tampered-evidence'));
+	assert.throws(() => store.get('tamper-run', meta.artifactId), error => {
+		assert.equal(error.code, 'QASE_ARTIFACT_INTEGRITY');
+		assert.equal(error.reason, 'checksum-mismatch');
+		return true;
+	});
+	// getWithIntegrity reports the same verdict without throwing.
+	const verdict = store.getWithIntegrity('tamper-run', meta.artifactId);
+	assert.equal(verdict.integrity.verified, false);
+	assert.equal(verdict.integrity.reason, 'checksum-mismatch');
+});
+
+test('legacy sidecar without a digest reads unverified, never fabricated-clean', () => {
+	const root = fixedRoot();
+	const store = createArtifactStore({ root });
+	const meta = store.save({ id: 'legacy-run' }, { fileName: 'old.png', bytes: Buffer.from('legacy') });
+	// Strip the integrity field from the sidecar (pre-P14-2 shape).
+	const sidecarPath = path.join(dirOf(root, 'legacy-run'), `${meta.artifactId}.json`);
+	const sidecar = JSON.parse(fs.readFileSync(sidecarPath, 'utf8'));
+	delete sidecar.integrity;
+	fs.writeFileSync(sidecarPath, JSON.stringify(sidecar));
+	const verdict = store.getWithIntegrity('legacy-run', meta.artifactId);
+	assert.deepEqual(verdict.integrity, { verified: false, reason: 'missing-digest' });
+	// getWithIntegrity still exposes the legacy bytes (readable, honestly
+	// unverified); get() refuses anything unverified, including legacy.
+	assert.equal(verdict.bytes.toString(), 'legacy');
+	assert.throws(() => store.get('legacy-run', meta.artifactId), /Artifact integrity failure \(missing-digest\)/);
+});
+
+test('an invalid digest in the sidecar is rejected, not compared', () => {
+	const root = fixedRoot();
+	const store = createArtifactStore({ root });
+	const meta = store.save({ id: 'bad-digest-run' }, { fileName: 'a.png', bytes: Buffer.from('x') });
+	const sidecarPath = path.join(dirOf(root, 'bad-digest-run'), `${meta.artifactId}.json`);
+	const sidecar = JSON.parse(fs.readFileSync(sidecarPath, 'utf8'));
+	sidecar.integrity.sha256 = 'not-a-hex-digest';
+	fs.writeFileSync(sidecarPath, JSON.stringify(sidecar));
+	const verdict = store.getWithIntegrity('bad-digest-run', meta.artifactId);
+	assert.equal(verdict.integrity.reason, 'invalid-digest');
+	assert.throws(() => store.get('bad-digest-run', meta.artifactId), /Artifact integrity failure \(invalid-digest\)/);
+});
+
+test('image magic bytes correct the declared content type honestly', () => {
+	const store = createArtifactStore({ root: tempRoot() });
+	const pngBytes = Buffer.from('89504e470d0a1a0a6789', 'hex');
+	const pngMeta = store.save({ id: 'sniff-run' }, { fileName: 'real.png', bytes: pngBytes });
+	assert.equal(pngMeta.contentType, 'image/png');
+	// A .png whose bytes are actually a JPEG reports image/jpeg — never silently wrong.
+	const jpegBytes = Buffer.from('ffd8ffe000104a464946', 'hex');
+	const mislabeled = store.save({ id: 'sniff-run' }, { fileName: 'fake.png', bytes: jpegBytes });
+	assert.equal(mislabeled.contentType, 'image/jpeg');
+	// A non-image payload keeps its extension-based type (JSON evidence, etc.).
+	const jsonMeta = store.save({ id: 'sniff-run' }, { fileName: 'evidence.json', bytes: Buffer.from('{}') });
+	assert.equal(jsonMeta.contentType, 'application/json');
+	// A .txt artifact whose bytes are a real PNG reports image/png.
+	const txtMeta = store.save({ id: 'sniff-run' }, { fileName: 'image-as.txt', bytes: pngBytes });
+	assert.equal(txtMeta.contentType, 'image/png');
+});
+
+/** Resolves a fixed temp root directory (test helper). */
+function fixedRoot() {
+	return fs.mkdtempSync(path.join(os.tmpdir(), 'qase-artifacts-fixed-'));
+}
+
+/** Path of a session directory inside a fixed root. */
+function dirOf(root, sessionId) {
+	return path.join(root, sessionId);
+}

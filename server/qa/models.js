@@ -231,9 +231,11 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 		visionAvailable: () => reasonerAvailable() && settings.reasoner.vision && state.reasoner.visionOk !== false,
 
 		/** One chat completion: { message, text, toolCalls } or undefined. */
-		async chat(messages, { tools, maxTokens = 4096, temperature = 0.2, signal, purpose = 'chat', singleAttempt = false, requireComplete = false } = {}) {
+		async chat(messages, { tools, maxTokens = 4096, temperature = 0.2, signal, purpose = 'chat', singleAttempt = false, requireComplete = false, callLimit = Infinity } = {}) {
 			messages = withToday(messages, now());
-			for (let attempt = 0; attempt < 3 && reasonerAvailable(); attempt++) {
+			// callLimit is the hard stage budget: a transient retry cannot spend
+			// the next stage's calls (b23a070 contract, dropped by the merge).
+			for (let attempt = 0; attempt < 3 && reasonerAvailable() && state.reasoner.calls < callLimit; attempt++) {
 				signal?.throwIfAborted();
 				state.reasoner.calls++;
 				try {
@@ -261,7 +263,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 				} catch (error) {
 					if (signal?.aborted) throw signal.reason;
 					recordFailure('reasoner', error, purpose, attempt);
-					if (singleAttempt || !retryable(error) || !reasonerAvailable() || attempt === 2) return undefined;
+					if (singleAttempt || !retryable(error) || state.reasoner.calls >= callLimit || !reasonerAvailable() || attempt === 2) return undefined;
 					await sleep(1500 * 2 ** attempt, signal);
 				}
 			}

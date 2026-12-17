@@ -106,11 +106,59 @@ export async function runReleaseGate(options = {}) {
 		const passed = results.every(result => result.ok) && p95Ms <= config.maximumP95Ms;
 		return Object.freeze({ name, attempts: results.length, passed, p95Ms, statuses: results.map(result => result.status) });
 	});
+	const edgeCheck = await runEdgeAvailabilityCheck({
+		environment: options.environment,
+		registryEntry: options.registryEntry
+	});
+	// Gate passes only when smoke targets pass AND (if Edge is REQUIRED) the
+	// Edge binary is present. A warn-status Edge check (not required, absent)
+	// is a recorded limitation — it never blocks the release.
+	const passed = targets.every(target => target.passed) && edgeCheck.gateStatus !== 'fail';
 	return Object.freeze({
 		releaseId: config.releaseId,
-		passed: targets.every(target => target.passed),
+		passed,
 		maximumP95Ms: config.maximumP95Ms,
-		targets: Object.freeze(targets)
+		targets: Object.freeze(targets),
+		edge: edgeCheck
+	});
+}
+
+/**
+ * P14-3 (#25130): Edge-availability deployment check.
+ *
+ * QASE_EDGE_REQUIRED === 'true'  → the release gate FAILS if no real Edge
+ *   binary resolves (the deployment promised Edge; honest failure, never a
+ *   Chromium substitute).
+ * anything else (default)       → the check records availability but never
+ *   fails the gate: Edge absence is a recorded limitation, not a release
+ *   blocker. The probe is version-only (registry --version) — it never
+ *   launches a browser.
+ */
+export async function runEdgeAvailabilityCheck(options = {}) {
+	const environment = options.environment ?? process.env;
+	const registryEntry = options.registryEntry ?? (async () => {
+		const { localBrowserEntry } = await import('./localBrowserRegistry.js');
+		return localBrowserEntry('edge');
+	});
+	const required = environment.QASE_EDGE_REQUIRED === 'true';
+	let probe;
+	try {
+		probe = await registryEntry('edge');
+	} catch (error) {
+		probe = { status: 'probe-error', reason: String(error?.message ?? error).split('\n')[0] };
+	}
+	const available = probe?.status === 'present';
+	return Object.freeze({
+		checkedAt: new Date().toISOString(),
+		required,
+		available,
+		executablePath: probe?.executablePath ?? null,
+		version: probe?.version ?? null,
+		reason: available
+			? 'real Edge binary resolved from the local browser registry (version-only probe, no launch)'
+			: `Edge not available: ${probe?.reason ?? 'registry status ' + probe?.status} (honest edge_not_available posture — never a Chromium substitute)`,
+		// Only a REQUIRED deployment fails the gate on absence.
+		gateStatus: available ? 'pass' : (required ? 'fail' : 'warn')
 	});
 }
 

@@ -17,9 +17,17 @@ services:
       QASE_RUN_STORE: local
       QASE_EXECUTION_MODE: local
       QASE_ARTIFACT_DIR: /app/evidence
+      # P14-3 (#25130): real Edge binary via volume mount. The image ships
+      # NO Edge binary; this mount + the env pointer make Edge available
+      # honestly. See docs/edge-deployment/installation.md. Without the
+      # volume the Edge layer reports edge_not_available — it never
+      # substitutes Chromium.
+      QASE_LOCAL_BROWSERS_ROOT: /app/.local-browsers
+      QASE_EDGE_ENABLED: 'true'
     volumes:
       - state:/app/.qase
       - evidence:/app/evidence
+      - local-browsers:/app/.local-browsers
     expose: ['5173']
     shm_size: 1gb
     cap_drop: [ALL]
@@ -50,3 +58,9 @@ volumes:
   evidence:
   tls:
   edge_config:
+  # P14-3 (#25130): holds the extracted microsoft-edge-stable .deb tree
+  # (opt/microsoft/msedge/microsoft-edge ...). Mounted into the app container
+  # at /app/.local-browsers; populated once per host by the operator
+  # (docs/edge-deployment/installation.md). The image itself never carries
+  # a browser binary.
+  local-browsers:

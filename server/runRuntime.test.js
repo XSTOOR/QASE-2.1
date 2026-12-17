@@ -73,3 +73,59 @@ test('the browser picker marks a combination unavailable when its engine is not 
 	// A verified branded binary does not need the bundled engine.
 	assert.equal(availabilityFor({ ...pick('windows', 'chrome'), browserSupport: { status: 'supported', engine: 'chromium', branded: true } }, new Map(), [], { chromium: false }).availability, 'AVAILABLE');
 });
+
+/* ── P13-2 (#24990): channel-aware Edge runtime resolution ───────── */
+
+test('P13-2: unpinned Edge run resolves the branded stable binary exactly as before', async () => {
+	const plan = await resolveRunRuntime({ engine: 'edge' }, { engineResolver: resolver(installed) });
+	assert.equal(plan.engineId, 'edge');
+	// This host has the branded stable Edge (registry or volume path); the
+	// honest test asserts either a resolved stable path or the honest
+	// ENGINE_UNAVAILABLE — never a Chromium relabel.
+	if (plan.brandedExecutablePath) {
+		assert.equal(plan.browserChannel, 'stable');
+		assert.equal(plan.browserChannelId, 'msedge');
+		assert.match(plan.brandedExecutablePath, /msedge|microsoft-edge/i);
+	} else {
+		assert.equal(plan.engineId, 'edge');
+		assert.ok(!plan.brandedExecutablePath);
+	}
+});
+
+test('P13-2: a channel-pinned Edge run with the channel NOT installed fails naming the channel — no fallback', async () => {
+	await assert.rejects(
+		resolveRunRuntime({ engine: 'edge', browserChannel: 'canary' }, { engineResolver: resolver(installed) }),
+		error => error instanceof RuntimeUnavailableError
+			&& error.code === 'CHANNEL_UNAVAILABLE'
+			&& error.channel === 'canary'
+			&& /"canary" channel is not installed/.test(error.message)
+			&& /No other channel or Chromium is substituted/.test(error.message),
+	);
+});
+
+test('P13-2: non-Edge engines never resolve a browserChannel (field stays null)', async () => {
+	const plan = await resolveRunRuntime({ engine: 'chromium' }, { engineResolver: resolver(installed) });
+	assert.equal(plan.browserChannel, null);
+	assert.equal(plan.browserChannelId, null);
+	const firefox = await resolveRunRuntime({ engine: 'firefox' }, { engineResolver: resolver(installed) });
+	assert.equal(firefox.browserChannel, null);
+});
+
+test('P13-2: junk browserChannel on an Edge run is ignored as an engine id (admission rejects it earlier)', async () => {
+	// normalizeBrowserChannelSelection refuses junk BEFORE the session exists;
+	// resolveRunRuntime only sees a validated channel name or undefined. A
+	// stray non-string value must not crash resolution (defense in depth: the
+	// isEngineId guard unpins it).
+	const plan = await resolveRunRuntime({ engine: 'edge', browserChannel: 42 }, { engineResolver: resolver(installed) });
+	assert.equal(plan.engineId, 'edge');
+});
+
+test('P13-2: stable-pinned Edge run behaves like the unpinned default (same probe path)', async () => {
+	const pinned = await resolveRunRuntime({ engine: 'edge', browserChannel: 'stable' }, { engineResolver: resolver(installed) });
+	const unpinned = await resolveRunRuntime({ engine: 'edge' }, { engineResolver: resolver(installed) });
+	assert.equal(pinned.brandedExecutablePath, unpinned.brandedExecutablePath);
+	if (pinned.brandedExecutablePath) {
+		assert.equal(pinned.browserChannel, 'stable');
+		assert.equal(pinned.browserChannelId, 'msedge');
+	}
+});

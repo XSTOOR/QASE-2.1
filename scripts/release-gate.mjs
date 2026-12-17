@@ -12,6 +12,13 @@ console.log(JSON.stringify({
 		passed: target.passed,
 		p95Ms: Number(target.p95Ms.toFixed(1)),
 		statuses: target.statuses
-	}))
+	})),
+	edge: report.edge ? {
+		required: report.edge.required,
+		available: report.edge.available,
+		version: report.edge.version,
+		gateStatus: report.edge.gateStatus,
+		reason: report.edge.reason
+	} : undefined
 }, null, 2));
 if (!report.passed) process.exitCode = 1;

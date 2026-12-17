@@ -90,11 +90,18 @@ export function createRouter({ models, log: saved }) {
 			const before = snapshot();
 			const started = Date.now();
 			const result = await models.decide(context, questions, options);
+			// Phase 2.3 (#24825) merge: keep upstream per-task accounting
+			// (action decisions are many; log the first, then every tenth, plus
+			// failures) AND record the chosen action choice so the Activity feed
+			// can show what JEV actually picked.
 			const cost = account(task, before);
 			tokens[task].latencyMs = (tokens[task].latencyMs ?? 0) + (Date.now() - started);
-			// Action decisions are many; log the first, then every tenth, plus failures.
 			const calls = tokens[task].jevCalls;
-			if (task !== 'action' || calls <= 1 || calls % 10 === 0 || !result) record({ task, model: result ? 'jev' : 'none', modelId: models.state.jev.model, latencyMs: Date.now() - started, reason: ROUTES[task].why, outcome: result ? `answered ${Object.keys(questions).length} questions` : `failed: ${models.state.jev.lastError ?? 'unavailable'}`, tokens: cost.tokens, ...(task === 'action' ? { call: calls } : {}) });
+			if (task !== 'action' || calls <= 1 || calls % 10 === 0 || !result) {
+				const action = task === 'action';
+				const answered = action ? result?.next?.type === 'choice' && Object.hasOwn(questions.next?.criteria ?? {}, result.next.choice) : !!result;
+				record({ task, model: answered ? 'jev' : 'none', modelId: models.state.jev.model, latencyMs: Date.now() - started, reason: ROUTES[task]?.why, outcome: answered ? (action ? result.next.choice : `answered ${Object.keys(questions).length} questions`) : `failed: ${models.state.jev.lastError ?? 'unavailable'}`, tokens: cost.tokens, ...(action ? { call: calls } : {}) });
+			}
 			return result;
 		}
 	};
@@ -116,4 +123,20 @@ export function createRouter({ models, log: saved }) {
 			return { decisions: decisions.length, byModel, escalations: decisions.filter(item => item.task === 'escalation').length, fallbacks: decisions.filter(item => item.fallback).length, tokens };
 		}
 	};
+}
+
+/**
+ * Phase 2.3 (#24825): wire a router so routing decisions also surface as
+ * Activity feed records (which model — JEV or reasoner — actually served each
+ * task). Additive: a router created without an `onDecision` behaves exactly
+ * as before. The callback is best-effort and must never throw.
+ */
+export function createRoutedActivityFeed(router, onDecision) {
+	if (typeof onDecision !== 'function') return router;
+	const wrappedDecide = (task, detail = {}) => {
+		const choice = router.decide(task, detail);
+		try { onDecision({ task, model: choice.model, fallback: choice.fallback, reason: choice.reason }); } catch { /* best effort */ }
+		return choice;
+	};
+	return { ...router, decide: wrappedDecide };
 }

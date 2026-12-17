@@ -1,0 +1,136 @@
+/* ──────────────────────────────────────────────────────────────────────────
+   Safari Connection Card (Phase 02 · #23529) — the dedicated Safari
+   WebDriver connection status surface inside the DOM Phases view.
+   Uses the same chip / panel conventions as the DOM Phases view.
+   ────────────────────────────────────────────────────────────────────────── */
+
+.safari-connection-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.sc-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 260px;
+  flex: 1 1 380px;
+}
+
+.sc-label {
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  color: var(--text-secondary);
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sc-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+  background: var(--surface-2);
+}
+
+.sc-badge[data-tone="pass"] {
+  border-color: rgba(19, 64, 44, 0.31); border-color: color-mix(in srgb, var(--ok, #3ecf8e) 45%, transparent);
+  background: rgb(226, 244, 240); background: color-mix(in srgb, var(--ok, #3ecf8e) 12%, var(--surface-2));
+  color: var(--ok, #3ecf8e);
+}
+
+.sc-badge[data-tone="fail"] {
+  border-color: rgba(79, 79, 79, 0.31); border-color: color-mix(in srgb, var(--danger, #ff6b6b) 45%, transparent);
+  background: rgb(247, 249, 252); background: color-mix(in srgb, var(--danger, #ff6b6b) 12%, var(--surface-2));
+  color: var(--danger, #ff6b6b);
+}
+
+.sc-badge[data-tone="active"] {
+  border-color: rgba(15, 29, 72, 0.31); border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--accent-soft, rgb(228, 234, 250)); background: var(--accent-soft, color-mix(in srgb, var(--accent) 10%, var(--surface-2)));
+  color: var(--accent-hover, var(--accent));
+}
+
+.sc-badge[data-tone="gap"] {
+  border-color: rgba(74, 56, 13, 0.31); border-color: color-mix(in srgb, var(--warn, #f0b429) 45%, transparent);
+  background: rgb(245, 241, 229); background: color-mix(in srgb, var(--warn, #f0b429) 12%, var(--surface-2));
+  color: var(--warn, #f0b429);
+}
+
+.sc-copy h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.sc-detail {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+  max-width: 62ch;
+}
+
+.sc-health {
+  margin: 4px 0 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.sc-health .status-chip {
+  font-size: 11px;
+  padding: 1px 8px;
+  line-height: 1.5;
+}
+
+.sc-health-detail {
+  color: var(--text-secondary);
+}
+
+.sc-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+}
+
+.sc-session {
+  margin: 0;
+  font-size: 12px;
+  font-family: var(--mono, ui-monospace, monospace);
+  color: var(--text-secondary);
+}
+
+.sc-empty {
+  margin: 0;
+  font-size: 12px;
+}
+
+.sc-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 720px) {
+  .safari-connection-card {
+    flex-direction: column;
+  }
+  .sc-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}

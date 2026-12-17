@@ -61,7 +61,7 @@ html[data-theme] body.studio-workspace .btn-primary {
 html[data-theme] body.studio-workspace .btn-primary:not(:disabled):hover { background: var(--brand-primary-hover); border-color: var(--brand-primary-hover); }
 html[data-theme] body.studio-workspace .btn-ghost { background: transparent; border: 1px solid var(--border-strong); color: var(--text); }
 html[data-theme] body.studio-workspace .btn-ghost:not(:disabled):hover { background: var(--surface-hover); border-color: var(--text-faint); color: var(--text); }
-html[data-theme] body.studio-workspace .btn-danger { background: transparent; border: 1px solid color-mix(in srgb, var(--fm-bad) 55%, transparent); color: var(--fm-bad); }
+html[data-theme] body.studio-workspace .btn-danger { background: transparent; border: 1px solid rgba(69, 23, 4, 0.355); border: 1px solid color-mix(in srgb, var(--fm-bad) 55%, transparent); color: var(--fm-bad); }
 html[data-theme] body.studio-workspace .btn-danger:not(:disabled):hover { background: var(--fm-bad-soft); }
 html[data-theme] body.studio-workspace .btn-sm { min-height: 32px; font-size: 12px; padding-inline: 12px; }
 html[data-theme] body.studio-workspace :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea) {
@@ -69,12 +69,12 @@ html[data-theme] body.studio-workspace :is(input:not([type="checkbox"]):not([typ
   transition: border-color 120ms ease, box-shadow 120ms ease;
 }
 html[data-theme] body.studio-workspace :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea):focus {
-  outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--fm-signal) 22%, transparent);
+  outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(5, 10, 25, 0.18); box-shadow: 0 0 0 3px color-mix(in srgb, var(--fm-signal) 22%, transparent);
 }
 html[data-theme] body.studio-workspace :is(button, a, input, select, textarea, summary, [tabindex]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 html[data-theme] body.studio-workspace :is(input[type="checkbox"], input[type="radio"]) { accent-color: var(--accent); }
 html[data-theme="dark"] body.studio-workspace :is(input[type="checkbox"], input[type="radio"]) { accent-color: #2148c0; }
-html[data-theme] body.studio-workspace ::selection { background: color-mix(in srgb, var(--fm-signal) 45%, transparent); color: var(--text); }
+html[data-theme] body.studio-workspace ::selection { background: rgba(9, 18, 43, 0.31); background: color-mix(in srgb, var(--fm-signal) 45%, transparent); color: var(--text); }
 html[data-theme] body.studio-workspace * { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
 
 /* Labels and chips speak in mono. */
@@ -103,7 +103,7 @@ html[data-theme] body.studio-workspace .tab.is-active .count { background: var(-
 /* Dialogs: flat panel, hairline border, quick rise. */
 html[data-theme] body.studio-workspace dialog.modal { border: 1px solid var(--border-strong); border-radius: var(--fm-radius-lg); background: var(--surface-1); box-shadow: var(--brand-shadow); }
 html[data-theme] body.studio-workspace dialog.modal[open] { animation: fm-rise 220ms var(--fm-ease) both; }
-html[data-theme] body.studio-workspace dialog::backdrop { background: var(--fm-scrim); backdrop-filter: blur(2px); }
+html[data-theme] body.studio-workspace dialog::backdrop { background: var(--fm-scrim); -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px); }
 html[data-theme] body.studio-workspace .modal-head { border-bottom: 1px solid var(--border); }
 html[data-theme] body.studio-workspace .modal-head :is(h2, h3) { font-weight: 500; letter-spacing: -.025em; }
 html[data-theme] body.studio-workspace .modal-foot { border-top: 1px solid var(--border); background: var(--surface-2); }
@@ -239,7 +239,7 @@ html[data-theme] body.studio-workspace .composer {
   margin: 0 24px 20px; padding: 8px 8px 8px 16px; border: 1px solid var(--border-strong); border-radius: 14px; background: var(--surface-1); box-shadow: none;
   transition: border-color 120ms ease, box-shadow 120ms ease;
 }
-html[data-theme] body.studio-workspace .composer:focus-within { border-color: var(--text-faint); box-shadow: 0 0 0 3px color-mix(in srgb, var(--fm-signal) 18%, transparent); }
+html[data-theme] body.studio-workspace .composer:focus-within { border-color: var(--text-faint); box-shadow: 0 0 0 3px rgba(5, 9, 21, 0.153); box-shadow: 0 0 0 3px color-mix(in srgb, var(--fm-signal) 18%, transparent); }
 html[data-theme] body.studio-workspace .composer textarea { border: 0 !important; box-shadow: none !important; background: transparent !important; font-size: 15px; }
 html[data-theme] body.studio-workspace #send-btn { border-radius: 10px; min-width: 64px; }
 html[data-theme] body.studio-workspace .composer-hint { font: 11.5px var(--fm-mono); color: var(--text-faint); }
@@ -259,7 +259,7 @@ html[data-theme] body.studio-workspace .ldv-badge { border-radius: 3px; text-tra
 html[data-theme] body.studio-workspace .stage { position: relative; }
 html[data-theme] body.studio-workspace[data-run-status="running"] .stage-inner:not([hidden])::after {
   content: ""; position: absolute; left: 0; right: 0; height: 2px; top: 0; pointer-events: none; z-index: 3;
-  background: var(--fm-signal); box-shadow: 0 -28px 40px color-mix(in srgb, var(--fm-signal) 28%, transparent);
+  background: var(--fm-signal); box-shadow: 0 -28px 40px rgba(7, 13, 30, 0.219); box-shadow: 0 -28px 40px color-mix(in srgb, var(--fm-signal) 28%, transparent);
   animation: fm-scan 2.6s linear infinite;
 }
 html[data-theme] body.studio-workspace .stage-inner { position: relative; overflow: hidden; }
@@ -314,7 +314,7 @@ html[data-theme] body.studio-workspace :is(#sidebar-new-run, #empty-start, #qa-s
 html[data-theme] body.studio-workspace :is(#sqa-submit, #founder-submit, #qa-submit):disabled { opacity: .45; }
 html[data-theme] body.studio-workspace #sidebar-new-run { justify-content: center; padding-inline: 12px; min-height: 40px; }
 html[data-theme] body.studio-workspace #sidebar-new-run::before { content: none !important; }
-html[data-theme] body.studio-workspace #stop-run { background: transparent !important; border: 1px solid color-mix(in srgb, var(--fm-bad) 55%, transparent) !important; color: var(--fm-bad) !important; border-radius: 6px !important; font: 500 12.5px var(--font-ui) !important; box-shadow: none !important; }
+html[data-theme] body.studio-workspace #stop-run { background: transparent !important; border: 1px solid rgba(69, 23, 4, 0.355) !important; border: 1px solid color-mix(in srgb, var(--fm-bad) 55%, transparent) !important; color: var(--fm-bad) !important; border-radius: 6px !important; font: 500 12.5px var(--font-ui) !important; box-shadow: none !important; }
 html[data-theme] body.studio-workspace #status-chip { border-radius: var(--fm-radius) !important; background: transparent !important; font: 11.5px var(--fm-mono) !important; box-shadow: none !important; }
 html[data-theme] body.studio-workspace #status-chip[data-status="running"] { border-color: var(--fm-signal) !important; color: var(--fm-signal-text) !important; }
 html[data-theme] body.studio-workspace .journey-run-guide { margin: 16px 24px 0; padding: 14px 16px; border: 1px solid var(--border-strong); border-radius: var(--fm-radius-lg); background: var(--surface-1); box-shadow: none; }
@@ -464,7 +464,7 @@ html[data-theme] body.studio-workspace #status-chip {
 }
 html[data-theme] body.studio-workspace #status-chip::before { content: "" !important; width: 6px; height: 6px; border-radius: 50%; background: var(--text-faint); flex: none; animation: none; box-shadow: none; }
 html[data-theme] body.studio-workspace #status-chip[data-status="running"] { color: var(--text) !important; border-color: var(--border) !important; }
-html[data-theme] body.studio-workspace #status-chip[data-status="running"]::before { background: var(--fm-signal); box-shadow: 0 0 0 0 color-mix(in srgb, var(--fm-signal) 60%, transparent); animation: fm-pulse 1.6s ease-out infinite; }
+html[data-theme] body.studio-workspace #status-chip[data-status="running"]::before { background: var(--fm-signal); box-shadow: 0 0 0 0 rgba(11, 22, 52, 0.375); box-shadow: 0 0 0 0 color-mix(in srgb, var(--fm-signal) 60%, transparent); animation: fm-pulse 1.6s ease-out infinite; }
 html[data-theme="light"] body.studio-workspace #status-chip[data-status="running"]::before { background: #1e40af; }
 html[data-theme] body.studio-workspace #status-chip[data-status="done"]::before { background: var(--fm-good); }
 html[data-theme] body.studio-workspace #status-chip:is([data-status="error"], [data-status="failed"])::before { background: var(--fm-bad); }
@@ -489,7 +489,7 @@ html[data-theme] body.studio-workspace .journey-run-guide { margin: 14px 24px 0 
 
 /* Composer: the working hint reads as a quiet line, not a box of text. */
 html[data-theme] body.studio-workspace .composer-hint { font: 12.5px var(--font-ui) !important; color: var(--text-faint) !important; }
-@keyframes fm-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--fm-signal) 55%, transparent); } 100% { box-shadow: 0 0 0 6px transparent; } }
+@keyframes fm-pulse { 0% { box-shadow: 0 0 0 0 rgba(11, 21, 49, 0.355); box-shadow: 0 0 0 0 color-mix(in srgb, var(--fm-signal) 55%, transparent); } 100% { box-shadow: 0 0 0 6px transparent; } }
 html[data-theme] body.studio-workspace .chat > .panel-head { flex-wrap: nowrap !important; flex-direction: row !important; }
 html[data-theme] body.studio-workspace .chat > .panel-head .chat-id { flex: 1 1 auto !important; width: auto !important; max-width: none !important; }
 html[data-theme] body.studio-workspace .chat > .panel-head .head-actions { margin: 0 !important; width: auto !important; justify-content: flex-end; }
@@ -671,7 +671,7 @@ html[data-theme] body.studio-workspace .qx-seg { flex-basis: 0; min-width: 3px; 
 html[data-theme] body.studio-workspace .qx-seg.qx-passed { background: var(--fm-good); }
 html[data-theme] body.studio-workspace .qx-seg.qx-failed { background: var(--fm-bad); }
 html[data-theme] body.studio-workspace .qx-seg.qx-blocked { background: var(--fm-warn); }
-html[data-theme] body.studio-workspace .qx-seg.qx-inconclusive { background: color-mix(in srgb, var(--fm-warn) 55%, var(--surface-3)); }
+html[data-theme] body.studio-workspace .qx-seg.qx-inconclusive { background: rgb(210, 190, 162); background: color-mix(in srgb, var(--fm-warn) 55%, var(--surface-3)); }
 html[data-theme] body.studio-workspace .qx-seg.qx-not_executed { background: var(--text-faint); }
 html[data-theme] body.studio-workspace .qx-seg.qx-not_applicable { background: var(--border-strong); }
 html[data-theme] body.studio-workspace .qx-seg.qx-unsupported { background: repeating-linear-gradient(135deg, var(--border-strong) 0 3px, transparent 3px 6px); }

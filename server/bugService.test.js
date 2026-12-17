@@ -119,3 +119,20 @@ test('update changes status and content; remove deletes', async () => {
 	assert.equal(await service.get('BUG-9999'), null);
 	assert.equal(await service.update('BUG-9999', {}), null);
 });
+
+test('a finding fingerprint survives status updates (Phase 11 B dedupe key)', async () => {
+	const { dir, stateFile } = tempState();
+	const service = createBugService(createLocalBugBackend({ stateDir: dir, stateFile }));
+	const bug = await service.create({ title: 'Fingerprinted bug', fingerprint: 'fpA', severity: 'low' });
+	assert.equal(bug.fingerprint, 'fpA');
+	// Status/content changes must never erase the cross-run dedupe key.
+	const patched = await service.update(bug.bugNumber, { status: 'in_progress', severity: 'medium' });
+	assert.equal(patched.fingerprint, 'fpA');
+	assert.equal(patched.status, 'in_progress');
+	// An explicit fingerprint in the patch replaces it (Phase 11 D promotion may set it).
+	const replaced = await service.update(bug.bugNumber, { fingerprint: 'fpB' });
+	assert.equal(replaced.fingerprint, 'fpB');
+	// Persistence round-trip keeps it too.
+	const reloaded = await service.get(bug.bugNumber);
+	assert.equal(reloaded.fingerprint, 'fpB');
+});

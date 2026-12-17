@@ -68,7 +68,7 @@ Reviews that finished before this existed get the brief, and the notes in their 
 ## Storage and restarts
 
 - **File store:** keeps `mode: 'full'` and normalizes `fullReview` on load.
-- **PostgreSQL:** migration `046_full_review.sql` (forward-only, additive) adds the `full_review` column and allows `run_mode = 'full'`. The state is written in the same transaction as the run.
+- **PostgreSQL:** migration `090_full_review.sql` (forward-only, additive) adds the `full_review` column and allows `run_mode = 'full'`. The state is written in the same transaction as the run.
 - **Restarts:** after a restart the server re-attaches the coordinator to every unfinished Full review. The parts resume exactly as standalone runs do (see *Known limits*).
 
 ## Configuration

@@ -172,13 +172,29 @@ export function createBugsView({
 			['Expected', row.expected],
 			['Actual', row.actual],
 			['Category', row.category],
-			['Evidence', row.evidence]
+			['Evidence', row.evidence],
+			// Phase 12 (#22884): bug-side provenance, displayed when the row
+			// carries it — never fabricated when absent.
+			['Priority', row.priority],
+			['Defect category', row.defectCategory],
+			['Verification', row.verificationStatus],
+			['Detected by', row.sourceModule],
+			['First detected', row.firstDetectedAt ? new Date(row.firstDetectedAt).toLocaleString() : null],
+			['Last detected', row.lastDetectedAt ? new Date(row.lastDetectedAt).toLocaleString() : null]
 		]) {
 			if (value === undefined || value === null || value === '') continue;
 			const term = doc.createElement('dt');
 			term.textContent = label;
 			const desc = doc.createElement('dd');
 			desc.textContent = String(value);
+			grid.append(term, desc);
+		}
+		// Append-only occurrence history — counted, never rewritten.
+		if (Array.isArray(row.occurrences) && row.occurrences.length) {
+			const term = doc.createElement('dt');
+			term.textContent = 'Occurrences';
+			const desc = doc.createElement('dd');
+			desc.textContent = `${row.occurrences.length} time${row.occurrences.length === 1 ? '' : 's'} (append-only history)`;
 			grid.append(term, desc);
 		}
 		if (Array.isArray(row.steps) && row.steps.length) {

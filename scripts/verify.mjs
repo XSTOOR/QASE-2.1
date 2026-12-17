@@ -125,16 +125,27 @@ const publicTests = filesUnder(path.join(root, 'public'), new Set(['.js']))
 	.filter(filePath => filePath.endsWith('.test.js'))
 	.sort();
 
-// Relative paths keep the complete test inventory below Windows' command-line
-// length limit, including when verifying an extracted candidate in a deep path.
-const testRun = spawnSync(process.execPath, ['--test', '--test-concurrency=2', ...tests.map(relative), ...publicTests.map(relative)], {
-	cwd: root,
-	stdio: 'inherit'
-});
-
-if (testRun.status !== 0) {
-	if (testRun.error) console.error(`Test runner could not start: ${testRun.error.code ?? testRun.error.message}`);
-	process.exit(testRun.status ?? 1);
+// The combined test inventory exceeds Windows' 32,767-character process
+// limit. Keep the original ordering and run every file in bounded batches.
+const batches = [[]];
+let length = 0;
+for (const file of [...tests, ...publicTests].map(relative)) {
+	if (process.platform === 'win32' && length + file.length + 3 > 28000) {
+		batches.push([]);
+		length = 0;
+	}
+	batches.at(-1).push(file);
+	length += file.length + 3;
 }
+let exitCode = 0;
+for (const files of batches) {
+	const testRun = spawnSync(process.execPath, ['--test', '--test-concurrency=2', ...files], {
+		cwd: root,
+		stdio: 'inherit'
+	});
+	if (testRun.error) console.error('Test runner could not start: ' + (testRun.error.code ?? testRun.error.message));
+	if (testRun.status !== 0) exitCode = testRun.status ?? 1;
+}
+if (exitCode) process.exit(exitCode);
 
 console.log('\nProject verification passed.');

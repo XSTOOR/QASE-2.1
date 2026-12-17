@@ -2,16 +2,20 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ENGINE_IDS, engineRegistry, isEngineId, resolveEngine, ensureXvfb } from './browserEngines.js';
 
-test('engine registry exposes the three engines with stable ids', () => {
-	const ids = engineRegistry().map(engine => engine.id).sort();
-	assert.deepEqual(ids, ['chromium', 'firefox', 'webkit']);
-	assert.deepEqual(ENGINE_IDS, ['chromium', 'firefox', 'webkit']);
+test('engine registry exposes the four engines with stable ids', () => {
+	const ids = engineRegistry().map(engine => engine.id);
+	// Registry order is fixed (chromium, firefox, webkit, edge); sorted
+	// comparison guards membership, order assertion guards API stability.
+	assert.deepEqual([...ids].sort(), ['chromium', 'edge', 'firefox', 'webkit']);
+	assert.deepEqual(ENGINE_IDS, ['chromium', 'firefox', 'webkit', 'edge']);
 });
 
 test('isEngineId validates and rejects junk', () => {
 	assert.equal(isEngineId('chromium'), true);
 	assert.equal(isEngineId('firefox'), true);
 	assert.equal(isEngineId('webkit'), true);
+	// UCB-04 (#24463): edge is a first-class engine id (branded binary).
+	assert.equal(isEngineId('edge'), true);
 	assert.equal(isEngineId('safari'), false);
 	assert.equal(isEngineId(''), false);
 	assert.equal(isEngineId(null), false);
@@ -58,7 +62,7 @@ test('ensureXvfb is disabled via QASE_DISABLE_XVFB and reports null', async () =
 test('engineRegistryResolved reports availability consistent with resolveEngine', async () => {
 	const { engineRegistryResolved } = await import('./browserEngines.js');
 	const registry = await engineRegistryResolved();
-	assert.deepEqual(registry.map(entry => entry.id), ['chromium', 'firefox', 'webkit']);
+	assert.deepEqual(registry.map(entry => entry.id), ['chromium', 'firefox', 'webkit', 'edge']);
 	for (const entry of registry) {
 		const resolved = await resolveEngine(entry.id);
 		assert.equal(entry.available, resolved.available, `${entry.id} availability matches resolveEngine`);

@@ -59,6 +59,88 @@ async function inventory(page) {
 	})).catch(() => []);
 }
 
+// Runs in the page. Keep field values and DOM references inside the browser.
+function watchRequiredFields(form, required) {
+	const fields = required.map(({ id, label }) => ({ field: form.querySelector('[data-qase-field="' + id + '"]'), label }))
+		.filter(({ field }) => field && !field.matches(':disabled, [readonly]') && field.value === '');
+	const errorSelector = '.field-error,.invalid-feedback,.error,[data-field-error]';
+	const visibleText = node => node?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && node.getClientRects().length ? (node.innerText || '').trim().slice(0, 160) : '';
+	// An alert is a notification channel. Only use it as field-error evidence
+	// when the field itself is marked invalid or explicitly points to an error.
+	const notices = () => [...form.querySelectorAll('[role=alert],[role=status],[aria-live]')].map(visibleText).filter(Boolean);
+	const initialNotices = new Set(notices());
+	function visibleErrors(field, initial = false) {
+		const nodes = new Set();
+		const refs = key => (field.getAttribute(key) || '').trim().split(/\s+/).filter(Boolean).map(id => document.getElementById(id)).filter(Boolean);
+		for (const node of refs('aria-errormessage')) nodes.add(node);
+		for (const node of refs('aria-describedby')) {
+			if (field.getAttribute('aria-invalid') === 'true' || node.matches(errorSelector)) nodes.add(node);
+		}
+		const wrapper = field.parentElement;
+		if (wrapper && wrapper !== form && form.contains(wrapper) && wrapper.querySelectorAll('input:not([type=hidden]),textarea,select').length === 1) {
+			const selector = initial || field.getAttribute('aria-invalid') === 'true' ? errorSelector + ',[role=alert]' : errorSelector;
+			for (const node of wrapper.querySelectorAll(selector)) nodes.add(node);
+		}
+		return [...nodes].filter(node => (!node.closest('form') || node.closest('form') === form) && node !== field && !node.contains(field) && node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && node.getClientRects().length)
+			.map(node => (node.innerText || '').trim().slice(0, 160)).filter(Boolean);
+	}
+	for (const entry of fields) {
+		entry.before = new Set(visibleErrors(entry.field, true));
+		// A persistent hint must not become an error just because aria-invalid changes.
+		for (const id of (entry.field.getAttribute('aria-describedby') || '').split(/\s+/)) {
+			const hint = id && document.getElementById(id);
+			if (hint && hint.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) entry.before.add((hint.innerText || '').trim().slice(0, 160));
+		}
+		entry.wasInvalid = entry.field.getAttribute('aria-invalid') === 'true';
+	}
+	let invalid, submit, click, missingAtSubmit = false;
+	const onInvalid = e => { if (e.isTrusted && fields.some(item => item.field === e.target) && !invalid) invalid = e; };
+	const onSubmit = e => {
+		if (!e.isTrusted) return;
+		submit = e;
+		missingAtSubmit = fields.some(({ field }) => field.isConnected && field.value === '');
+	};
+	const onClick = e => { if (e.isTrusted && e.target.closest?.('button:not([type]),button[type=submit],input[type=submit],input[type=image]')) click = e; };
+	form.addEventListener('invalid', onInvalid, true);
+	form.addEventListener('submit', onSubmit, true);
+	form.addEventListener('click', onClick, true);
+	return () => {
+		form.removeEventListener('invalid', onInvalid, true);
+		form.removeEventListener('submit', onSubmit, true);
+		form.removeEventListener('click', onClick, true);
+		const nativeField = invalid?.target;
+		const nativeMessage = nativeField && nativeField === document.activeElement && !invalid.defaultPrevented && nativeField.validationMessage;
+		const field = nativeMessage ? fields.find(entry => entry.field === nativeField)?.label : undefined;
+		const cancelled = Boolean(submit?.defaultPrevented || click?.defaultPrevented || invalid);
+		const rejected = [];
+		for (const entry of fields) {
+			if (!entry.field.isConnected || entry.field.value !== '') continue;
+			const visible = visibleErrors(entry.field);
+			const message = visible.find(text => !entry.before.has(text));
+			const marked = !entry.wasInvalid && entry.field.getAttribute('aria-invalid') === 'true';
+			if (message || marked) rejected.push({ field: entry.label, message, missingLinkedError: marked && Boolean(entry.field.getAttribute('aria-errormessage')?.trim()) && !visible.length });
+		}
+		const success = notices().find(text => !initialNotices.has(text) && /^(?:(?:form|record|changes|details)\s+)?(?:successfully\s+(?:saved|submitted)|(?:saved|submitted)(?:\s+successfully)?)[.!]?$/i.test(text));
+		return { submitted: Boolean(submit), emptyRequired: fields.length, missingAtSubmit, success, cancelled, rejected, field, message: nativeMessage ? nativeMessage.slice(0, 140) : '' };
+	};
+}
+
+function requiredVerdict(observed, empty) {
+	const quiet = !empty.attempted && !empty.actionRequested && !empty.writeRequested;
+	if (observed?.message && quiet && !observed.submitted) return { status: 'passed', field: observed.field, detail: 'The browser focused the empty required field and reported “' + observed.message + '”. No submission was observed.' };
+	if (observed?.missingAtSubmit && empty.actionRequested) return { status: 'failed', detector: 'forms.no_validation', detail: 'The form attempted submission with a required field empty.' };
+	if (observed?.missingAtSubmit && observed.success) return { status: 'failed', detector: 'forms.no_validation', detail: 'The form reported “' + observed.success + '” after submission with a required field empty.' };
+	if (observed?.cancelled && quiet && observed.rejected.length) {
+		const broken = observed.rejected.find(item => item.missingLinkedError);
+		if (broken) return { status: 'failed', detector: 'forms.silent_rejection', field: broken.field, detail: 'The form marked the field invalid, but its linked error message was missing, hidden or empty.' };
+		const missing = observed.rejected.find(item => !item.message);
+		if (missing) return { status: 'inconclusive', field: missing.field, detail: 'The field was marked invalid, but QASE could not verify a new visible error message for it.' };
+		const first = observed.rejected[0];
+		return { status: 'passed', field: first.field, detail: 'The form blocked the action and showed “' + first.message + '”' };
+	}
+	return { status: 'inconclusive', detail: 'Could not verify both a blocked submission and visible feedback for the empty required field.' };
+}
+
 async function feedback(page, formIndex) {
 	return page.evaluate(index => {
 		const form = document.querySelector(`[data-qase-form="${index}"]`);
@@ -77,7 +159,7 @@ async function feedback(page, formIndex) {
  * write requests so far; `reload()` restores the page.
  */
 export async function testForms(page, { url, viewport, browser, blocked, reload, save, guard = async () => undefined, limit = 3 }) {
-	const out = [], evidence = [];
+	const out = [], evidence = [], requiredChecks = [];
 	let inconclusive;
 	const forms = (await inventory(page)).filter(form => form.visible && form.fields.length && form.role !== 'search').slice(0, limit);
 	let tested = 0;
@@ -114,12 +196,31 @@ export async function testForms(page, { url, viewport, browser, blocked, reload,
 		};
 		const hasRequired = form.fields.some(field => field.required);
 
-		// 1. Empty submission.
+		// 1. Empty submission. Observe the same submission as the defect
+		// detector (b23a070 contract, restored after the upstream merge): an
+		// invalid field on initial render is not evidence that Submit was
+		// pressed. watchRequiredFields runs in the page and reports what the
+		// browser itself did on submit (focus, invalid event, cancellation).
+		const witness = hasRequired && await page.locator(`[data-qase-form="${form.index}"]`).evaluateHandle(watchRequiredFields,
+			form.fields.filter(field => field.required), { timeout: 1200 }).catch(() => undefined);
 		const empty = await submit();
+		let observed;
+		if (witness) {
+			observed = await witness.evaluate(read => read()).catch(() => undefined);
+			await witness.dispose().catch(() => {});
+		}
 		if (empty.dialog) return { ...empty.dialog, candidates: out, inventory: [] };
 		if (empty.unavailable) {
 			inconclusive = 'Could not activate the form with empty fields.';
 			continue;
+		}
+		if (hasRequired) {
+			const requiredCheck = { path: new URL(url).pathname, form: form.index + 1, ...requiredVerdict(observed, { ...empty, attempted: empty.attempted }) };
+			if (requiredCheck.field || requiredCheck.status === 'failed') {
+				const bytes = await page.screenshot({ type: 'jpeg', quality: 60, timeout: 2000 }).catch(() => undefined);
+				if (bytes) requiredCheck.artifactId = await save(bytes, viewport + ': required-field validation');
+			}
+			requiredChecks.push(requiredCheck);
 		}
 		const emailField = form.fields.find(field => field.emailLike && field.tag === 'input');
 		const recover = form.role === 'data' && emailField?.type === 'email' && emailField.required;
@@ -195,5 +296,5 @@ export async function testForms(page, { url, viewport, browser, blocked, reload,
 			}
 		}
 	}
-	return { candidates: out, tested, evidence, inconclusive, inventory: forms.map(form => ({ role: form.role, method: form.method, action: form.action, fields: form.fields.length })) };
+	return { candidates: out, tested, evidence, inconclusive, requiredChecks, inventory: forms.map(form => ({ role: form.role, method: form.method, action: form.action, fields: form.fields.length })) };
 }

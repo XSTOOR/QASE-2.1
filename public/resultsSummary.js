@@ -103,6 +103,8 @@ export function renderResultsSummary(session, { document: doc = globalThis.docum
 	const selections = recordedSelections?.length ? recordedSelections.map(row =>
 		replayedSelections.find(replayed => replayed.id === row.id && replayed.observations) ?? row) : replayedSelections;
 	if (!model.total && !selections.length) return undefined;
+	const createText = (text) => (typeof doc?.createTextNode === 'function' ? doc.createTextNode(String(text)) : null);
+	const appendText = (node, text) => { const t = createText(text); if (t != null) node.append(t); else if (text != null && text !== '') node.append(doc.createElement("#text"), text); return node; };
 	const create = (tag, className, text) => {
 		const node = doc.createElement(tag);
 		if (className) node.className = className;
@@ -193,7 +195,7 @@ export function renderResultsSummary(session, { document: doc = globalThis.docum
 			openCheck.onclick = () => showCheck(check);
 			const line = create('div', 'rs-meta');
 			line.append(openCheck);
-			if (check.reason) line.append(doc.createTextNode(' · ' + check.reason));
+			if (check.reason) appendText(line, ' · ' + check.reason);
 			group.append(line);
 		}
 		card.append(group);
@@ -220,7 +222,7 @@ export function renderResultsSummary(session, { document: doc = globalThis.docum
 		const body = create('div', 'rs-body');
 		if (check.reason) {
 			const why = create('p', 'rs-reason');
-			why.append(create('strong', '', check.outcome === 'blocked' ? 'Why it was blocked: ' : 'Note: '), doc.createTextNode(check.reason));
+			why.append(create('strong', '', check.outcome === 'blocked' ? 'Why it was blocked: ' : 'Note: ')); appendText(why, check.reason);
 			body.append(why);
 		}
 		if (check.evidence.length) {
@@ -242,7 +244,7 @@ export function renderResultsSummary(session, { document: doc = globalThis.docum
 					shot.target = '_blank';
 					shot.rel = 'noopener';
 					shot.setAttribute('aria-label', 'Screenshot for ' + control.label + ' in ' + control.section);
-					line.append(doc.createTextNode(' · '), shot);
+					appendText(line, ' · '); line.append(shot);
 				}
 				if (control.reason) line.append(create('div', 'rs-meta', control.reason));
 				if (control.intent?.proof) line.append(create('div', 'rs-meta', 'Reviewed by ' + control.intent.model + ' · ' + control.intent.proof));
@@ -292,7 +294,7 @@ export function renderResultsSummary(session, { document: doc = globalThis.docum
 			}
 			body.append(issues);
 		}
-		if (!body.childNodes.length) body.append(create('p', 'rs-meta', check.outcome === 'passed' ? 'Ran with no issues.' : 'No details recorded for this check.'));
+		if (!body.childNodes?.length) body.append(create('p', 'rs-meta', check.outcome === 'passed' ? 'Ran with no issues.' : 'No details recorded for this check.'));
 		details.append(body);
 		item.append(details);
 		return item;

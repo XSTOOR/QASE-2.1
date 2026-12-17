@@ -1,0 +1,69 @@
+/* Orchestration executions section + detail drawer (Prompt A O6 #23626).
+   Sits inside the DOM Phases view; reuses the dp-* classes for the table
+   and drawer shells and adds only the small column/detail specifics. */
+
+.oeh-section {
+	margin-top: 2.5rem;
+	padding-top: 1.5rem;
+	border-top: 1px solid var(--border-soft, #d8dce3);
+}
+
+.oeh-subtitle {
+	margin: 0.25rem 0 0.75rem;
+	color: var(--text-muted, #5b6570);
+	font-size: 0.92rem;
+}
+
+.oeh-notice,
+.oeh-summary {
+	margin: 0.35rem 0;
+	font-size: 0.9rem;
+}
+
+.oeh-table th,
+.oeh-table td {
+	font-size: 0.88rem;
+}
+
+.oeh-col-id {
+	font-family: var(--mono, ui-monospace, monospace);
+	font-size: 0.8rem;
+	white-space: nowrap;
+}
+
+.oeh-col-target {
+	max-width: 22rem;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.oeh-detail-sub {
+	color: var(--text-muted, #5b6570);
+	font-size: 0.85rem;
+	margin: 0.2rem 0;
+}
+
+.oeh-detail-warn {
+	font-size: 0.85rem;
+	margin: 0.2rem 0;
+}
+
+.oeh-module-table {
+	width: 100%;
+	border-collapse: collapse;
+	margin: 0.5rem 0 1rem;
+}
+
+.oeh-module-table th,
+.oeh-module-table td {
+	padding: 0.35rem 0.5rem;
+	border-bottom: 1px solid var(--border-soft, #e3e6ea);
+	font-size: 0.84rem;
+	text-align: left;
+}
+
+.oeh-module-reason {
+	color: var(--text-muted, #5b6570);
+	font-size: 0.8rem;
+}

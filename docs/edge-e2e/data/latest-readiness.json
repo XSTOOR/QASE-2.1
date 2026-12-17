@@ -1,0 +1,8 @@
+{
+  "classification": "Ready with Limitations",
+  "rationale": "Core workflows pass; documented blocked or not-supported capabilities remain (browser restrictions, environment limits).",
+  "blockers": [],
+  "limitations": [
+    "edge-dom-14 End-to-end validation: 0 blocked / 1 not-supported checks"
+  ]
+}

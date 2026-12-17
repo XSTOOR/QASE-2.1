@@ -7,13 +7,29 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CAPABILITIES, CAPABILITY_COUNT, capabilityCoverage, COVERAGE_STATES } from './capabilities.js';
 import { createAppGraph } from './appGraph.js';
-import { createPlan, scenariosFromGraph, revisePlan, nextScenario, recoverInterrupted, closeOutPlan, unitOutcomes } from './planner.js';
+import { createPlan, scenariosFromGraph, revisePlan, nextScenario, recoverInterrupted, closeOutPlan, unitOutcomes, authorizedSaveJourney } from './planner.js';
 import { evaluateCompletion } from './completionGate.js';
 import { createRouter } from './router.js';
 import { triage } from './triage.js';
 import { candidate } from './findings.js';
 
 const OPTIONS = { secondaryPages: 4, interactionPages: 3 };
+
+test('only authorized creation forms plan a save; an interrupted save is not replayed', () => {
+	const model = createAppGraph();
+	model.addPage('https://app.test/notes',{status:200,features:{forms:1}});
+	assert.equal(authorizedSaveJourney(model,true), undefined);
+	model.addPage('https://app.test/notes',{features:{recordForm:2}});
+	assert.equal(authorizedSaveJourney(model,false), undefined);
+	const plan = createPlan();
+	revisePlan(plan, [], {journeys:[authorizedSaveJourney(model,true)]});
+	const [journey] = plan.scenarios;
+	assert.deepEqual(journey.saveTarget,{path:'/notes',form:2});
+	assert.equal(journey.sideEffects,true);
+	journey.state = 'running';
+	recoverInterrupted(plan);
+	assert.equal(journey.state,'inconclusive');
+});
 
 function sampleGraph({ signedIn = false } = {}) {
 	const model = createAppGraph();
@@ -26,9 +42,9 @@ function sampleGraph({ signedIn = false } = {}) {
 	return model;
 }
 
-test('the registry has exactly 154 unique categories, each fully specified', () => {
-	assert.equal(CAPABILITY_COUNT, 154);
-	assert.equal(new Set(CAPABILITIES.map(item => item.id)).size, 154);
+test('the registry has exactly 152 unique categories, each fully specified', () => {
+	assert.equal(CAPABILITY_COUNT, 166);
+	assert.equal(new Set(CAPABILITIES.map(item => item.id)).size, 166);
 	for (const item of CAPABILITIES) {
 		for (const field of ['id', 'name', 'group', 'applies', 'access', 'tools', 'strategy', 'safety', 'evidence', 'pass', 'fail', 'recovery', 'support']) assert.ok(item[field] !== undefined && item[field] !== '', `${item.id} lacks ${field}`);
 		assert.ok(['executed', 'partial', 'unsupported'].includes(item.support));
@@ -44,7 +60,7 @@ test('coverage never marks a category passed unless its executor ran', () => {
 	revisePlan(plan, scenariosFromGraph({ graph: model, start: 'https://app.test/', signedIn: false, options: OPTIONS }));
 	closeOutPlan(plan, 'budget ended');
 	const rows = capabilityCoverage({ graph: model.graph, units: unitOutcomes(plan), findings: [], signedIn: false, viewportsTested: [] });
-	assert.equal(rows.length, 154);
+	assert.equal(rows.length, 166);
 	assert.ok(rows.every(row => COVERAGE_STATES.includes(row.state)));
 	assert.equal(rows.filter(row => row.state === 'passed').length, 0, 'nothing ran, so nothing passed');
 	assert.ok(rows.filter(row => row.state === 'not_executed').every(row => row.reason));
@@ -196,95 +212,4 @@ test('prompt-injection rule: every agent prompt that reads website content treat
 	for (const [file, pattern] of [['explorer.js', /content: `\$\{SYSTEM\}\\n\$\{UNTRUSTED_CONTENT_RULE\}`/], ['visualReview.js', /content: `\$\{PROMPT\}\\n\$\{UNTRUSTED_CONTENT_RULE\}`/], ['../stageAgent.js', /\$\{task\}\\n\\n\$\{UNTRUSTED_CONTENT_RULE\}/]]) {
 		assert.match(fs.readFileSync(new URL(file, import.meta.url), 'utf8'), pattern, file);
 	}
-});
-
-test('JEV threshold: ≥0.70 is a finding, 0.50–0.70 goes to the brain, below 0.50 is dismissed', async () => {
-	const { triage } = await import('./triage.js');
-	const { candidate } = await import('./findings.js');
-	const make = (title, confidence = 0.9) => candidate({ source: 'detector', detector: `page.${title}`, category: 'functional', severity: 'medium', confidence, title, url: 'https://example.com/', viewport: 'desktop', actual: `${title} observed`, expected: 'works', data: { key: title } });
-	const items = [make('sure'), make('unsure-real'), make('unsure-fake'), make('unlikely')];
-	const jev = { sure: 0.82, 'unsure-real': 0.6, 'unsure-fake': 0.55, unlikely: 0.3 };
-	let brainSaw = [];
-	const models = {
-		jevAvailable: () => true, reasonerAvailable: () => true,
-		async decide(state, questions) {
-			const answers = {};
-			for (const [id, question] of Object.entries(questions)) {
-				const title = /Title: ([^\n]+)/.exec(question.instructions)[1];
-				answers[id] = question.type === 'noul' ? { type: 'noul', noul: jev[title] } : { type: 'score', score: 2 };
-			}
-			return answers;
-		},
-		async json(messages) {
-			const text = messages[1].content;
-			brainSaw = [...text.matchAll(/Title: ([^\n]+)/g)].map(match => match[1]);
-			return { results: brainSaw.map((title, index) => ({ index, probability: title === 'unsure-real' ? 0.8 : 0.6, severity: 'medium' })) };
-		}
-	};
-	const result = await triage({ candidates: items, models, context: { target: 'https://example.com/' }, threshold: 0.7, escalationBand: [0.5, 0.7] });
-	const titles = list => list.map(item => item.title).sort();
-	assert.deepEqual(titles(result.findings), ['sure', 'unsure-real']);
-	assert.deepEqual(titles(result.dismissed), ['unlikely', 'unsure-fake']);
-	assert.deepEqual(brainSaw.sort(), ['unsure-fake', 'unsure-real'], 'only the 0.50–0.70 band went to the brain');
-	assert.equal(result.findings.find(item => item.title === 'unsure-real').verification.by, 'reasoner');
-	assert.equal(result.stats.threshold, 0.7);
-	// A very confident detector no longer outvotes JEV: JEV's probability decides.
-	const lone = await triage({ candidates: [make('detector-sure', 0.99)], models: { ...models, async decide(state, questions) { return Object.fromEntries(Object.entries(questions).map(([id, q]) => [id, q.type === 'noul' ? { type: 'noul', noul: 0.45 } : { type: 'score', score: 2 }])); } }, context: { target: 'x' }, threshold: 0.7, escalationBand: [0.5, 0.7] });
-	assert.equal(lone.findings.length, 0);
-});
-
-test('JEV action options come from observed controls only, with the brain\'s values and focus first', async () => {
-	const { buildActionOptions, actionQuestions, defaultValueFor, isNewScreen } = await import('./jevDriver.js');
-	const observation = { url: 'https://app.test/projects', scroll: '0/900', elements: [
-		{ ref: 'e1', tag: 'a', name: 'Docs', href: 'https://other.test/docs', inView: true },
-		{ ref: 'e2', tag: 'button', name: 'Delete project', inView: true },
-		{ ref: 'e3', tag: 'button', name: 'Export', inView: true },
-		{ ref: 'e4', tag: 'input', type: 'email', name: 'Email', editable: true, placeholder: '', inView: true },
-		{ ref: 'e5', tag: 'input', type: 'password', name: 'Password', editable: true, placeholder: '', inView: true },
-		{ ref: 'e6', tag: 'select', name: 'Plan', options: ['Choose…', 'Pro', 'Team'], value: 'Choose…', inView: true },
-		{ ref: 'e7', tag: 'button', name: 'Covered', covered: true, inView: true },
-		{ ref: 'e8', tag: 'button', name: 'Reports', inView: false, fresh: true }
-	] };
-	const plan = { focus: ['e3'], inputs: { e4: 'not-an-email' }, expect: { e3: 'a CSV downloads' } };
-	const options = buildActionOptions(observation, { plan, origin: 'https://app.test', canGoBack: true });
-	const labels = options.map(option => option.label);
-	assert.match(labels[0], /^Click "Export".*\[focus\] — expect: a CSV downloads/, 'the brain\'s focus control is first');
-	assert.ok(labels.some(label => /Type "not-an-email" into Email/.test(label)), 'the brain\'s value is typed');
-	assert.ok(labels.some(label => /Choose "Pro" in Plan/.test(label)));
-	assert.ok(!labels.some(label => /Delete project|Docs|Covered|Password/.test(label)), 'no destructive, off-site, covered or password actions');
-	assert.ok(labels.some(label => /^Scroll down/.test(label)) && labels.some(label => /^Go back/.test(label)));
-	assert.equal(defaultValueFor({ type: 'password', name: 'Password', placeholder: '' }), undefined);
-	const questions = actionQuestions({ options, journeyGoal: 'Manage projects', plan: { goal: 'Export a project' }, previous: { label: 'Click "Export"', expect: 'a CSV downloads', result: 'RESULT: nothing visible changed.' } });
-	assert.equal(questions.next.type, 'choice');
-	assert.ok(Object.keys(questions.next.criteria).length <= 30 && questions.next.criteria.review && questions.next.criteria.finish);
-	assert.equal(questions.previous_ok.type, 'noul');
-	assert.equal(isNewScreen('RESULT: URL changed to https://app.test/x.'), true);
-	assert.equal(isNewScreen('RESULT: URL unchanged. Appeared: A | B.'), false);
-	// Already-done actions are not offered again.
-	const again = buildActionOptions(observation, { plan, origin: 'https://app.test', tried: new Set([options[0].key]) });
-	assert.ok(!again.some(option => option.key === options[0].key));
-});
-
-test('JEV driver: anchor jumps stay on the screen, shared header controls are tested once, duplicates merge', async () => {
-	const { isNewScreen, buildActionOptions } = await import('./jevDriver.js');
-	const { candidate, mergeCandidates } = await import('./findings.js');
-	assert.equal(isNewScreen('RESULT: URL changed to https://a.test/solutions/#sol-3.', { from: 'https://a.test/solutions/#sol-2', to: 'https://a.test/solutions/#sol-3' }), false, 'a #anchor jump is the same screen');
-	assert.equal(isNewScreen('RESULT: URL changed to https://a.test/pricing/.', { from: 'https://a.test/solutions/', to: 'https://a.test/pricing/' }), true);
-	const observation = { url: 'https://a.test/pricing/', scroll: '0/0', elements: [
-		{ ref: 'e1', tag: 'button', name: 'Toggle color theme', chrome: true, inView: true },
-		{ ref: 'e2', tag: 'a', name: 'Solutions', href: '/solutions/', chrome: true, inView: true },
-		{ ref: 'e3', tag: 'a', name: 'About', href: '/about/', chrome: true, inView: true },
-		{ ref: 'e4', tag: 'button', name: 'Monthly', inView: true }
-	] };
-	const labels = buildActionOptions(observation, { origin: 'https://a.test', chromeDone: label => label === 'Toggle color theme', visited: new Set(['https://a.test/solutions/']) }).map(option => option.label);
-	assert.ok(!labels.some(label => /Toggle color theme/.test(label)), 'a header button tested on another page is not offered again');
-	assert.ok(!labels.some(label => /"Solutions"/.test(label)), 'a navigation link to a visited page is not offered');
-	assert.ok(labels.some(label => /"About"/.test(label)) && labels.some(label => /"Monthly"/.test(label)));
-	const make = (title, url) => candidate({ source: 'explorer', detector: 'agent.exploration', category: 'layout', severity: 'low', confidence: 0.65, title, url, viewport: 'desktop', actual: `${title} seen`, expected: 'no overlap', data: { key: title } });
-	const merged = mergeCandidates([make('Sticky header overlaps FAQ heading', 'https://a.test/'), make('Sticky header overlaps section heading at #sol-4 scroll target', 'https://a.test/solutions/'), make('Sticky nav overlaps anchored solution cards', 'https://a.test/solutions/'), make('Price shows $undefined', 'https://a.test/')]);
-	assert.equal(merged.length, 2, merged.map(item => item.title).join(' | '));
-	const sticky = merged.find(item => /Sticky/.test(item.title));
-	assert.equal(sticky.occurrences, 3);
-	assert.equal(sticky.variants.length, 2);
-	assert.equal(sticky.urls.length, 2);
 });

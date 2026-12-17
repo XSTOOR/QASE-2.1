@@ -17,13 +17,15 @@ const GROUPS = {
 	auth: { tools: ['Playwright browser', 'credential vault', 'signed-out context'], evidence: ['sign-in steps (never the password)', 'final URL', 'session indicators', 'HTTP status of protected routes'], recovery: 'Re-authenticate once on session expiry; MFA/CAPTCHA pause for a person.' },
 	layout: { tools: ['DOM geometry audit', 'screenshots', 'reasoning-model visual review'], evidence: ['element selector', 'bounding boxes', 'screenshot'], recovery: 'Re-measure after fonts and images settle.' },
 	motion: { tools: ['interaction runner', 'animation filmstrips', 'reduced-motion context'], evidence: ['filmstrip frames', 'timing', 'element state before/after'], recovery: 'Reload between controls so one broken control cannot hide the next.' },
-	a11y: { tools: ['DOM accessibility audit', 'keyboard driver'], evidence: ['element selector', 'computed role/name', 'focus order'], recovery: 'Retry once after the page settles.' },
+	a11y: { tools: ['DOM accessibility audit', 'keyboard driver', 'CDP accessibility tree', 'axe-core'], evidence: ['element selector', 'computed role/name', 'focus order', 'axe rule + WCAG criterion'], recovery: 'Retry once after the page settles.' },
 	performance: { tools: ['Performance API', 'PerformanceObserver', 'network log'], evidence: ['LCP/CLS/long-task timings', 'transfer sizes', 'heap samples'], recovery: 'Measure on a fresh load.' },
 	security: { tools: ['header/cookie audit', 'non-destructive probes', 'guarded fetch'], evidence: ['request and response excerpt', 'header values'], recovery: 'Probes are read-only and idempotent; a timeout is inconclusive, never a pass.' },
 	network: { tools: ['network emulation', 'request log', 'WebSocket observer'], evidence: ['request list', 'emulated condition', 'page state'], recovery: 'Restore the network and reload.' },
 	state: { tools: ['history navigation', 'reload', 'storage inspection'], evidence: ['state before/after', 'storage keys (never values that look secret)'], recovery: 'Start from a fresh load of the page.' },
 	content: { tools: ['DOM metadata audit', 'manifest fetch'], evidence: ['meta tags', 'manifest', 'robots/sitemap response'], recovery: 'Read-only; refetch once.' },
-	dom: { tools: ['DOM structure audit', 'MutationObserver', 'Web Animations API', 'interaction runner'], evidence: ['element selector', 'element counts', 'mutation counts', 'reference that does not resolve'], recovery: 'Re-measure on a fresh load after the page settles.' }
+	dom: { tools: ['DOM structure audit', 'MutationObserver', 'Web Animations API', 'interaction runner'], evidence: ['element selector', 'element counts', 'mutation counts', 'reference that does not resolve'], recovery: 'Re-measure on a fresh load after the page settles.' },
+	backend: { tools: ['read-only SQL client (authorized test DB only)', 'information_schema queries'], evidence: ['query name', 'row counts', 'object names (never data)'], recovery: 'Read-only and idempotent; a timeout is inconclusive, never a pass.' },
+	uiconsistency: { tools: ['shared Playwright browser session', 'DOM component identification', 'computed CSS harvest', 'pixelmatch overlays'], evidence: ['component fingerprint', 'computed property values per page', 'screenshot artifacts', 'diff overlay'], recovery: 'Reload the page once and re-measure after fonts settle; a second failure is inconclusive.' }
 };
 
 const SAFETY = { read: 'read-only', probe: 'non-destructive probe', write: 'writes data — needs owner authorization', destructive: 'destructive — never run against production without authorization', human: 'needs a person (security control)' };
@@ -37,7 +39,11 @@ const SAFETY = { read: 'read-only', probe: 'non-destructive probe', write: 'writ
 const TABLE = [
 	// Functional (1–22)
 	['page_load', 'Pages load', 'functional', ['observe', 'page_audit'], ['page.unreachable', 'page.blank_page', 'page.http_error_page'], { pass: 'Every discovered page returns 2xx/3xx and renders content.', fail: 'A page fails to load, is blank, or returns 5xx.' }],
-	['navigation', 'Navigation menus', 'functional', ['page_audit', 'interactions', 'navigation'], ['motion.dead_control', 'page.broken_anchor', 'navigation.wrong_destination'], { applies: 'navigation', pass: 'The tested navigation controls responded.', fail: 'A navigation control did not respond or opened the wrong destination.' }],
+	['navigation', 'Navigation menus', 'functional', ['page_audit', 'interactions', 'navigation_checks'], ['motion.dead_control', 'page.broken_anchor', 'navigation.destination_mismatch'], { applies: 'navigation', pass: 'Navigation links and controls lead somewhere and respond — a link click lands on the destination its label promises.', fail: 'A navigation control does nothing, points to a missing anchor, or a link click lands on the wrong destination.' }],
+	['scrolling', 'Scrolling behavior', 'functional', ['scrolling_checks'], ['scrolling.unreachable_content', 'scrolling.hidden_behind_sticky', 'scrolling.broken_back_to_top', 'scrolling.broken_infinite_scroll', 'scrolling.unexpected_horizontal_overflow'], { applies: 'always', pass: 'Content is fully reachable by scrolling and scroll controls behave as promised.', fail: 'A scroll trap, sticky obstruction, or broken scroll control makes content unreachable.' }],
+	// Phase 6 (#24601): runtime verification capability — real per-engine
+	// launch probes; untested engines are honestly BLOCKED, never PASSED.
+	['runtime_verification', 'Browser runtime verification', 'functional', ['runtime_verification_checks'], [], { applies: 'always', pass: 'Every configured browser engine launches for real and passes the launch/session/navigation/DOM/screenshot probes; unavailable engines are reported BLOCKED with the named dependency.', fail: 'A browser engine fails to launch, or an engine is reported as verified without a real probe (honesty violation).' }],
 	['internal_links', 'Internal links', 'functional', ['links'], ['links.broken'], { pass: 'Every internal link resolves (2xx/3xx).', fail: 'An internal link returns 4xx/5xx.' }],
 	['external_links', 'External links', 'functional', ['links'], ['links.broken'], { applies: 'external_links', pass: 'External links resolve.', fail: 'An external link is dead.' }],
 	['deep_links', 'Deep links and direct routes', 'functional', ['page_audit'], ['page.unreachable', 'page.http_error_page'], { pass: 'Each route opens directly from its URL.', fail: 'A route only works when reached by clicking.' }],
@@ -104,11 +110,6 @@ const TABLE = [
 	['animation_timing', 'Animation timing', 'motion', ['interactions'], ['motion.slow_animation', 'motion.animation_unfinished'], { applies: 'menus', pass: 'Animations finish within 600 ms and end in a stable state.', fail: 'An animation is slow or never finishes.' }],
 	['animation_smoothness', 'Animation smoothness', 'motion', ['interactions'], ['motion.janky_animation', 'motion.layout_animation'], { applies: 'menus', pass: 'Animations do not drop frames or animate layout properties.', fail: 'An animation is janky.' }],
 	['reduced_motion', 'Reduced-motion preference', 'motion', ['reduced_motion'], ['motion.reduced_motion_ignored'], { pass: 'Animations stop when the user prefers reduced motion.', fail: 'Motion continues under prefers-reduced-motion.' }],
-	['stuck_loaders', 'Loading indicators finish', 'motion', ['interactions'], ['motion.stuck_loader'], { pass: 'Loading indicators disappear once the content has loaded.', fail: 'A loader keeps showing after the page has loaded.' }],
-	['click_blockers', 'Invisible click blockers', 'motion', ['interactions'], ['motion.invisible_click_blocker'], { pass: 'No hidden menu, backdrop or overlay catches clicks meant for the page.', fail: 'An invisible layer blocks clicks on real controls.' }],
-	['dom_page_shift', 'Page stays still under overlays', 'dom', ['interactions'], ['dom.page_shift_on_open'], { applies: 'menus', pass: 'Opening a menu or dialog does not move the page underneath.', fail: 'The page jumps when an overlay opens.' }],
-	['dom_content_kept', 'Opening keeps other content', 'dom', ['interactions'], ['dom.content_lost_on_open'], { applies: 'menus', pass: 'Opening a panel only adds content.', fail: 'Opening a panel removes unrelated content.' }],
-	['dom_state_restored', 'Closing restores the page', 'dom', ['interactions'], ['dom.state_lost_after_close'], { applies: 'menus', pass: 'Closing a menu or dialog keeps the scroll position and typed values.', fail: 'Closing resets scroll or clears what the user typed.' }],
 	['hover_menus', 'Hover submenus', 'motion', ['hover'], ['motion.submenu_hover_gap'], { applies: 'menus', pass: 'Submenus stay open while the pointer moves into them.', fail: 'A submenu closes in the gap.' }],
 	['layout_shift', 'Layout shift while loading', 'motion', ['page_audit'], ['page.layout_shift'], { pass: 'CLS ≤ 0.1.', fail: 'Content jumps while loading (CLS > 0.1).' }],
 	['scroll_reveal', 'Scroll-reveal content', 'motion', ['page_audit'], ['page.hidden_content'], { pass: 'Content revealed on scroll becomes visible.', fail: 'Content stays hidden.' }],
@@ -117,22 +118,23 @@ const TABLE = [
 	['drag_drop', 'Drag and drop', 'motion', [], [], { applies: 'draggable', safety: 'write', support: 'unsupported', prerequisite: 'Write authorization (drag-and-drop usually saves a change).' }],
 
 	// Accessibility (69–86)
-	['alt_text', 'Image alternative text', 'a11y', ['page_audit'], ['page.image_alt_missing'], { pass: 'Informative images have alt text.', fail: 'An image has no alt text.' }],
-	['contrast', 'Colour contrast', 'a11y', ['page_audit', 'dark_mode'], ['page.low_contrast'], { pass: 'Text meets WCAG AA contrast.', fail: 'Text is below 4.5:1 (3:1 large).' }],
-	['form_labels', 'Form labels', 'a11y', ['page_audit', 'forms'], ['page.field_no_label'], { applies: 'forms', pass: 'Every field has a label.', fail: 'A field has no accessible label.' }],
-	['accessible_names', 'Accessible names', 'a11y', ['page_audit'], ['page.control_no_name', 'page.control'], { pass: 'Every control has an accessible name.', fail: 'A control has no name.' }],
+	['alt_text', 'Image alternative text', 'a11y', ['page_audit', 'accessibility'], ['page.image_alt_missing', 'a11y.images.'], { pass: 'Informative images have alt text.', fail: 'An image has no alt text.' }],
+	['contrast', 'Colour contrast', 'a11y', ['page_audit', 'dark_mode', 'accessibility'], ['page.low_contrast', 'a11y.axe.color-contrast', 'a11y.contrast.'], { pass: 'Text meets WCAG AA contrast.', fail: 'Text is below 4.5:1 (3:1 large).' }],
+	['dialog_semantics', 'Dialog and modal accessibility', 'a11y', ['accessibility'], ['a11y.dialog.'], { applies: 'dialogs', pass: 'Dialogs are named, mark their modal state, expose a close control and keep background content inert.', fail: 'A dialog is unnamed, unmarked as modal, has no close control, or leaves background controls active.' }],
+	['form_labels', 'Form labels', 'a11y', ['page_audit', 'forms', 'accessibility'], ['page.field_no_label', 'a11y.forms.'], { applies: 'forms', pass: 'Every field has a label.', fail: 'A field has no accessible label.' }],
+	['accessible_names', 'Accessible names', 'a11y', ['page_audit', 'accessibility'], ['page.control_no_name', 'page.control', 'a11y.names.'], { pass: 'Every control has an accessible name.', fail: 'A control has no name.' }],
 	['document_language', 'Document language', 'a11y', ['page_audit', 'i18n'], ['page.missing_lang'], { pass: '<html lang> is set.', fail: 'No document language.' }],
 	['zoom', 'Pinch zoom allowed', 'a11y', ['page_audit'], ['page.zoom_disabled'], { pass: 'Zoom is not disabled.', fail: 'The viewport disables zoom.' }],
 	['touch_targets', 'Touch target size', 'a11y', ['page_audit', 'viewports'], ['page.small_touch_targets'], { pass: 'Touch targets are at least 24×24 px.', fail: 'Targets are too small.' }],
-	['keyboard_navigation', 'Keyboard navigation', 'a11y', ['keyboard'], ['keyboard.no_focus', 'keyboard.unreachable'], { pass: 'Tab reaches the main controls.', fail: 'Controls cannot be reached with Tab.' }],
-	['focus_visible', 'Visible focus', 'a11y', ['keyboard'], ['keyboard.focus_invisible'], { pass: 'Focused elements show a visible indicator.', fail: 'Focus is invisible.' }],
-	['keyboard_trap', 'Keyboard traps', 'a11y', ['keyboard'], ['keyboard.trap'], { pass: 'Focus moves on and never gets stuck.', fail: 'Focus is trapped.' }],
+	['keyboard_navigation', 'Keyboard navigation', 'a11y', ['keyboard', 'accessibility'], ['keyboard.no_focus', 'keyboard.unreachable', 'a11y.keyboard.'], { pass: 'Tab reaches the main controls.', fail: 'Controls cannot be reached with Tab.' }],
+	['focus_visible', 'Visible focus', 'a11y', ['keyboard', 'accessibility'], ['keyboard.focus_invisible', 'a11y.focus.indicator_missing'], { pass: 'Focused elements show a visible indicator.', fail: 'Focus is invisible.' }],
+	['keyboard_trap', 'Keyboard traps', 'a11y', ['keyboard', 'accessibility'], ['keyboard.trap', 'a11y.keyboard.trap'], { pass: 'Focus moves on and never gets stuck.', fail: 'Focus is trapped.' }],
 	['escape_key', 'Escape closes overlays', 'a11y', ['interactions'], ['motion.escape_does_not_close'], { applies: 'dialogs', pass: 'Escape closes menus and dialogs.', fail: 'Escape does nothing.' }],
-	['headings', 'Heading structure', 'a11y', ['keyboard'], ['keyboard.no_h1', 'keyboard.heading_skip'], { pass: 'One h1 and no skipped heading levels.', fail: 'Headings are missing or skip levels.' }],
-	['landmarks', 'Landmarks', 'a11y', ['keyboard'], ['keyboard.no_main'], { pass: 'The page has a main landmark.', fail: 'No main landmark.' }],
+	['headings', 'Heading structure', 'a11y', ['keyboard', 'accessibility'], ['keyboard.no_h1', 'keyboard.heading_skip', 'a11y.headings.'], { pass: 'One h1 and no skipped heading levels.', fail: 'Headings are missing or skip levels.' }],
+	['landmarks', 'Landmarks', 'a11y', ['keyboard', 'accessibility'], ['keyboard.no_main', 'a11y.landmarks.'], { pass: 'The page has a main landmark.', fail: 'No main landmark.' }],
 	['duplicate_ids', 'Duplicate IDs', 'a11y', ['page_audit'], ['page.duplicate_ids'], { pass: 'Element IDs are unique.', fail: 'IDs repeat (labels and ARIA references break).' }],
 	['skip_link', 'Skip link', 'a11y', ['keyboard'], ['keyboard.no_skip_link'], { applies: 'navigation', pass: 'The first Tab stop is a skip link (or the page has little navigation).', fail: 'Long navigation has no skip link.' }],
-	['screen_reader', 'Screen-reader output', 'a11y', [], [], { support: 'unsupported', prerequisite: 'A real assistive-technology run (VoiceOver/NVDA); the DOM audit covers names, roles and labels.' }],
+	['screen_reader', 'Screen-reader output', 'a11y', ['accessibility'], [], { support: 'partial', note: 'The DOM audit covers names, roles and states via the CDP accessibility tree + axe-core; real assistive-technology output (VoiceOver/NVDA) is not captured.', pass: 'Names, roles and states are exposed to the accessibility tree.', fail: 'Controls are missing from the accessibility tree or have no name/role.' }],
 	['media_captions', 'Captions for media', 'a11y', ['media'], ['media.no_captions'], { applies: 'media', pass: 'Videos have caption tracks.', fail: 'A video has no captions.' }],
 	['autoplay', 'Auto-playing media', 'a11y', ['media'], ['media.autoplay_sound'], { applies: 'media', pass: 'No media autoplays with sound.', fail: 'Media autoplays with sound.' }],
 
@@ -175,9 +177,13 @@ const TABLE = [
 	['auth_bypass', 'Authentication bypass testing', 'security', [], [], { applies: 'auth', safety: 'destructive', support: 'unsupported', prerequisite: 'A penetration-testing authorization and scope agreement.' }],
 	['dependency_audit', 'Server dependency audit', 'security', [], [], { support: 'unsupported', prerequisite: 'Access to the application source or lockfiles.' }],
 	['tls', 'TLS configuration', 'security', ['security_origin'], ['security.hsts_missing'], { support: 'partial', note: 'HTTPS enforcement is checked; cipher suites and certificate chain need a TLS scanner.', pass: 'The site is served over HTTPS.', fail: 'The site is served over plain HTTP.' }],
+	// UCB-09 (#24468): OWASP ZAP integration rows — honest partial/unsupported
+	// (the external daemon must be configured; never simulated).
+	['zap_passive', 'OWASP ZAP passive baseline', 'security', ['security_origin'], ['security.zap_', 'security.zap_unreachable', 'security.zap_scan_failed'], { support: 'partial', note: 'Spider + alert harvest run only when an external ZAP daemon is configured (QASE_ZAP_URL); without it this row stays unsupported.', pass: 'A ZAP passive baseline scan completed and its alerts were triaged.', fail: 'ZAP reported alerts, or the configured endpoint was unreachable.' }],
+	['zap_active', 'OWASP ZAP active scan', 'security', ['security_origin'], ['security.zap_'], { safety: 'probe', support: 'unsupported', prerequisite: 'QASE_ZAP_ACTIVE=true plus a run with confirmed securityAuthorization, and an explicitly authorized non-production target.', pass: 'An authorized active scan (API-Minimal policy) ran against the target.', fail: 'The active scan surfaced vulnerabilities.' }],
 
 	// Network and API (123–129)
-	['api_errors', 'API errors', 'network', ['page_audit'], ['page.failed_request', 'page.console_error', 'page.page_error'], { pass: 'API calls made by pages succeed.', fail: 'An API call fails while the page loads.' }],
+	['api_errors', 'API errors', 'network', ['page_audit'], ['runtime.api_response_defect', 'runtime.verified_network_defect', 'runtime.ui_and_network_mismatch', 'runtime.verified_runtime_defect', 'page.failed_request', 'page.console_error', 'page.page_error'], { pass: 'API calls made by pages succeed.', fail: 'An API call fails while the page loads.' }],
 	['offline', 'Offline behaviour', 'network', ['offline'], ['network.offline_'], { pass: 'Going offline shows a message or cached content, never a broken page with JS errors.', fail: 'Offline use throws errors or blanks the page.' }],
 	['slow_network', 'Slow network', 'network', ['slow_network'], ['network.'], { pass: 'The page becomes usable on a slow connection within the time budget.', fail: 'The page never becomes usable.' }],
 	['websockets', 'WebSocket connections', 'network', ['websocket'], ['network.websocket_'], { applies: 'websocket', pass: 'Sockets connect and stay open without errors.', fail: 'A socket errors or closes immediately.' }],
@@ -192,23 +198,39 @@ const TABLE = [
 	['storage_usage', 'Browser storage usage', 'state', ['storage'], ['storage.'], { pass: 'Storage is used without errors.', fail: 'Storage access throws errors.' }],
 	['data_integrity', 'Saved-data integrity', 'state', [], [], { safety: 'write', support: 'unsupported', prerequisite: 'Write authorization to save and re-read test data.' }],
 
-	// DOM integrity and idle behaviour (141–149)
+	// DOM integrity, idle behaviour and structure tracking (141–150)
 	['dom_nesting', 'Valid element nesting', 'dom', ['page_audit'], ['page.invalid_nesting', 'page.form_in_form', 'page.orphan_list_item'], { pass: 'No control inside another control, no nested forms, list items inside lists.', fail: 'Controls or forms are nested, or list items sit outside a list.' }],
 	['dom_references', 'ID references resolve', 'dom', ['page_audit'], ['page.broken_aria_reference'], { pass: 'Every aria-labelledby, aria-describedby, aria-controls and label for= points to an element on the page.', fail: 'A reference points to an id that does not exist.' }],
 	['dom_hidden_focus', 'Hidden content is not focusable', 'dom', ['page_audit'], ['page.aria_hidden_focusable'], { pass: 'Nothing inside aria-hidden content can take keyboard focus.', fail: 'Keyboard focus reaches content hidden from screen readers.' }],
 	['dom_roles', 'Valid ARIA roles', 'dom', ['page_audit'], ['page.invalid_role'], { pass: 'Every role attribute is a real WAI-ARIA role.', fail: 'An element uses a role that does not exist.' }],
 	['dom_size', 'DOM size and depth', 'dom', ['page_audit'], ['page.excessive_dom'], { pass: 'Under 3,000 elements, depth under 40, no parent with more than 200 children.', fail: 'The DOM is large or deep enough to slow every interaction.' }],
 	['dom_idle_stability', 'DOM stays still when idle', 'dom', ['dom_idle'], ['page.idle_dom_churn'], { pass: 'An untouched page makes fewer than 40 DOM changes a second.', fail: 'The page keeps rewriting its DOM with nobody using it.' }],
+	['dom_structure_tracking', 'DOM structure snapshot and change detection', 'dom', ['dom_engine'], [], { pass: 'Each scanned page has a structural snapshot recorded; re-scans of unchanged pages report no change.', fail: 'A page reports structural changes between scans, or snapshots could not be captured.', note: 'Phase 12 DOM Engine snapshot module: bounded structural metrics (element count, depth, tag histogram, digest) with honest change comparison; requires the dom_engine opt-in (off by default).' }],
+	['dom_touch_targets_measured', 'Interactive elements measured at 24px minimum', 'a11y', ['dom_engine'], ['dom.css.small_touch_target'], { pass: 'Interactive elements measured on the real viewport are at least 24×24 CSS px.', fail: 'Interactive elements measure below the 24px minimum on the current viewport.', note: 'DOM Engine css_layout module (opt-in): real getBoundingClientRect geometry on the current viewport — complements page_audit, which covers touch targets across scrolled screens.' }],
+	['dom_overflow_sources', 'Horizontal overflow sources identified', 'layout', ['dom_engine'], ['dom.css.horizontal_overflow_element'], { pass: 'No element extends beyond the reachable content width or is itself wider than the viewport.', fail: 'An element forces page-level horizontal overflow by its own geometry.', note: 'DOM Engine css_layout module (opt-in): names the specific elements whose real geometry causes horizontal overflow.' }],
 	['dom_leaks', 'No DOM leaks from repeated use', 'dom', ['interactions'], ['motion.dom_leak'], { applies: 'menus', pass: 'Opening and closing a control returns the page to the same element count.', fail: 'Each open and close adds elements that are never removed.' }],
 	['dom_after_interaction', 'DOM stays valid after interactions', 'dom', ['interactions'], ['motion.dom_invalid_after_open'], { applies: 'menus', pass: 'Opened menus and dialogs keep ids unique and references resolvable.', fail: 'Opening a control creates duplicate ids or references to missing elements.' }],
-	['idle_animations', 'Idle animation activity', 'motion', ['dom_idle'], ['page.idle_animation_loop'], { pass: 'No excessive idle animation-frame loop detected. See the idle check for off-screen animation warnings.', fail: 'An animation-frame loop runs while nothing visible moves.' }],
+	['idle_animations', 'Animations stop when not visible', 'motion', ['dom_idle'], ['page.offscreen_animation', 'page.idle_animation_loop'], { pass: 'No infinite animation runs on hidden or off-screen elements, and no animation loop runs while nothing moves.', fail: 'Animations keep running where nobody can see them.' }],
 	// Content, SEO, PWA, i18n, platform (135–140)
 	['seo_meta', 'Title and meta description', 'content', ['seo'], ['page.missing_title', 'seo.'], { pass: 'Every page has a unique title and a description.', fail: 'Titles or descriptions are missing or duplicated.' }],
 	['seo_indexing', 'Robots, canonical and sitemap', 'content', ['seo'], ['seo.robots_', 'seo.canonical_', 'seo.sitemap_'], { pass: 'robots.txt/sitemap are consistent and no page is accidentally noindex.', fail: 'Indexing is blocked by mistake.' }],
 	['pwa', 'Web app manifest and service worker', 'content', ['pwa'], ['pwa.'], { applies: 'manifest', pass: 'The manifest is valid with name, icons and start_url.', fail: 'The manifest is invalid or incomplete.' }],
 	['i18n', 'Language and locale', 'content', ['i18n'], ['i18n.'], { pass: 'Declared language matches the content and no translation keys leak.', fail: 'Untranslated keys or a wrong language attribute.' }],
 	['permissions', 'Permission prompts', 'content', ['permissions'], ['permissions.'], { pass: 'No permission is requested on page load without a user action.', fail: 'The page asks for location/notifications on load.' }],
-	['payments', 'Payments and checkout', 'content', [], [], { applies: 'checkout', safety: 'destructive', support: 'unsupported', prerequisite: 'A payment sandbox and explicit authorization (QASE never pays on production).' }]
+	['payments', 'Payments and checkout', 'content', [], [], { applies: 'checkout', safety: 'destructive', support: 'unsupported', prerequisite: 'A payment sandbox and explicit authorization (QASE never pays on production).' }],
+
+	// Backend and database (UCB-08 #24467) — env-gated, authorized test DB only
+	['backend_connectivity', 'Backend database connectivity', 'backend', ['backend'], ['backend.db_connectivity_', 'backend.db_gate_refused'], { safety: 'read', support: 'partial', note: 'Runs only when backend validation is enabled (QASE_BACKEND_VALIDATION) and an authorized test database is configured; production is hard-refused.', pass: 'The authorized test database accepts connections.', fail: 'The database is unreachable or the safety gate refused the run.' }],
+	['backend_schema', 'Backend schema read', 'backend', ['backend'], ['backend.db_schema_'], { safety: 'read', support: 'partial', note: 'Read-only information_schema inspection — table/view names and counts only, never data.', pass: 'The schema is readable (names and counts).', fail: 'A schema read fails.' }],
+	['backend_integrity', 'Backend referential integrity', 'backend', ['backend'], ['backend.db_integrity_', 'backend.db_read_failed'], { safety: 'read', support: 'partial', note: 'Row counts for configured pairs; orphan analysis needs QASE_BACKEND_DB_FK_PAIRS.', pass: 'Configured integrity checks pass.', fail: 'An integrity check fails.' }],
+
+	// Cross-page UI consistency (UIC #24543) — env-gated, real browser sessions only
+	['cross_page_components', 'Cross-page component identification', 'uiconsistency', ['cross_page_consistency'], ['uic.component_match_', 'uic.component_'], { safety: 'read', support: 'partial', note: 'Runs only when cross-page consistency validation is enabled (QASE_UI_CONSISTENCY_VALIDATION); groups equivalent UI components across pages with confidence scoring (below threshold = Inconclusive).', pass: 'Equivalent components identified across the selected pages.', fail: 'Component matching confidence was insufficient on inspected pages.' }],
+	['cross_page_style', 'Cross-page style consistency', 'uiconsistency', ['cross_page_consistency'], ['uic.style_', 'uic.typography_', 'uic.color_', 'uic.dimension_', 'uic.layout_', 'uic.effects_'], { safety: 'read', support: 'partial', note: 'Real computed CSS comparison of equivalent components across pages with configurable tolerances; approved variants suppress defect status.', pass: 'Equivalent components share styling within tolerance.', fail: 'An unapproved styling difference is detected.' }],
+	['cross_page_states', 'Cross-page interactive state consistency', 'uiconsistency', ['cross_page_consistency'], ['uic.state_', 'uic.state_behaviour_'], { safety: 'probe', support: 'partial', note: 'Hover/focus/disabled state capture via the non-destructive interaction runner; no destructive labels are ever triggered.', pass: 'Interactive states are consistent across pages.', fail: 'A state style or behaviour differs across pages.' }],
+	['cross_page_responsive', 'Cross-page responsive consistency', 'uiconsistency', ['cross_page_consistency'], ['uic.responsive_'], { safety: 'read', support: 'partial', note: 'Per-device-class comparison (desktop/tablet/mobile) at matching viewports; intentional responsive transformations are never defects.', pass: 'Components are consistent within each device class.', fail: 'A component differs across pages at the same viewport class.' }],
+	['cross_page_visual', 'Cross-page visual comparison', 'uiconsistency', ['cross_page_consistency'], ['uic.visual_', 'uic.screenshot_'], { safety: 'read', support: 'partial', note: 'Component screenshots with pixelmatch diff overlays; dynamic content is honestly skipped, never force-diffed.', pass: 'Visual diffs are within the configured threshold.', fail: 'A visual deviation exceeds the threshold.' }],
+	['cross_page_tokens', 'Design token consistency', 'uiconsistency', ['cross_page_consistency'], ['uic.token_', 'uic.design_token_'], { safety: 'read', support: 'partial', note: 'CSS custom-property harvest with cross-page token clustering; near-duplicates are review-required, never auto-failed.', pass: 'Tokens are used consistently across pages.', fail: 'A component deviates from approved tokens.' }]
 ];
 
 const DEFAULT_ACCESS = { auth: 'public' };
@@ -261,19 +283,30 @@ const matches = (detector, patterns) => patterns.some(pattern => pattern.endsWit
  * verified findings. Never "passed" unless an executor for it actually ran.
  *   units: Map unitKind → { executed, errored, notExecuted, reasons[] }
  */
-export function capabilityCoverage({ graph, units, findings = [], dismissed = [], signedIn = false, viewportsTested = [] }) {
+export function capabilityCoverage({ graph, units, diagnostics, findings = [], dismissed = [], signedIn = false, viewportsTested = [] }) {
 	return CAPABILITIES.map(capability => {
 		const row = { number: capability.number, id: capability.id, name: capability.name, group: capability.group, support: capability.support, safety: capability.safety };
 		const fail = findings.filter(item => matches(item.detector, capability.detectors) && unitMatchesViewport(capability, item, viewportsTested));
 		// Applicability first: "unsupported" means the app has it and QASE cannot run it here.
-		// A scoped navigation check can use links in main or footer without a nav landmark.
-		const applies = capability.id === 'navigation' && units.has('navigation') ? { applicable: true } : applicability(capability, graph);
+		const applies = applicability(capability, graph);
 		if (!applies.applicable) return { ...row, state: 'not_applicable', reason: applies.reason };
+		if (capability.id === 'api_contracts' && diagnostics?.responseContractIds?.length) {
+			const violations = findings.filter(item => item.detector === 'runtime.api_response_defect');
+			if (violations.length) return { ...row, support: 'partial', state: 'failed', findings: violations.length, findingIds: violations.map(item => item.id), reason: 'A response violated an approved endpoint contract.' };
+			const complete = diagnostics.status === 'Completed' && diagnostics.responseContractIds.every(id => diagnostics.checkedResponses.includes(id));
+			return { ...row, support: 'partial', state: complete ? 'passed' : 'inconclusive', reason: complete ? 'Observed responses met the configured endpoint expectations.' : 'Some approved response checks lack complete evidence.' };
+		}
 		if (capability.support === 'unsupported') return { ...row, state: 'unsupported', reason: capability.prerequisite };
 		if (capability.access === 'signed_in' && !signedIn) return { ...row, state: 'blocked', reason: graph?.auth?.blockedReason ?? 'Needs a signed-in session; no verified session was available.' };
 		const outcomes = capability.units.map(kind => units.get(kind)).filter(Boolean);
 		const executed = outcomes.some(item => item.executed > 0);
 		if (fail.length) return { ...row, state: 'failed', findings: fail.length, findingIds: fail.slice(0, 10).map(item => item.id), reason: capability.fail, note: capability.note };
+		if (diagnostics && ['failed_requests','api_errors'].includes(capability.id)) {
+			const events = diagnostics.events.filter(e => e.type === 'network' && (capability.id === 'failed_requests' || ['fetch','xhr'].includes(e.resourceType)));
+			if (diagnostics.status !== 'Completed' || events.some(e => e.classification === 'Inconclusive' || e.state === 'pending'))
+				return { ...row, state: 'inconclusive', reason: 'The runtime history contains incomplete coverage or an unexplained request.' };
+			if (!events.length) return { ...row, state: 'not_executed', reason: 'No applicable requests were observed.' };
+		}
 		if (!executed && capability.group === 'auth' && graph?.auth?.detected && !graph.auth.signedIn && graph.auth.blockedReason) return { ...row, state: 'blocked', reason: graph.auth.blockedReason };
 		if (!executed) {
 			const errored = outcomes.some(item => item.errored > 0);

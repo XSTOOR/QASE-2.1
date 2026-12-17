@@ -9,7 +9,7 @@
  * never invent a scenario to make a check available.
  */
 export const QA_TEST_CATALOG = Object.freeze({
-	version: '2026.10.1',
+	version: '2026.11.0',
 	tests: [
 		{
 			id: 'navigation',
@@ -122,6 +122,14 @@ export const QA_TEST_CATALOG = Object.freeze({
 			description: 'Not implemented — requires an agreed, configured DoS scenario.',
 			focus: 'Not implemented. Requires an agreed, configured DoS scenario (defined scope, limits, and thresholds) before this check can run; none exist today, so this check is unavailable and must never execute or be reported as passed.',
 			availability: { available: false, reason: 'Not implemented — requires an agreed, configured DoS scenario.' }
+		},
+		{
+			id: 'edge_interaction',
+			category: 'standard',
+			title: 'Microsoft Edge Interaction Testing',
+			description: 'Real Microsoft Edge interaction testing across 17 categories: buttons, links, forms, keyboard, hover/focus, scrolling, modals, drag-and-drop, file upload, dynamic DOM change validation and interaction performance — with honest defect classification.',
+			focus: 'Runs controlled interaction tests in a real Microsoft Edge session (Playwright channel "msedge"). Each dispatched action is validated against the expected observable outcome; failures classify into 18 defect categories with impact-based severities. Requires the local Microsoft Edge install; the check is skipped (never failed) when Edge is unavailable, and sensitive actions (payments/registrations/deletions) are refused unless explicitly authorized.',
+			availability: { available: true }
 		}
 	]
 });

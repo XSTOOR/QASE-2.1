@@ -24,7 +24,21 @@ const ANALYTICS_DIR = path.join(process.cwd(), '.qase', 'analytics');
 // Validate process-local operational limits and metrics credentials before
 // opening PostgreSQL or Redis clients.
 const logger = createOperationalLogger({ component: 'qase-api' });
-const operations = createOperationalControls({ logger });
+// Phase 14 P14-6 (#25133): shared gauge cache between the API process and
+// the /metrics renderer. GET /api/edge/operational-status refreshes it from
+// the launch-free Edge layer facts; until then the gauge is absent (honest
+// no-line on /metrics, never a fabricated value).
+const edgeGaugeCache = { value: undefined };
+
+// Phase 14 P14-6 (#25133): sync resource-metric suppliers for /metrics.
+const operations = createOperationalControls({
+	logger,
+	environment: process.env,
+	resourceMetrics: {
+		failedCleanups: () => undefined,
+		edgeAvailability: () => edgeGaugeCache.value,
+	},
+});
 const port = Number(process.env.PORT ?? 5173);
 if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new TypeError('PORT must be an integer from 1 to 65535.');
 const host = String(process.env.QASE_HOST ?? '127.0.0.1').trim() || '127.0.0.1';
@@ -35,6 +49,17 @@ const {
 // Opera where installed) and feed the support resolver. Launch-verified with
 // a short-lived Playwright start — a binary that exists but cannot launch is
 // recorded as such, never as executable. TTL re-probes keep it fresh.
+// #24397: WebKit self-heal runs in the same boot window, NON-BLOCKING — a
+// warm container replacement wipes the WebKit system libraries (apt
+// packages outside the persistent volume) and the setup script is skipped
+// on warm replacement; the self-heal probes the real launch path and
+// reinstalls the libs when the missing-library failure class is seen.
+try {
+	const { webkitSelfHeal } = await import('./qa/webkitSelfHeal.js');
+	const { resolveEngine } = await import('./browserEngines.js');
+	void webkitSelfHeal({ resolveEngine, logger: { log: (...a) => logger.info?.('webkit-self-heal', a), warn: (...a) => logger.warn?.('webkit-self-heal', a) } })
+		.catch(() => { /* self-heal must never block or crash the server */ });
+} catch { /* best effort */ }
 try {
 	const localBrowsers = await probeLocalBrowsers({ launchProbe: playwrightLaunchProbe(), force: true });
 	setLocalRegistrySnapshot(localBrowsers);
@@ -136,6 +161,9 @@ const { app, demoEnabled } = createApplication({
 		founderHandoffTarget: drytisIntegration.founderHandoffTarget,
 		automaticFounderHandoff: drytisIntegration.automaticFounderHandoff
 	} : undefined,
+	// Phase 14 P14-6 (#25133): the operational-status route pushes its
+	// launch-free Edge observation into the /metrics gauge cache.
+	onEdgeGaugeObservation: gauge => { edgeGaugeCache.value = gauge ?? undefined; },
 	isDraining: () => shuttingDown
 });
 

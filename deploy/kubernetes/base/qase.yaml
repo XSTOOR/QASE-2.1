@@ -53,6 +53,10 @@ data:
   QASE_CELL_HEARTBEAT_PROBE_HOST: 0.0.0.0
   QASE_CELL_HEARTBEAT_PROBE_PORT: "9175"
   QASE_CONTROL_URL: http://qase-control.qase.svc.cluster.local:5180
+  # P14-3 (#25130): Edge layer on the worker. The binary comes from the
+  # qase-local-browsers PVC mounted at /app/.local-browsers.
+  QASE_LOCAL_BROWSERS_ROOT: /app/.local-browsers
+  QASE_EDGE_ENABLED: "true"
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -249,6 +253,11 @@ spec:
             - { name: temp, mountPath: /tmp }
             - { name: shm, mountPath: /dev/shm }
             - { name: cache, mountPath: /home/node/.cache }
+            # P14-3 (#25130): real Edge binary volume (PVC qase-local-browsers,
+            # populated once by the operator — docs/edge-deployment/installation.md).
+            # The image ships no browser binaries; without this volume the Edge
+            # layer reports edge_not_available honestly (never Chromium).
+            - { name: local-browsers, mountPath: /app/.local-browsers, readOnly: true }
       volumes:
         - { name: runtime, emptyDir: {} }
         - name: evidence
@@ -257,6 +266,8 @@ spec:
         - { name: cache, emptyDir: {} }
         - name: shm
           emptyDir: { medium: Memory, sizeLimit: 1Gi }
+        - name: local-browsers
+          persistentVolumeClaim: { claimName: qase-local-browsers }
 ---
 apiVersion: v1
 kind: Service

@@ -8,6 +8,9 @@ import { getDeviceProfile } from './deviceProfiles.js';
 import { QA_SCOPE_OPTIONS } from '../public/qaScopeCatalog.js';
 import { formatFeedbackTimestamp } from './displayTime.js';
 import { buildFullReviewHtml, FULL_REVIEW_PDF_STYLES } from './fullReview/pdf.js';
+import { domIntelligenceHtml } from './domIntelligence/reporting.js';
+import { uiConsistencyHtml } from './qa/uiConsistency/reporting.js';
+import { buildA11ySectionHtml as a11ySectionHtml } from './accessibility/reportSection.js';
 
 const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low', 'info'];
 const SEVERITY_COLOR = {
@@ -241,6 +244,18 @@ function buildQaBody(session) {
 	parts.push(plainList(report.notCovered, 'Not covered'));
 	parts.push(findingsSection(session.findings ?? [], session));
 	parts.push(plainList(report.recommendations, 'Recommendations'));
+	// DOM Intelligence section (Phase 12, #22038): only when the
+	// orchestrator stashed session.domIntelligence.
+	parts.push(domIntelligenceHtml(session));
+	// UIC-13 (#24555): Cross-Page UI Consistency section — only when the
+	// engine stashed real UIC cycles; absent runs keep the PDF byte-identical.
+	parts.push(uiConsistencyHtml(session));
+	// Phase 13 S7 (#23586): Safari defect ladder — additive, HTML-escaped,
+	// absent for unstamped runs (PDF byte-identical otherwise).
+	parts.push(safariDefectSectionHtml(session));
+	// Phase 5 (#25217): dedicated accessibility section — same records as
+	// the .md report and the a11y-analysis API; presence-guarded, escaped.
+	parts.push(a11ySectionHtml(session));
 	parts.push(feedbackSectionHtml(session));
 	return parts.join('');
 }
@@ -274,12 +289,19 @@ function feedbackSectionHtml(session) {
 
 function buildSqaBody(session) {
 	// Assessments by the previous SQA engine have no compliance state; they render like a QA run.
-	return isSqaEngineSession(session) ? buildSqaHtml(session) : buildQaBody(session);
+	// Phase 5 (#25217): the a11y section is appended for every mode here —
+	// buildQaBody already embeds it, so engine sessions get it after their
+	// own body (bridge scans), non-engine sessions fall through to buildQaBody.
+	const body = isSqaEngineSession(session) ? buildSqaHtml(session) : buildQaBody(session);
+	return isSqaEngineSession(session) ? body + a11ySectionHtml(session) : body;
 }
 
 function buildFounderBody(session) {
 	// Reviews made by the previous Founder pipeline render like a QA run.
-	return isFounderEngineSession(session) ? buildFounderHtml(session) + feedbackSectionHtml(session) : buildQaBody(session);
+	const body = isFounderEngineSession(session)
+		? buildFounderHtml(session) + feedbackSectionHtml(session)
+		: buildQaBody(session);
+	return isFounderEngineSession(session) ? body + a11ySectionHtml(session) : body;
 }
 
 export function buildReportHtml(session) {
@@ -386,4 +408,48 @@ export async function renderReportPdf(session) {
 	} finally {
 		await browser.close().catch(() => undefined);
 	}
+}
+
+function safariDefectSectionHtml(session) {
+	const findings = Array.isArray(session?.findings) ? session.findings.filter(finding => finding?.safariDefect) : [];
+	if (!findings.length) return '';
+	const LADDER_LABELS = {
+		detected: 'detected', pending_review: 'pending review', needs_investigation: 'needs investigation',
+		confirmed: 'confirmed', rejected_not_a_defect: 'rejected (not a defect)', duplicate: 'duplicate',
+		approved_for_reporting: 'approved for reporting', reported_in_qase: 'reported in QASE',
+	};
+	const counts = {};
+	for (const finding of findings) {
+		const status = finding.safariDefect?.status ?? 'detected';
+		counts[status] = (counts[status] ?? 0) + 1;
+	}
+	const summary = Object.entries(counts).map(([status, count]) => `${count} ${LADDER_LABELS[status] ?? status}`).join(', ');
+	const rows = findings.slice(0, 20).map(finding => {
+		const stamp = finding.safariDefect ?? {};
+		const parts = [
+			'<tr><th>' + escapeHtml(String(finding.title ?? '')) + '</th>'
+			+ '<td>' + escapeHtml(LADDER_LABELS[stamp.status ?? 'detected'] ?? String(stamp.status ?? 'detected')) + '</td></tr>'
+		];
+		if (stamp.outcome) parts.push('<tr><th>Outcome</th><td>' + escapeHtml(String(stamp.outcome).replace(/_/g, ' ')) + '</td></tr>');
+		if (stamp.category) parts.push('<tr><th>Category</th><td>' + escapeHtml(String(stamp.category)) + '</td></tr>');
+		if (finding.severity) parts.push('<tr><th>Severity</th><td>' + escapeHtml(String(finding.severity)) + '</td></tr>');
+		if (stamp.priority) parts.push('<tr><th>Priority</th><td>' + escapeHtml(String(stamp.priority)) + ' (reviewer-set)</td></tr>');
+		if (finding.linkedBugNumber) parts.push('<tr><th>Linked bug</th><td>' + escapeHtml(String(finding.linkedBugNumber)) + '</td></tr>');
+		if (stamp.needsManualReview) parts.push('<tr><th>Needs manual review</th><td>yes</td></tr>');
+		const entries = finding.evidenceManifest?.entries;
+		if (Array.isArray(entries) && entries.length) {
+			const evidence = entries.slice(0, 6)
+				.map(entry => `${entry.kind ?? 'evidence'} (${entry.status ?? 'unknown'}${entry.artifactId ? ` · ${entry.artifactId}` : ''})`)
+				.join(', ');
+			parts.push('<tr><th>Evidence</th><td>' + escapeHtml(evidence) + '</td></tr>');
+		}
+		return '<table class="bug-report">' + parts.join('') + '</table>';
+	}).join('');
+	const overflow = findings.length > 20
+		? '<p class="muted">\u2026and ' + escapeHtml(String(findings.length - 20)) + ' more on the run\u2019s Safari defect review surface.</p>'
+		: '';
+	return '<section><h2>Safari defect review</h2>'
+		+ '<p>' + escapeHtml(String(findings.length)) + ' Safari-stamped finding' + (findings.length === 1 ? '' : 's')
+		+ ' on this run. Ladder: ' + escapeHtml(summary || 'none') + '.</p>'
+		+ rows + overflow + '</section>';
 }

@@ -1,0 +1,170 @@
+/* ──────────────────────────────────────────────────────────────────────────
+   Edge DOM Inspection viewer (Phase 03 · #24450) — embedded inside the DOM
+   Phases view on the Edge track. Built exclusively from the root token
+   palette; matches the dp-* conventions from domPhasesView.css.
+   ────────────────────────────────────────────────────────────────────────── */
+
+.edi-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 18px;
+  background: var(--panel);
+}
+
+.edi-view[hidden] {
+  display: none;
+}
+
+.edi-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.edi-head h3 {
+  margin: 0;
+  color: var(--accent);
+  font-size: 18px;
+  letter-spacing: -0.01em;
+}
+
+.edi-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.edi-url-input {
+  min-width: 240px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.edi-notice {
+  margin: 0;
+  min-height: 18px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.edi-notice[data-tone="pass"] { color: var(--good, #2e9e6b); }
+.edi-notice[data-tone="fail"] { color: var(--bad, #d05252); }
+.edi-notice[data-tone="gap"] { color: var(--warn, #b98a2f); }
+
+.edi-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.edi-table th {
+  text-align: left;
+  padding: 8px 10px;
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  border-bottom: 1px solid var(--border);
+}
+
+.edi-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  max-width: 34ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.edi-empty {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  padding: 10px 0 0;
+}
+
+.edi-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}
+
+.edi-detail[hidden] {
+  display: none;
+}
+
+.edi-detail h4 {
+  margin: 0;
+  color: var(--accent);
+  font-size: 15px;
+}
+
+.edi-detail-meta {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.edi-summary {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.edi-errors-title {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--bad, #d05252);
+}
+
+.edi-errors {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.edi-elements {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.edi-pager {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.edi-evidence {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.edi-evidence-note {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.status-chip.chip-tone-pass { color: #2e9e6b; }
+.status-chip.chip-tone-fail { color: #d05252; }
+.status-chip.chip-tone-gap { color: #b98a2f; }
+.status-chip.chip-tone-neutral { color: var(--text-muted); }

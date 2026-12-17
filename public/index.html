@@ -9,8 +9,16 @@
 <title>QASE — Autonomous quality assurance</title>
 <script src="theme.js?v=20261015-11"></script>
 <script src="studioMode.js?v=20261014-6"></script>
-<link rel="stylesheet" href="styles.css?v=20261115-2">
+<link rel="stylesheet" href="styles.css?v=20261213-2">
 <link rel="stylesheet" href="bugsView.css?v=20261014-6">
+<link rel="stylesheet" href="domPhasesView.css?v=20261207-1">
+<link rel="stylesheet" href="edgeDomInspectionView.css?v=20261212-1">
+  <link rel="stylesheet" href="edgeLayoutView.css?v=20261213-1">
+  <link rel="stylesheet" href="edgeA11yView.css?v=20261212-1">
+<link rel="stylesheet" href="orchestrationHistoryView.css?v=20261208-1">
+<link rel="stylesheet" href="safariConnectionView.css?v=20261208-1">
+<link rel="stylesheet" href="edgeOrchestrationView.css?v=20261216-1">
+<link rel="stylesheet" href="edgeInvestigationView.css?v=20261216-1">
 <link rel="stylesheet" href="studio-workspace.css?v=20261015-6">
 <link rel="stylesheet" href="studio-embed.css?v=20261108-2">
 <link rel="stylesheet" href="journey.css?v=20261015-4">
@@ -21,13 +29,14 @@
 <link rel="stylesheet" href="auth.css?v=20261109-1">
 <link rel="stylesheet" href="runStartup.css?v=20261016-1">
 <link rel="stylesheet" href="reportReadability.css?v=20261109-1">
-<link rel="stylesheet" href="qaEvidence.css?v=20261124-1">
-<link rel="stylesheet" href="qaConversation.css?v=20261124-1">
+<link rel="stylesheet" href="qaEvidence.css?v=20261217-1">
+<link rel="stylesheet" href="qaConversation.css?v=20261127-1">
 <link rel="stylesheet" href="sqaCompliance.css?v=20261129-1">
-<link rel="stylesheet" href="fieldManual.css?v=20261124-1">
+<link rel="stylesheet" href="fieldManual.css?v=20261127-1">
 <link rel="stylesheet" href="fullReview.css?v=20261211-3">
 <link rel="stylesheet" href="polish.css?v=20261203-3">
 <link rel="stylesheet" href="tokenMeter.css?v=20261201-1">
+<link rel="stylesheet" href="findingReviewView.css?v=20261127-1">
 <link rel="icon" type="image/svg+xml" href="qase-mark.svg">
 </head>
 <body class="cli-theme studio-workspace" data-has-run="false">
@@ -256,6 +265,12 @@
       </button>
       <button class="sidebar-foot-btn" id="sidebar-open-bugs" type="button" title="Bugs">
         <span class="sidebar-control-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 8a4 4 0 0 1 8 0v1H8z"/><rect x="7" y="9" width="10" height="11" rx="5"/><path d="M12 13v7M3 13h4M17 13h4M4 7l3 2M20 7l-3 2M4 20l3-2M20 20l-3-2"/></svg></span><span class="sidebar-control-label">Bugs</span><span class="sidebar-foot-count" id="sidebar-bugs-count"></span>
+      </button>
+      <button class="sidebar-foot-btn" id="sidebar-open-review-queue" type="button" title="Finding review queue">
+        <span class="sidebar-control-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></span><span class="sidebar-control-label">Review</span><span class="sidebar-foot-count" id="review-queue-nav-count" hidden></span>
+      </button>
+      <button class="sidebar-foot-btn" id="sidebar-open-dom-phases" type="button" title="DOM Phases">
+        <span class="sidebar-control-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2 2 7v10l10 5 10-5V7z"/><path d="M12 12 2 7"/><path d="M12 12l10-5"/><path d="M12 12v10"/></svg></span><span class="sidebar-control-label">DOM Phases</span>
       </button>
       <button class="sidebar-foot-btn" id="sidebar-open-settings" type="button" title="Settings">
         <span class="sidebar-control-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg></span><span class="sidebar-control-label">Settings</span>
@@ -601,6 +616,490 @@
   <button class="btn btn-ghost btn-sm" id="page-route-retry" type="button" hidden>Try again</button>
 </div>
 
+<!-- ── DOM Phases (Phase Execution Controller, #23203) ──────────── -->
+<section class="dom-phases-view" id="dom-phases-view" hidden aria-labelledby="dom-phases-title">
+  <header class="dp-head">
+    <div class="dp-head-id">
+      <p class="dp-eyebrow">[ 14 safari dom phases · one controller ]</p>
+      <h2 id="dom-phases-title" tabindex="-1">DOM Phases</h2>
+      <p class="dp-subtitle" id="dom-phases-subtitle">Execute, validate, resume and monitor each Safari DOM implementation phase independently. Only the phase you request runs — dependencies are validated, never auto-implemented.</p>
+    </div>
+    <div class="dp-head-actions">
+      <button class="btn btn-ghost btn-sm" id="dom-phases-refresh" type="button">Refresh</button>
+      <button class="btn btn-primary btn-sm" id="dom-phases-close" type="button">Back to runs</button>
+    </div>
+  </header>
+  <p class="dp-notice" id="dom-phases-notice" role="status"></p>
+  <p class="dp-summary" id="dom-phases-summary"></p>
+  <!-- ── Edge DOM Inspection viewer (Phase 03 · #24450) — real /api/edge
+       data only: live sessions, inspections, paginated elements, evidence.
+       Honest empty states; nothing auto-executes. ── -->
+  <section class="edi-view" id="edge-dom-inspection-view" hidden aria-labelledby="edge-dom-inspection-title">
+    <header class="edi-head">
+      <div>
+        <p class="dp-eyebrow">[ edge dom inspection · phase 03 ]</p>
+        <h3 id="edge-dom-inspection-title" tabindex="-1">Edge DOM Inspection</h3>
+      </div>
+      <div class="edi-head-actions">
+        <select id="edi-session-select" aria-label="Live Edge session"></select>
+        <input type="url" id="edi-url-input" placeholder="Optional target URL" class="edi-url-input" />
+        <button class="btn btn-primary btn-sm" id="edi-run" type="button">Run inspection</button>
+        <button class="btn btn-ghost btn-sm" id="edi-refresh" type="button">Refresh</button>
+      </div>
+    </header>
+    <p class="edi-notice" id="edi-notice" role="status"></p>
+    <table class="edi-table" id="edi-list-table">
+      <thead>
+        <tr>
+          <th scope="col">Inspection</th>
+          <th scope="col">Page</th>
+          <th scope="col">Status</th>
+          <th scope="col">Elements</th>
+          <th scope="col">Captured</th>
+          <th scope="col"></th>
+        </tr>
+      </thead>
+      <tbody id="edi-list-tbody"></tbody>
+    </table>
+    <p class="edi-empty" id="edi-list-empty" hidden></p>
+    <section class="edi-detail" id="edi-detail" hidden aria-live="polite">
+      <h4 id="edi-detail-title"></h4>
+      <p class="edi-detail-meta" id="edi-detail-meta"></p>
+      <div id="edi-detail-body"></div>
+      <div class="edi-elements">
+        <table class="edi-table" id="edi-elements-table">
+          <thead>
+            <tr>
+              <th scope="col">Element</th>
+              <th scope="col">Tag</th>
+              <th scope="col">Type</th>
+              <th scope="col">Name</th>
+              <th scope="col">Visibility</th>
+              <th scope="col">Frame</th>
+            </tr>
+          </thead>
+          <tbody id="edi-elements-tbody"></tbody>
+        </table>
+        <p class="edi-empty" id="edi-elements-empty" hidden></p>
+        <div class="edi-pager">
+          <button class="btn btn-ghost btn-sm" id="edi-pager-prev" type="button">Prev</button>
+          <span class="edi-pager-info" id="edi-pager-info"></span>
+          <button class="btn btn-ghost btn-sm" id="edi-pager-next" type="button">Next</button>
+        </div>
+      </div>
+      <div class="edi-evidence">
+        <button class="btn btn-ghost btn-sm" id="edi-evidence" type="button">Store evidence snapshot</button>
+        <span class="edi-evidence-note" id="edi-evidence-note" role="status"></span>
+      </div>
+    </section>
+  </section>
+  <!-- ── Edge CSS & Layout view (Phase 06 · #24484) — real /api/edge
+       layout-analysis data only; honest empty/503 states; no fabricated
+       metrics or placeholder screenshots. ── -->
+  <section class="elv-root" id="edge-layout-view" hidden aria-labelledby="edge-layout-title">
+    <header class="edi-head">
+      <div>
+        <p class="dp-eyebrow">[ edge css &amp; layout · phase 06 ]</p>
+        <h3 id="edge-layout-title" tabindex="-1">Edge CSS &amp; Layout Analysis</h3>
+      </div>
+      <div class="edi-head-actions">
+        <select id="elv-session-select" aria-label="Live Edge session"></select>
+        <button class="btn btn-primary btn-sm" id="elv-run" type="button">Run layout analysis</button>
+        <button class="btn btn-ghost btn-sm" id="elv-refresh" type="button">Refresh</button>
+      </div>
+    </header>
+    <p class="elv-notice" id="elv-notice" role="status"></p>
+    <table class="elv-table" id="elv-list-table">
+      <thead>
+        <tr>
+          <th scope="col">Analysis</th>
+          <th scope="col">Status</th>
+          <th scope="col">Page</th>
+          <th scope="col">Findings</th>
+          <th scope="col">Defects</th>
+          <th scope="col">Finished</th>
+          <th scope="col"></th>
+        </tr>
+      </thead>
+      <tbody id="elv-list-tbody"></tbody>
+    </table>
+    <p class="elv-empty" id="elv-list-empty" hidden></p>
+    <section class="elv-detail" id="elv-detail" hidden aria-live="polite">
+      <h4 id="elv-detail-title"></h4>
+      <p class="elv-meta" id="elv-detail-meta"></p>
+      <div id="elv-detail-body" class="elv-sections"></div>
+      <h4>Layout findings</h4>
+      <div class="elv-controls">
+        <select id="elv-filter-category" aria-label="Filter by category">
+          <option value="">All categories</option>
+          <option value="overlap">Overlap</option>
+          <option value="overflow">Overflow / clipping</option>
+          <option value="clipping">Clipping</option>
+          <option value="alignment">Alignment</option>
+          <option value="positioning">Positioning</option>
+          <option value="spacing">Spacing (margin / padding)</option>
+          <option value="responsive">Responsive</option>
+          <option value="stacking">Z-index / stacking</option>
+          <option value="font-text">Font / text rendering</option>
+          <option value="layout-shift">Layout shift</option>
+          <option value="visibility">Hidden content</option>
+          <option value="flexbox">Flexbox</option>
+          <option value="grid">Grid</option>
+          <option value="scroll">Scroll</option>
+        </select>
+        <select id="elv-filter-status" aria-label="Filter by detection status">
+          <option value="">All statuses</option>
+          <option value="confirmed">Confirmed</option>
+          <option value="potential">Potential</option>
+          <option value="dismissible">Dismissible</option>
+          <option value="false-positive">False positive</option>
+        </select>
+        <div class="elv-pager">
+          <button class="btn btn-ghost btn-sm" id="elv-pager-prev" type="button">Prev</button>
+          <span class="elv-pager-info" id="elv-pager-info"></span>
+          <button class="btn btn-ghost btn-sm" id="elv-pager-next" type="button">Next</button>
+        </div>
+      </div>
+      <div id="elv-findings-body"></div>
+      <p class="elv-empty" id="elv-findings-empty" hidden></p>
+    </section>
+  </section>
+  <!-- ── Track switcher (Edge track · #24340): Safari (default) | Edge —
+       a pure view switch over the same Phase Execution Controller; switching
+       never executes anything. ── -->
+  <div class="dp-track-tabs" id="dom-phases-track-tabs" role="tablist" aria-label="DOM phase track"></div>
+  <!-- ── Edge a11y analysis card (Phase 07 · #24487) — real /api/edge data
+       only; scans run on live Edge sessions; skipped/blocked checks are never
+       presented as passed. ── -->
+  <section class="eav-root" id="edge-a11y-view" hidden aria-labelledby="edge-a11y-title">
+    <header class="edi-head">
+      <div>
+        <p class="dp-eyebrow">[ edge accessibility · phase 07 ]</p>
+        <h3 id="edge-a11y-title" tabindex="-1">Edge Accessibility Analysis</h3>
+      </div>
+      <div class="edi-head-actions">
+        <select id="eav-session-select" aria-label="Live Edge session"></select>
+        <button class="btn btn-primary btn-sm" id="eav-scan" type="button">Run a11y scan</button>
+        <button class="btn btn-ghost btn-sm" id="eav-refresh" type="button">Refresh</button>
+      </div>
+    </header>
+    <p class="eav-notice" id="eav-notice" role="status"></p>
+    <table class="eav-table" id="eav-list-table">
+      <thead>
+        <tr>
+          <th scope="col">Scan</th>
+          <th scope="col">Mode</th>
+          <th scope="col">Status</th>
+          <th scope="col">Page</th>
+          <th scope="col">Findings</th>
+          <th scope="col">WCAG</th>
+          <th scope="col">Finished</th>
+          <th scope="col"></th>
+        </tr>
+      </thead>
+      <tbody id="eav-list-tbody"></tbody>
+    </table>
+    <p class="eav-empty" id="eav-list-empty" hidden></p>
+    <section class="eav-detail" id="eav-detail" hidden aria-live="polite">
+      <h4 id="eav-detail-title"></h4>
+      <p class="eav-meta" id="eav-detail-meta"></p>
+      <div id="eav-detail-body" class="eav-sections"></div>
+      <h4>Accessibility findings</h4>
+      <div class="eav-controls">
+        <select id="eav-filter-severity" aria-label="Filter by severity">
+          <option value="">All severities</option>
+          <option value="critical">Critical</option>
+          <option value="high">High</option>
+          <option value="medium">Medium</option>
+          <option value="low">Low</option>
+          <option value="informational">Informational</option>
+        </select>
+        <select id="eav-filter-wcag-version" aria-label="Filter by WCAG version">
+          <option value="">All versions</option>
+          <option value="2.0">WCAG 2.0</option>
+          <option value="2.1">WCAG 2.1</option>
+          <option value="2.2">WCAG 2.2</option>
+        </select>
+        <select id="eav-filter-wcag-level" aria-label="Filter by WCAG level">
+          <option value="">All levels</option>
+          <option value="a">Level A</option>
+          <option value="aa">Level AA</option>
+          <option value="aaa">Level AAA (opt-in)</option>
+        </select>
+        <select id="eav-filter-category" aria-label="Filter by category">
+          <option value="">All categories</option>
+          <option value="axe">axe</option>
+          <option value="contrast">Contrast</option>
+          <option value="keyboard">Keyboard</option>
+          <option value="focus">Focus</option>
+          <option value="headings">Headings</option>
+          <option value="forms">Forms</option>
+          <option value="images">Images</option>
+          <option value="aria">ARIA</option>
+          <option value="names">Names</option>
+        </select>
+        <select id="eav-filter-status" aria-label="Filter by finding status">
+          <option value="">All statuses</option>
+          <option value="open">Open</option>
+          <option value="fixed">Fixed</option>
+          <option value="ignored">Ignored</option>
+          <option value="requires_revalidation">Requires revalidation</option>
+        </select>
+        <select id="eav-filter-method" aria-label="Filter by detection method">
+          <option value="">All methods</option>
+        </select>
+        <div class="eav-pager">
+          <button class="btn btn-ghost btn-sm" id="eav-pager-prev" type="button">Prev</button>
+          <span class="eav-pager-info" id="eav-pager-info"></span>
+          <button class="btn btn-ghost btn-sm" id="eav-pager-next" type="button">Next</button>
+        </div>
+      </div>
+      <div id="eav-findings-body"></div>
+      <p class="eav-empty" id="eav-findings-empty" hidden></p>
+    </section>
+  </section>
+  <!-- ── Safari connection card (Phase 02 · #23529) — real /api/safari data only ── -->
+  <section class="safari-connection-card" id="safari-connection-card" data-state="loading" aria-label="Safari WebDriver connection" aria-live="polite">
+    <div class="sc-copy">
+      <p class="sc-label">SAFARI WEBDRIVER CONNECTION <span class="sc-badge" id="safari-connection-badge" data-tone="neutral">Checking</span></p>
+      <h3 id="safari-connection-title" tabindex="-1">Safari: Checking</h3>
+      <p id="safari-connection-detail" class="sc-detail">Checking the Safari execution host and driver.</p>
+      <p class="sc-health" id="safari-connection-health" hidden></p>
+      <div class="sc-sessions" id="safari-connection-sessions" aria-label="Live Safari sessions"></div>
+    </div>
+    <div class="sc-actions">
+      <button class="btn btn-primary btn-sm" id="safari-connection-connect" type="button">Connect Safari</button>
+      <button class="btn btn-ghost btn-sm" id="safari-connection-disconnect" type="button" hidden>Disconnect</button>
+      <button class="btn btn-ghost btn-sm" id="safari-connection-refresh" type="button">Refresh</button>
+    </div>
+  </section>
+  <div class="dp-table-wrap">
+    <table class="dp-table" id="dom-phases-table">
+      <thead>
+        <tr>
+          <th scope="col">#</th>
+          <th scope="col">Phase</th>
+          <th scope="col">Status</th>
+          <th scope="col">Dependencies</th>
+          <th scope="col">Last activity</th>
+          <th scope="col">Duration</th>
+          <th scope="col">Issues</th>
+          <th scope="col">Actions</th>
+        </tr>
+      </thead>
+      <tbody id="dom-phases-tbody"></tbody>
+    </table>
+    <p class="dp-empty" id="dom-phases-empty" hidden></p>
+  </div>
+
+  <!-- ── Orchestration executions (Prompt A §15, O6 #23626) — real
+       /api/dom-orchestration data only; the runtime module executions that
+       the central orchestrator records inside QA runs. ── -->
+  <section class="oeh-section" id="orchestration-history-section" aria-labelledby="oeh-title">
+    <h3 id="oeh-title">Orchestration Executions</h3>
+    <p class="oeh-subtitle">Central orchestrator runs recorded inside QA executions — only real persisted results, never invented rows.</p>
+    <p class="oeh-notice" id="oeh-notice" role="status"></p>
+    <p class="oeh-summary" id="oeh-summary"></p>
+    <div class="oeh-table-wrap">
+      <table class="dp-table oeh-table" id="oeh-table">
+        <thead>
+          <tr>
+            <th scope="col">Execution</th>
+            <th scope="col">Started</th>
+            <th scope="col">Target</th>
+            <th scope="col">Status</th>
+            <th scope="col">Modules</th>
+            <th scope="col">Findings</th>
+            <th scope="col">Duration</th>
+            <th scope="col">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="oeh-tbody"></tbody>
+      </table>
+      <p class="dp-empty" id="oeh-empty" hidden></p>
+    </div>
+  </section>
+
+  <!-- ── Edge Orchestration (PROMPT A §16 · O7 #24976) — launcher +
+       execution dashboard for the Edge DOM central orchestration engine.
+       Real backend controls only: every button calls an
+       /api/edge-orchestrations route; progress rides the existing SSE run
+       stream; nothing here auto-starts. ── -->
+  <section class="eo-section" id="edge-orchestration-section" aria-labelledby="eo-title">
+    <h3 id="eo-title">Edge Orchestration</h3>
+    <p class="eo-subtitle">Unified dependency-aware orchestration of the Edge DOM modules — one shared branded Edge session per run, real results, honest states.</p>
+    <p class="eo-notice" id="eo-notice" role="status"></p>
+
+    <h4>Modules</h4>
+    <div class="eo-actions">
+      <button class="btn btn-ghost btn-sm" id="eo-group-inspection" type="button">Inspection only</button>
+      <button class="btn btn-ghost btn-sm" id="eo-group-full" type="button">Full sweep</button>
+      <button class="btn btn-ghost btn-sm" id="eo-group-failed" type="button">Failed modules only</button>
+      <button class="btn btn-ghost btn-sm" id="eo-refresh" type="button">Refresh</button>
+    </div>
+    <div class="dp-table-wrap">
+      <table class="dp-table eo-table" id="eo-module-table">
+        <thead>
+          <tr>
+            <th scope="col" aria-label="Select"></th>
+            <th scope="col">Module</th>
+            <th scope="col">Name</th>
+            <th scope="col">Readiness</th>
+            <th scope="col">Gate</th>
+            <th scope="col">Requires</th>
+            <th scope="col">Timeout · retries</th>
+          </tr>
+        </thead>
+        <tbody id="eo-module-tbody"></tbody>
+      </table>
+    </div>
+    <p class="eo-selection-summary" id="eo-selection-summary" role="status"></p>
+    <p class="eo-selection-warning" id="eo-selection-warning" hidden></p>
+    <p class="eo-role-notice" id="eo-role-notice" hidden></p>
+
+    <h4>Execution</h4>
+    <div class="eo-config">
+      <label>Run id <input id="eo-run-id" type="text" placeholder="run uuid" autocomplete="off"></label>
+      <label>Target URL <input id="eo-target-url" type="url" placeholder="https://example.test/" autocomplete="off"></label>
+      <label>Mode
+        <select id="eo-mode">
+          <option value="hybrid" selected>hybrid (default)</option>
+          <option value="sequential">sequential</option>
+          <option value="parallel">parallel</option>
+          <option value="selective">selective</option>
+          <option value="conditional">conditional</option>
+        </select>
+      </label>
+      <button class="btn btn-primary btn-sm" id="eo-start" type="button">Start orchestration</button>
+      <button class="btn btn-ghost btn-sm" id="eo-cancel" type="button" disabled>Cancel</button>
+    </div>
+
+    <h4>Dashboard</h4>
+    <p class="eo-dash-empty" id="eo-dash-empty" hidden></p>
+    <div id="eo-dashboard" hidden>
+      <p class="eo-dash-line"><span id="eo-state-chip"></span> <span id="eo-execution-line"></span></p>
+      <p class="eo-dash-line" id="eo-progress-line"></p>
+      <p class="eo-dash-line" id="eo-browser-line"></p>
+      <p class="eo-dash-line" id="eo-counts-line"></p>
+      <ul class="eo-dash-list" id="eo-errors" hidden></ul>
+      <div class="dp-table-wrap">
+        <table class="dp-table eo-table" id="eo-result-table">
+          <thead>
+            <tr>
+              <th scope="col">Module</th>
+              <th scope="col">Status</th>
+              <th scope="col">Duration</th>
+              <th scope="col">Findings</th>
+              <th scope="col">Evidence</th>
+              <th scope="col">Attempts</th>
+              <th scope="col">Reason / summary</th>
+            </tr>
+          </thead>
+          <tbody id="eo-result-tbody"></tbody>
+        </table>
+        <p class="dp-empty" id="eo-result-empty" hidden></p>
+      </div>
+      <div class="eo-actions">
+        <button class="btn btn-ghost btn-sm" id="eo-retry-module" type="button" disabled>Re-run failed module</button>
+        <button class="btn btn-ghost btn-sm" id="eo-rerun-failed" type="button" disabled>Re-run failed modules</button>
+        <button class="btn btn-ghost btn-sm" id="eo-view-logs" type="button" disabled>View module logs</button>
+        <button class="btn btn-ghost btn-sm" id="eo-view-deps" type="button" disabled>View dependencies</button>
+        <button class="btn btn-ghost btn-sm" id="eo-view-findings" type="button" disabled>View findings</button>
+        <button class="btn btn-ghost btn-sm" id="eo-view-evidence" type="button" disabled>View evidence</button>
+        <button class="btn btn-primary btn-sm" id="eo-generate-report" type="button" disabled>Generate report</button>
+      </div>
+      <pre class="eo-log-view" id="eo-log-view" hidden></pre>
+      <pre class="eo-plan-view" id="eo-plan-view" hidden></pre>
+      <pre class="eo-report-view" id="eo-report-view" hidden></pre>
+      <!-- O8 (#24977): rendered 22-section consolidated report + download -->
+      <div class="eo-report-render" id="eo-report-render" hidden></div>
+      <div class="eo-report-actions">
+        <button class="btn btn-ghost btn-sm" id="eo-download-report" type="button" disabled>Download report (.md)</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Edge Investigation (PROMPT C §15 · C6 #25051) — investigation
+       record dashboard: list + filters, detail with append-only
+       revalidation history, Reports A–E, lifecycle transitions. Every
+       control calls an /api/edge-investigations route; the server
+       enforces the 14-status lifecycle; nothing auto-starts. ── -->
+  <section class="ei-section" id="edge-investigation-section" aria-labelledby="ei-title">
+    <h3 id="ei-title">Edge Failure Investigations</h3>
+    <p class="ei-subtitle">PROMPT C investigation records — every Edge DOM integration failure with root cause, evidence, revalidations and resolution status. Real records only; an empty state is honest, never green.</p>
+    <div class="ei-actions">
+      <button class="btn btn-ghost btn-sm" id="ei-refresh" type="button">Refresh</button>
+      <button class="btn btn-ghost btn-sm" id="ei-load-reports" type="button" data-ei-load-reports>Load reports A–E</button>
+    </div>
+    <div class="ei-filters" role="search">
+      <label>Status
+        <select data-ei-filter-status id="ei-filter-status">
+          <option value="">All</option>
+          <option>New</option>
+          <option>Investigation Pending</option>
+          <option>Investigating</option>
+          <option>Root Cause Identified</option>
+          <option>Fix In Progress</option>
+          <option>Fix Implemented</option>
+          <option>Regression Testing</option>
+          <option>Revalidation Required</option>
+          <option>Verified</option>
+          <option>Resolved</option>
+          <option>Reopened</option>
+          <option>Blocked</option>
+          <option>Cannot Reproduce</option>
+          <option>Deferred</option>
+        </select>
+      </label>
+      <label>Phase <input type="text" data-ei-filter-phase id="ei-filter-phase" placeholder="orchestration" autocomplete="off"></label>
+      <label>Priority
+        <select data-ei-filter-priority id="ei-filter-priority">
+          <option value="">All</option>
+          <option>critical</option>
+          <option>high</option>
+          <option>medium</option>
+          <option>low</option>
+          <option>informational</option>
+          <option>requires-review</option>
+        </select>
+      </label>
+    </div>
+    <div class="ei-columns">
+      <div class="ei-list-col">
+        <div class="ei-list" data-ei-list id="ei-list" role="list"></div>
+      </div>
+      <div class="ei-detail-col">
+        <div class="ei-detail" data-ei-detail id="ei-detail"></div>
+        <div class="ei-transitions" data-ei-transitions id="ei-transitions"></div>
+      </div>
+    </div>
+    <h4>Resolution Reports</h4>
+    <div class="ei-reports" data-ei-reports id="ei-reports"></div>
+  </section>
+
+  <!-- ── Edge DOM E2E Validation (PROMPT B Phase 5 · #25019/#25126) —
+       the browser surface for the Edge DOM E2E Validation Engine:
+       scenario registry, latest full-suite report with honest
+       phase-wise results, readiness classification, and an explicit
+       (never automatic) diagnostic run trigger. Every control calls
+       an /api/edge-e2e-validation route; readiness classification
+       comes from the server; no success percentage is shown. ── -->
+  <section class="eev-section" id="edge-e2e-validation" aria-labelledby="eev-title">
+    <h3 id="eev-title">Edge DOM E2E Validation</h3>
+  </section>
+</section>
+
+<!-- ── Orchestration execution detail drawer (Prompt A O6 #23626) ── -->
+<div class="dp-drawer oeh-drawer" id="oeh-drawer" hidden aria-label="Orchestration execution detail">
+  <div class="dp-drawer-panel">
+    <div class="dp-drawer-head">
+      <h3>Consolidated Execution Report</h3>
+      <button class="btn btn-ghost btn-sm" id="oeh-drawer-close" type="button">Close</button>
+    </div>
+    <div class="dp-drawer-body" id="oeh-drawer-body"></div>
+  </div>
+</div>
+
 <!-- ── Bug tracker ─────────────────────────────────────────────── -->
 <section class="bugs-view" id="bugs-view" hidden aria-labelledby="bugs-title">
   <header class="bugs-head">
@@ -674,6 +1173,101 @@
     <small>New findings appear here as the QA agent files them</small>
   </div>
 </section>
+
+<!-- ── Finding review queue (Phase 11 D) ────────────────────────── -->
+<section class="review-queue-view" id="review-queue-view" hidden aria-labelledby="review-queue-title">
+  <header class="bugs-head">
+    <p class="eyebrow">[ phase 11 · review ]</p>
+    <h2 id="review-queue-title">Finding review queue</h2>
+    <p class="subtle" id="review-queue-subtitle">Verified observations awaiting human review before they become bugs.</p>
+    <div class="head-actions">
+      <button class="btn btn-ghost" id="review-queue-refresh" type="button">Refresh</button>
+      <button class="btn" id="review-queue-close" type="button">Back to runs</button>
+    </div>
+  </header>
+  <div class="review-queue-toolbar" role="search">
+    <div class="bugs-filter-group" id="review-queue-category-filter" aria-label="Filter by category"></div>
+    <div class="bugs-filter-group" id="review-queue-severity-filter" aria-label="Filter by severity"></div>
+    <div class="bugs-filter-group" id="review-queue-confidence-filter" aria-label="Filter by confidence class"></div>
+    <div class="bugs-filter-group" id="review-queue-run-filter" aria-label="Filter by run"></div>
+  </div>
+  <p class="review-queue-count" id="review-queue-count" role="status" aria-live="polite">Loading…</p>
+  <div class="review-queue-list" id="review-queue-list"></div>
+  <div class="bugs-empty" id="review-queue-empty" hidden>
+    <span class="bugs-empty-glyph" aria-hidden="true">✓</span>
+    <span>Nothing pending review</span>
+    <small>Findings classified as potential defects land here for a human decision</small>
+  </div>
+</section>
+
+<!-- Finding detail dialog (Phase 11 D) -->
+<dialog class="modal review-detail-modal" id="review-detail-dialog" aria-labelledby="review-detail-dialog-title">
+  <div class="modal-inner">
+    <header class="modal-head">
+      <h2 id="review-detail-dialog-title">Finding detail</h2>
+    </header>
+    <div class="modal-body review-detail-body" id="review-detail-body"></div>
+    <footer class="modal-foot" id="review-detail-actions"></footer>
+  </div>
+</dialog>
+
+<!-- DOM Phases execution-history drawer (Phase Execution Controller, #23203) -->
+<dialog class="dp-drawer" id="dom-phases-drawer" aria-labelledby="dom-phases-drawer-title">
+  <header class="dp-drawer-head">
+    <h3 id="dom-phases-drawer-title">Phase executions</h3>
+    <button class="btn btn-ghost btn-sm" id="dom-phases-drawer-close" type="button">Close</button>
+  </header>
+  <div class="dp-drawer-body" id="dom-phases-drawer-body"></div>
+</dialog>
+
+<!-- Confirm-as-bug dialog (Phase 11 D) -->
+<dialog class="modal" id="review-confirm-dialog" aria-labelledby="review-confirm-title">
+  <form class="modal-inner" method="dialog" id="review-confirm-form">
+    <header class="modal-head">
+      <h2 id="review-confirm-title">Confirm as bug</h2>
+    </header>
+    <div class="modal-body">
+      <p class="review-queue-readout" id="review-confirm-meta"></p>
+      <label class="field">
+        <span>Bug title</span>
+        <input id="review-confirm-input-title" type="text" maxlength="300" required autocomplete="off">
+      </label>
+      <label class="field">
+        <span>Severity</span>
+        <select id="review-confirm-input-severity">
+          <option value="low">low</option>
+          <option value="medium">medium</option>
+          <option value="high">high</option>
+          <option value="critical">critical</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>Priority (urgency to fix — separate from severity)</span>
+        <select id="review-confirm-input-priority">
+          <option value="requires-review">requires-review</option>
+          <option value="low">low</option>
+          <option value="medium">medium</option>
+          <option value="high">high</option>
+          <option value="urgent">urgent</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>Defect category (optional)</span>
+        <input id="review-confirm-input-defect-category" type="text" maxlength="100" autocomplete="off" placeholder="e.g. functional-interaction">
+      </label>
+      <label class="field">
+        <span>Review note (optional)</span>
+        <textarea id="review-confirm-input-reason" rows="3" maxlength="1000" placeholder="Why this is a real defect…"></textarea>
+      </label>
+      <p class="review-detail-error" id="review-confirm-error" role="alert" hidden></p>
+    </div>
+    <footer class="modal-foot">
+      <button class="btn btn-primary" type="submit">Create bug</button>
+      <button class="btn btn-ghost" type="button" id="review-confirm-cancel">Cancel</button>
+    </footer>
+  </form>
+</dialog>
+
 
   </section>
 </div>
@@ -990,6 +1584,14 @@
         <div><strong id="qa-launch-browser-title">Checking browsers…</strong><p id="qa-launch-browser-detail"></p></div>
         <button class="btn btn-ghost btn-sm" id="qa-launch-browser-action" type="button" hidden></button>
       </section>
+      <!-- P13-2 (#24990): Edge release channel selection — shown only when the
+           run's engine is Edge AND channel discovery found installed channels
+           (or failed honestly). Installed-only options; nothing fabricated. -->
+      <label class="field" id="qa-edge-channel-field" hidden>
+        <span>Edge channel <small>Microsoft Edge release channel for this run; only installed channels are listed.</small></span>
+        <select id="qa-edge-channel"></select>
+        <small id="qa-edge-channel-hint" role="status" aria-live="polite"></small>
+      </label>
       <details class="qa-launch-options">
         <summary>Advanced options</summary>
         <label class="field qa-write-permission"><span><input id="qa-allow-test-writes" type="checkbox"> Allow test data writes</span><small>Use an isolated test account. Qase may submit clearly marked test records, which can persist. Account changes, payments, messages and destructive actions are excluded.</small></label>
@@ -1083,10 +1685,198 @@
               <label class="check"><input class="qa-scope" type="checkbox" value="mobile-layout" checked title="mobile layout using an emulated phone viewport"><span>Mobile layout</span></label>
               <label class="check"><input class="qa-scope" type="checkbox" value="ui-consistency" checked title="UI consistency: buttons, fonts, colors, spacing, forms, cards, navigation consistent across pages"><span>UI consistency <small>Provide a design reference or specific visual expectations.</small></span></label>
               <label class="check"><input class="qa-scope" type="checkbox" value="content-validation" checked title="content validation: text, labels, headings, messages, placeholders correct, readable, properly presented"><span>Content &amp; text validation <small>Provide the expected copy and where it should appear.</small></span></label>
+              <label class="check"><input class="qa-scope" type="checkbox" value="dom-intelligence" title="DOM Intelligence Engine phases when their flags are enabled"><span>DOM Intelligence <small>Pick modules below; modules also need their environment flags enabled.</small></span></label>
+              <div class="scope-dom-modules" id="qa-dom-modules" title="Select which DOM Intelligence modules this run executes. Modules without selection stay off unless an environment flag forces them on.">
+                <label class="check"><input class="qa-dom-module" type="checkbox" value="inspection"><span>DOM inspection</span></label>
+                <label class="check"><input class="qa-dom-module" type="checkbox" value="snapshot"><span>Snapshots &amp; change detection</span></label>
+                <label class="check"><input class="qa-dom-module" type="checkbox" value="layout"><span>CSS &amp; layout</span></label>
+                <label class="check"><input class="qa-dom-module" type="checkbox" value="accessibility"><span>Accessibility</span></label>
+                <label class="check"><input class="qa-dom-module" type="checkbox" value="functional"><span>Functional &amp; interaction</span></label>
+                <label class="check"><input class="qa-dom-module" type="checkbox" value="dynamic"><span>Dynamic DOM &amp; animation</span></label>
+                <label class="check"><input class="qa-dom-module" type="checkbox" value="runtime"><span>Network &amp; runtime</span></label>
+                <label class="check"><input class="qa-dom-module" type="checkbox" value="scenario-generation"><span>AI test generation</span></label>
+                <label class="check"><input class="qa-dom-module" type="checkbox" value="bug-detection"><span>Bug detection &amp; evidence</span></label>
+              </div>
+              <!-- PHASE 10N (#24353): Microsoft Edge Network &amp; Runtime Validation
+                   subcategories — visible/enabled only when the network-runtime
+                   scope is checked; no selection = full scan (all 20). -->
+              <label class="check"><input class="qa-scope" type="checkbox" value="network-runtime" title="Microsoft Edge network and JavaScript runtime validation: HTTP requests, responses, resource failures, console errors, uncaught exceptions, CORS, mixed content, WebSocket, streaming, performance and diagnostics"><span>Microsoft Edge Network &amp; Runtime Validation <small>Real Edge sessions — pick subcategories below; none checked runs the full scan. Needs the engine flag enabled.</small></span></label>
+              <div class="scope-dom-modules" id="qa-network-runtime-modules" title="Select which Network & Runtime Validation subcategories this run executes. No selection = full scan (all 21 subcategories).">
+                <label class="check"><input class="qa-network-subcategory" type="checkbox" value="http-request-monitoring"><span>HTTP Request Monitoring</span></label>
+                <label class="check"><input class="qa-network-subcategory" type="checkbox" value="http-response-validation"><span>HTTP Response Validation</span></label>
+                <label class="check"><input class="qa-network-subcategory" type="checkbox" value="failed-request-detection"><span>Failed Network Request Detection</span></label>
+                <label class="check"><input class="qa-network-subcategory" type="checkbox" value="http-error-status"><span>HTTP 4xx/5xx Detection</span></label>
+                <label class="check"><input class="qa-network-subcategory" type="checkbox" value="javascript-resource"><span>JavaScript Resource Validation</span></label>
+                <label class="check"><input class="qa-network-subcategory" type="checkbox" value="css-resource"><span>CSS Resource Validation</span></label>
+                <label class="check"><input class="qa-network-subcategory" type="checkbox" value="image-resource"><span>Image Resource Validation</span></label>
+                <label class="check"><input class="qa-network-subcategory" type="checkbox" value="font-resource"><span>Font Resource Validation</span></label>
+                <label class="check"><input class="qa-network-subcategory" type="checkbox" value="media-worker-resource"><span>Media / Worker / Manifest Resource Validation</span></label>
+                <label class="check"><input class="qa-network-subcategory" type="checkbox" value="console-error"><span>Console Error Monitoring</span></label>
+                <label class="check"><input class="qa-network-subcategory" type="checkbox" value="uncaught-exception"><span>Uncaught Exception Detection</span></label>
+                <label class="check"><input class="qa-network-subcategory" type="checkbox" value="unhandled-rejection"><span>Unhandled Promise Rejection Detection</span></label>
+                <label class="check"><input class="qa-network-subcategory" type="checkbox" value="cors-validation"><span>CORS Validation</span></label>
+                <label class="check"><input class="qa-network-subcategory" type="checkbox" value="mixed-content"><span>Mixed Content Detection</span></label>
+                <label class="check"><input class="qa-network-subcategory" type="checkbox" value="websocket-monitoring"><span>WebSocket Monitoring</span></label>
+                <label class="check"><input class="qa-network-subcategory" type="checkbox" value="streaming-monitoring"><span>Streaming Connection Monitoring</span></label>
+                <label class="check"><input class="qa-network-subcategory" type="checkbox" value="api-response-validation"><span>API Response Validation</span></label>
+                <label class="check"><input class="qa-network-subcategory" type="checkbox" value="network-performance"><span>Network Performance Analysis</span></label>
+                <label class="check"><input class="qa-network-subcategory" type="checkbox" value="page-loading-performance"><span>Page Loading Performance</span></label>
+                <label class="check"><input class="qa-network-subcategory" type="checkbox" value="resource-size"><span>Resource Size Analysis</span></label>
+                <label class="check"><input class="qa-network-subcategory" type="checkbox" value="browser-runtime-diagnostics"><span>Browser Runtime Diagnostics</span></label>
+              </div>
+              <!-- UCB-10 (#24469): explicit API expectations — a compact
+                   textarea (JSON array), shown only when the network-runtime
+                   scope is checked. Empty = derived baseline (universal JSON
+                   validity + endpoint inventory). The shape is validated
+                   client-side (public/apiExpectations.js) and re-validated at
+                   admission (422 on junk) and engine-side. -->
+              <div class="scope-dom-modules" id="qa-api-expectations-wrap" title="Optional: explicit API response expectations as a JSON array. Each entry: url (path or full URL), optional id, expectedStatuses, expectedContentType, expectedFields (name → type). Empty = derived baseline validation.">
+                <label for="qa-api-expectations"><span>API Expectations <small>JSON array, e.g. [{"url":"/api/users","expectedStatuses":[200],"expectedContentType":"application/json","expectedFields":{"id":"number"}}]. Leave empty for derived-baseline validation (JSON validity + endpoint inventory).</small></span></label>
+                <textarea id="qa-api-expectations" rows="3" placeholder='[{"url":"/api/users","expectedStatuses":[200],"expectedContentType":"application/json"}]' style="width:100%;font-family:var(--mono,monospace);font-size:12px;"></textarea>
+              </div>
+              <!-- #24925: per-run Network &amp; Runtime execution options —
+                   run mode (incl. regression against a prior run's baseline),
+                   monitoring duration and timing thresholds. Visible only when
+                   the network-runtime scope is checked; empty = engine env
+                   defaults; values outside safe bounds are clamped
+                   server-side (NETWORK_RUNTIME_OPTION_BOUNDS). -->
+              <div class="scope-edge-dynamic-options" id="qa-network-runtime-options" hidden title="Per-run Network &amp; Runtime monitoring options. Values outside safe bounds are clamped server-side.">
+                <div class="scope-edge-dynamic-option">
+                  <label for="qa-network-runtime-mode">Run mode</label>
+                  <select id="qa-network-runtime-mode" class="qe-filter-select">
+                    <option value="">Full scan (default)</option>
+                    <option value="runtime-only">Runtime only</option>
+                    <option value="individual-request">Individual request</option>
+                    <option value="api-validation">API validation only</option>
+                    <option value="regression">Regression vs. baseline run</option>
+                  </select>
+                </div>
+                <div class="scope-edge-dynamic-option" id="qa-network-runtime-request-url-wrap" hidden>
+                  <label for="qa-network-runtime-request-url">Request URL (http/https)</label>
+                  <input id="qa-network-runtime-request-url" class="qa-edge-dynamic-input" type="url" placeholder="https://example.com/api/status" style="width:100%">
+                </div>
+                <div class="scope-edge-dynamic-option" id="qa-network-runtime-baseline-wrap" hidden>
+                  <label for="qa-network-runtime-baseline">Baseline run ID</label>
+                  <input id="qa-network-runtime-baseline" class="qa-edge-dynamic-input" type="text" placeholder="run id of a previous Network &amp; Runtime run" style="width:100%">
+                </div>
+                <div class="scope-edge-dynamic-option">
+                  <label for="qa-network-runtime-duration">Monitoring duration (s)</label>
+                  <input id="qa-network-runtime-duration" class="qa-edge-dynamic-input" type="number" min="1" max="300" step="1" placeholder="auto">
+                </div>
+                <div class="scope-edge-dynamic-option">
+                  <label for="qa-network-runtime-timeout">Request timeout (s)</label>
+                  <input id="qa-network-runtime-timeout" class="qa-edge-dynamic-input" type="number" min="1" max="600" step="1" placeholder="auto">
+                </div>
+                <div class="scope-edge-dynamic-option">
+                  <label for="qa-network-runtime-slow-response">Slow response threshold (ms)</label>
+                  <input id="qa-network-runtime-slow-response" class="qa-edge-dynamic-input" type="number" min="100" max="600000" step="100" placeholder="auto">
+                </div>
+                <div class="scope-edge-dynamic-option">
+                  <label for="qa-network-runtime-slow-resource">Slow resource threshold (ms)</label>
+                  <input id="qa-network-runtime-slow-resource" class="qa-edge-dynamic-input" type="number" min="100" max="600000" step="100" placeholder="auto">
+                </div>
+                <div class="scope-edge-dynamic-option">
+                  <label for="qa-network-runtime-large-resource">Large resource threshold (MB)</label>
+                  <input id="qa-network-runtime-large-resource" class="qa-edge-dynamic-input" type="number" min="1" max="500" step="1" placeholder="auto">
+                </div>
+              </div>
+              <!-- PHASE 09 (#24368): Microsoft Edge Dynamic DOM &amp; Animation
+                   Testing subcategories + run options — visible/enabled only
+                   when the edge-dynamic scope is checked; no selection =
+                   full scan (all 20). -->
+              <label class="check"><input class="qa-scope" type="checkbox" value="edge-dynamic" title="Microsoft Edge dynamic DOM and animation testing: mutation monitoring, delayed rendering, loading states, CSS transitions and animations, animation lifecycle, layout shift, visibility, responsive behaviour, interactive components, SPA rendering, lazy loading and infinite scrolling — via real Microsoft Edge sessions"><span>Microsoft Edge Dynamic DOM &amp; Animation Testing <small>Real Edge sessions — pick subcategories below; none checked runs the full scan. Requires a Microsoft Edge environment.</small></span></label>
+              <div class="scope-dom-modules" id="qa-edge-dynamic-modules" title="Select which Edge Dynamic DOM & Animation subcategories this run executes. No selection = full scan (all 20 subcategories).">
+                <label class="check"><input class="qa-edge-dynamic-subcategory" type="checkbox" value="dom-insertion"><span>Dynamic DOM insertion</span></label>
+                <label class="check"><input class="qa-edge-dynamic-subcategory" type="checkbox" value="dom-removal"><span>Dynamic DOM removal</span></label>
+                <label class="check"><input class="qa-edge-dynamic-subcategory" type="checkbox" value="dom-modification"><span>Dynamic DOM modification</span></label>
+                <label class="check"><input class="qa-edge-dynamic-subcategory" type="checkbox" value="delayed-rendering"><span>Delayed element rendering</span></label>
+                <label class="check"><input class="qa-edge-dynamic-subcategory" type="checkbox" value="loading-indicators"><span>Loading indicators &amp; spinners</span></label>
+                <label class="check"><input class="qa-edge-dynamic-subcategory" type="checkbox" value="skeleton-screens"><span>Skeleton screens</span></label>
+                <label class="check"><input class="qa-edge-dynamic-subcategory" type="checkbox" value="css-transitions"><span>CSS transitions</span></label>
+                <label class="check"><input class="qa-edge-dynamic-subcategory" type="checkbox" value="css-animations"><span>CSS animations</span></label>
+                <label class="check"><input class="qa-edge-dynamic-subcategory" type="checkbox" value="animation-lifecycle"><span>Animation lifecycle (Web Animations API)</span></label>
+                <label class="check"><input class="qa-edge-dynamic-subcategory" type="checkbox" value="navigation-animations"><span>Navigation animations</span></label>
+                <label class="check"><input class="qa-edge-dynamic-subcategory" type="checkbox" value="layout-shift"><span>Layout shift (CLS)</span></label>
+                <label class="check"><input class="qa-edge-dynamic-subcategory" type="checkbox" value="visibility"><span>Element visibility &amp; disappearance</span></label>
+                <label class="check"><input class="qa-edge-dynamic-subcategory" type="checkbox" value="responsive-layout"><span>Responsive layout validation</span></label>
+                <label class="check"><input class="qa-edge-dynamic-subcategory" type="checkbox" value="dropdown-menus"><span>Dropdown menus</span></label>
+                <label class="check"><input class="qa-edge-dynamic-subcategory" type="checkbox" value="accordion-tabs"><span>Accordions &amp; tabs</span></label>
+                <label class="check"><input class="qa-edge-dynamic-subcategory" type="checkbox" value="modal-popups"><span>Modals &amp; popups</span></label>
+                <label class="check"><input class="qa-edge-dynamic-subcategory" type="checkbox" value="spa-rendering"><span>SPA rendering</span></label>
+                <label class="check"><input class="qa-edge-dynamic-subcategory" type="checkbox" value="lazy-loading"><span>Lazy loading</span></label>
+                <label class="check"><input class="qa-edge-dynamic-subcategory" type="checkbox" value="infinite-scroll"><span>Infinite scrolling</span></label>
+                <label class="check"><input class="qa-edge-dynamic-subcategory" type="checkbox" value="animation-timeout"><span>Animation timeout management</span></label>
+              </div>
+              <div class="scope-edge-dynamic-options" id="qa-edge-dynamic-options" hidden title="Per-run Dynamic DOM monitoring options. Values outside safe bounds are clamped server-side.">
+                <div class="scope-edge-dynamic-option">
+                  <label for="qa-edge-dynamic-duration">Monitoring duration (s)</label>
+                  <input id="qa-edge-dynamic-duration" class="qa-edge-dynamic-input" type="number" min="1" max="120" step="1" placeholder="auto">
+                </div>
+                <div class="scope-edge-dynamic-option">
+                  <label for="qa-edge-dynamic-timeout">Animation timeout (s)</label>
+                  <input id="qa-edge-dynamic-timeout" class="qa-edge-dynamic-input" type="number" min="1" max="60" step="1" placeholder="auto">
+                </div>
+                <div class="scope-edge-dynamic-option">
+                  <label for="qa-edge-dynamic-threshold">Rendering threshold (ms)</label>
+                  <input id="qa-edge-dynamic-threshold" class="qa-edge-dynamic-input" type="number" min="100" max="10000" step="50" placeholder="auto">
+                </div>
+                <div class="scope-edge-dynamic-option">
+                  <label for="qa-edge-dynamic-viewport-width">Viewport width (px)</label>
+                  <input id="qa-edge-dynamic-viewport-width" class="qa-edge-dynamic-input" type="number" min="320" max="3840" step="10" placeholder="auto">
+                </div>
+                <div class="scope-edge-dynamic-option">
+                  <label for="qa-edge-dynamic-viewport-height">Viewport height (px)</label>
+                  <input id="qa-edge-dynamic-viewport-height" class="qa-edge-dynamic-input" type="number" min="240" max="2160" step="10" placeholder="auto">
+                </div>
+              </div>
               <div class="scope-browser-row" title="Checks run on the single browser and device selected for this test.">
                 <span class="check"><input class="qa-browser-inline" type="checkbox" checked disabled aria-label="Check behavior on the selected browser"><span>Selected browser behavior</span></span>
                 <small>uses your selected test environment</small>
               </div>
+              <!-- UCB-08 (#24467): Backend &amp; Database Validation subcategories —
+                   visible/enabled only when the backend-db scope is checked;
+                   no selection = full scan (all 4). Env-gated server-side
+                   (QASE_BACKEND_VALIDATION), read-only against an explicitly
+                   authorized test database. -->
+              <label class="check"><input class="qa-scope" type="checkbox" value="backend-db" title="Backend and database validation against an explicitly authorized test database: connectivity, read-only schema listing, referential integrity row counts, record persistence after UI actions. Read-only; production is hard-refused."><span>Backend &amp; Database Validation <small>Read-only checks against an authorized test database — pick subcategories below; none checked runs the full scan. Needs the engine flag enabled.</small></span></label>
+              <div class="scope-dom-modules" id="qa-backend-db-modules" title="Select which Backend &amp; Database Validation subcategories this run executes. No selection = full scan (all 4 subcategories).">
+                <label class="check"><input class="qa-backend-db-subcategory" type="checkbox" value="connectivity"><span>Database Connectivity</span></label>
+                <label class="check"><input class="qa-backend-db-subcategory" type="checkbox" value="schema"><span>Schema Read (tables, views)</span></label>
+                <label class="check"><input class="qa-backend-db-subcategory" type="checkbox" value="integrity"><span>Referential Integrity (row counts)</span></label>
+                <label class="check"><input class="qa-backend-db-subcategory" type="checkbox" value="persistence"><span>Record Persistence After UI Actions</span></label>
+              </div>
+              <!-- UCB-05 (#24464): cross-browser fan-out engines — ADDITIONAL
+                   engine cycles beyond the selected browser. Off by default:
+                   single-engine runs are unchanged. Sequential execution.
+                   `visible` is static: the group is always shown on the
+                   "Browser & checks" step (it is not gated on any scope
+                   checkbox — additional engines apply to every run). -->
+              <div class="scope-dom-modules visible" id="qa-cross-browser-engines" title="Additional browser engines this run executes after the primary browser. Each engine runs its own inspection cycle and reports engine-tagged findings. Execution is sequential.">
+                <div class="scope-group-title">Cross-browser fan-out (additional engines)</div>
+                <label class="check"><input class="qa-fanout-engine" type="checkbox" value="chromium"><span>Chromium</span></label>
+                <label class="check"><input class="qa-fanout-engine" type="checkbox" value="edge"><span>Microsoft Edge (branded binary)</span></label>
+                <label class="check"><input class="qa-fanout-engine" type="checkbox" value="firefox"><span>Firefox</span></label>
+                <label class="check"><input class="qa-fanout-engine" type="checkbox" value="webkit"><span>WebKit (Safari engine)</span></label>
+                <small>Off by default. The primary browser runs first; each checked engine adds one real browser session and inspection cycle. Safari runs as the WebKit engine-equivalent on this host (real Safari needs a macOS WebDriver endpoint).</small>
+              </div>
+            </div>
+          </div>
+          <div class="scope-group" id="qa-scope-group-dom">
+            <label class="check scope-parent">
+              <input id="qa-dom-parent" type="checkbox">
+              <span><strong>DOM Engine Modules</strong></span>
+            </label>
+            <div class="scope-children">
+              <label class="check"><input class="qa-scope" type="checkbox" value="dom-inspection" title="DOM inspection: element tree, attributes, selectors, fingerprints, shadow DOM and frames"><span>DOM Inspection <small>includes Shadow DOM &amp; frames</small></span></label>
+              <label class="check"><input class="qa-scope" type="checkbox" value="dom-snapshots" title="DOM snapshots and change detection at configurable checkpoints with diff reports"><span>DOM Snapshot &amp; Change Detection</span></label>
+              <label class="check"><input class="qa-scope" type="checkbox" value="dom-css-layout" title="CSS and layout analysis: overlaps, clipping, overflow, alignment, responsive failures"><span>CSS &amp; Layout Analysis</span></label>
+              <label class="check"><input class="qa-scope" type="checkbox" value="dom-accessibility" title="accessibility analysis: axe-core scans, ARIA, names, forms, keyboard, WCAG mapping"><span>Accessibility Analysis</span></label>
+              <label class="check"><input class="qa-scope" type="checkbox" value="dom-interactions" title="DOM-based interaction testing: form interactions and functional scenarios"><span>DOM Interaction Testing <small class="qa-dom-dep" data-for="dom-interactions">requires DOM Inspection</small></span></label>
+              <label class="check"><input class="qa-scope" type="checkbox" value="dom-dynamic" title="dynamic DOM and animation testing: mutation events, SPA route changes, noise filtering"><span>Dynamic DOM &amp; Animation Testing <small class="qa-dom-dep" data-for="dom-dynamic">requires DOM Inspection</small></span></label>
+              <label class="check"><input class="qa-scope" type="checkbox" value="dom-runtime" title="network, events and runtime validation with DOM correlation"><span>Network &amp; Runtime Validation</span></label>
+              <label class="check"><input class="qa-scope" type="checkbox" value="dom-testgen" title="AI-based DOM test case generation with review workflow"><span>AI DOM Test Case Generation <small class="qa-dom-dep" data-for="dom-testgen">requires DOM Inspection</small></span></label>
+              <label class="check"><input class="qa-scope" type="checkbox" value="dom-bug-detection" title="bug detection and evidence collection across DOM findings"><span>Bug Detection &amp; Evidence <small class="qa-dom-dep" data-for="dom-bug-detection">requires DOM Inspection</small></span></label>
+              <small id="qa-dom-dep-note">Module dependencies are validated before a run starts — a module whose dependency is not selected will be reported, never silently skipped.</small>
             </div>
           </div>
           <div class="scope-group" id="qa-scope-group-other">
@@ -1600,6 +2390,19 @@
 <!-- QA matrix run results board (#14942 Phase 4): per-configuration results,
      evidence and totals for the launcher's matrix runs. -->
 <section id="run-startup-page" class="startup-page" aria-labelledby="startup-title" hidden></section>
+<!-- DAE F14 (#24694): unified execution detail page (parent coordinator
+     record: sites, children, budget, cancel/retry/report.json actions). -->
+<section id="exec-detail-page" class="startup-page" aria-labelledby="exec-detail-title" hidden>
+  <header class="startup-header">
+    <button type="button" class="btn btn-ghost" id="exec-detail-back">← Back to tests</button>
+    <span class="startup-wordmark">QASE</span>
+  </header>
+  <div class="startup-content">
+    <p class="startup-eyebrow">UNIFIED EXECUTION</p>
+    <h1 class="startup-title" id="exec-detail-title" tabindex="-1">Unified execution</h1>
+    <div id="exec-detail-body"></div>
+  </div>
+</section>
 <dialog class="modal" id="qa-matrix-run-dialog" aria-labelledby="qa-matrix-run-title">
   <div class="modal-inner qmr-modal-inner">
     <header class="modal-head">
@@ -1824,6 +2627,6 @@
   </div>
 </dialog>
 <script src="entry.js?v=20261014-6" type="module"></script>
-<script src="app.js?v=20261211-4" type="module"></script>
+<script src="app.js?v=20261217-1" type="module"></script>
 </body>
 </html>

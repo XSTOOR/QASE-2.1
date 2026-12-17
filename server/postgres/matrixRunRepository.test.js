@@ -109,11 +109,20 @@ function sampleRun() {
 test('create inserts the run with the service text-id format and every item', async () => {
 	const pool = new FakePool();
 	const repository = createPostgresMatrixRepository(pool, { tenantContext: TENANT });
-	await repository.create(TENANT, sampleRun());
+	const run = sampleRun();
+	// Phase 09 completion (#24914): the clamped Edge Dynamic DOM run options
+	// ride the matrix run row so spawned sessions inherit them.
+	run.edgeDynRunOptions = { monitoringDurationMs: 12000, animationTimeoutMs: 6000 };
+	await repository.create(TENANT, run);
 	const insertRun = pool.client.calls.find((call) => call.text.startsWith('INSERT INTO matrix_runs'));
 	assert.ok(insertRun, 'run insert missing');
 	assert.equal(insertRun.values[0], 'matrix-muzq0a-1234abcd', 'id must be stored as text');
 	assert.ok(insertRun.values.includes('https://example.com'));
+	// The options object lands as a parameterized value (never inlined).
+	assert.ok(insertRun.text.includes('edge_dyn_run_options'), 'options column present');
+	const optionsIdx = insertRun.text.match(/\(([^)]*)\)/)[1].split(',').map(c => c.trim()).indexOf('edge_dyn_run_options');
+	assert.ok(optionsIdx >= 0, 'options column index');
+	assert.deepEqual(insertRun.values[optionsIdx], { monitoringDurationMs: 12000, animationTimeoutMs: 6000 });
 	const itemInserts = pool.client.calls.filter((call) => call.text.startsWith('INSERT INTO matrix_run_items'));
 	assert.equal(itemInserts.length, 2);
 	// Item columns in order: id, org, project, matrix_run_id, ordinal, test_case_id, environment_id, profile_id, platform, device, os, os_version, browser, browser_code, browser_version, device_type, status, reason, ...

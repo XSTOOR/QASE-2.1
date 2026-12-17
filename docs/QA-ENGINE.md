@@ -30,8 +30,8 @@ application specific: what gets tested follows from what it finds.
 | `discover` | Crawl public pages in a **signed-out** context, then the signed-in area, into the application graph (pages, features, transitions, auth state, roles). A signed-in page that bounces to sign-in triggers re-authentication (bounded by `QASE_QA_MAX_REAUTH`) and a retry | `crawl.js`, `appGraph.js`, `engine.js` |
 | `plan` | Scenarios = graph × capability registry (`planner.js`), plus user journeys the reasoner proposes from the graph summary; a deterministic journey when the reasoner fails | `planner.js`, `capabilities.js` |
 | `execute` | Scenarios run by priority (access control and core flows first, visual review last). Each scenario is checkpointed. After every scenario the plan is re-derived from the graph; new pages, features, roles or sessions add scenarios and record a **revision** | `engine.js`, `executors.js`, detectors |
-| `triage` | Merge duplicates, verify with JEV, **threshold 0.70**: JEV verdicts from 0.50 up to 0.70 get the brain's second opinion, grade severity | `triage.js`, `router.js` |
-| `publish` | Capability coverage for all 154 categories (including DOM integrity and idle animations), the **completion gate**, findings with fix guidance, the 25-section report | `capabilities.js`, `completionGate.js`, `report.js` |
+| `triage` | Merge duplicates, verify with JEV, **escalate** JEV verdicts between 0.35 and 0.65 to the reasoner, grade severity | `triage.js`, `router.js` |
+| `publish` | Capability coverage for all 149 categories (including DOM integrity and idle animations), the **completion gate**, findings with fix guidance, the 25-section report | `capabilities.js`, `completionGate.js`, `report.js` |
 
 Stages share the remaining budget (`STAGE_SHARE`); scenarios share the
 execute budget (journeys and visual review get larger slices). Time spent
@@ -50,7 +50,7 @@ and roles. `session.hybrid.plan` holds scenarios
 and every revision with its trigger. Pages reached only by a journey join the
 graph unaudited and get a `page_audit` scenario in the next revision.
 
-### Capability registry (154 categories)
+### Capability registry (149 categories)
 
 `capabilities.js` lists every category with applicability (a graph feature),
 access (public / signed-in), executor units, safety class, evidence,
@@ -151,55 +151,6 @@ interactive elements, visible text, recent errors) and tools: `click`,
 flows, counters that do not update, edge-case input. Destructive labels are
 refused and writes are blocked by the browser layer.
 
-## JEV drives, the reasoner thinks
-
-AI journeys run with **JEV as the hands and the reasoning model as the brain**
-(`QASE_QA_DRIVER=jev`, the default; `jevDriver.js`, `explorer.js`):
-
-- **Brain, once per screen** (`purpose: 'screen'`): on the first screen and
-  whenever an action opens a new one (URL change, dialog, or four or more new
-  elements), and after at most 8 actions on the same screen, the reasoner gets
-  the marked screenshot, the observation and the RESULT of every action JEV
-  took since its last review. It reports the real defects it sees (they enter
-  triage like any explorer finding), and sets the screen's test goal, the
-  controls to focus on, the values to type and what each control should do.
-- **JEV, every action** (`purpose: 'action'`): one Decisions call per step with a
-  `choice` among options QASE built from the observed DOM — click a control,
-  type the brain's value (or a safe default for the field type; never a
-  password), choose a select option, press Escape on a pop-up, scroll, go back
-  — plus `review` (hand back to the brain) and `finish`. The same call asks a
-  `noul` question: did the previous action behave as a user would expect? A
-  probability under 0.3 sends the brain to look at once (JEV's chosen next
-  action waits and runs afterwards).
-- Options never include destructive controls, off-site links, covered
-  controls or password fields, and every option runs through the explorer's
-  own tool runner: write blocking, aimed presses, result diffs and loop
-  detection all apply.
-- JEV cannot write text, so it never invents values or URLs; the reasoner
-  never clicks.
-- If JEV is unavailable at the start, or stops answering mid-journey, the
-  reasoner drives the remaining steps and the report says so. If the
-  reasoner is unavailable, JEV tests without screen reviews (a limitation).
-- JEV budget: `QASE_QA_JEV_CALLS` (600) with `QASE_QA_JEV_TRIAGE_RESERVE` (30)
-  calls that actions never spend, so findings can always be verified.
-- Efficiency rules (from a measured run where 41% of brain reviews were
-  avoidable): a `#anchor` jump on the same page is not a new screen; JEV is
-  not asked about an action the brain has just reviewed; header, navigation
-  and footer buttons are offered once per run, and navigation links only to
-  pages the journey has not visited; the brain is told what it already
-  reported in the journey and never reports it again.
-- `settle` waits for the scroll position to stop moving as well as the DOM
-  and network, so a screenshot never shows a smooth scroll mid-way (a source
-  of false "anchor scrolls to the wrong section" reports).
-- Reports of one defect in different words ("Sticky header overlaps FAQ
-  heading", "Sticky nav overlaps anchored cards") merge before verification
-  (`sameDefect` in `findings.js`), so the defect is judged once with all of
-  its evidence and places.
-- JEV's verification question asks whether a candidate is **true**, not how
-  severe it is (impact is graded separately), so a real but minor problem
-  such as a missing security header is kept with a low severity instead of
-  falling under the threshold.
-
 ## Models
 
 `models.js` wraps both models with timeouts, retries for 408/409/425/429/5xx,
@@ -268,19 +219,14 @@ are not defects, so:
 
 ## Triage rule
 
-Threshold `T` = `QASE_QA_JEV_THRESHOLD` (0.70), band `B` = `QASE_QA_JEV_BAND` (0.50):
-
 ```
-JEV probability ≥ T          → finding
-B ≤ JEV probability < T      → the brain gives a second opinion; finding only if it is ≥ T
-JEV probability < B          → dismissed
-JEV unavailable              → the brain verifies, same threshold
-no verifier                  → detector confidence (model issues: 0.85 × own) must reach T
+detector candidate:  score = 0.35 × detector confidence + 0.65 × verifier probability
+model candidate:     score = verifier probability   (unverified: 0.85 × own confidence)
+promote when score ≥ 0.5
 ```
 
-The verifier's probability decides: a high-confidence detector cannot outvote
-a JEV verdict that the defect is not real. Each finding records the
-probability that decided it (`score`) and the threshold. Model-sourced candidates take
+A verifier that is confident a candidate is a false positive can therefore
+dismiss even a high-confidence detector result. Model-sourced candidates take
 the verifier's severity; a detector's measured severity may drop one step, and
 rises one step only when the verifier rates it at least two steps higher. Dismissed candidates are listed in the report
 (`report.qaEngine.dismissed`) so nothing is silently dropped.
@@ -325,7 +271,9 @@ readable; continuing one starts the engine.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `QASE_QA_MAX_MINUTES` | 15 | Run budget (phases share the remaining time; waiting for the owner is not counted) |
+| `QASE_QA_MAX_MINUTES` | 25 | Run budget (phases share the remaining time; waiting for the owner is not counted) |
+| `QASE_EXECUTION_BUDGET_MS` | 420000 | Unified-execution target wall-clock (DAE F13, #24691): split across children by the budget scheduler, complexity-weighted by the page inventory. Clamp 60000–3600000 |
+| `QASE_EXECUTION_ASYNC_CONTINUATION` | true | `false`/`0`/`off` disables the bounded resumption of budget-truncated children in unified executions (DAE F13, #24691) |
 | `QASE_QA_ASK_CREDENTIALS` | true | `false`: never ask for a test account |
 | `QASE_QA_CREDENTIAL_WAIT_MINUTES` | 10 | How long the agent waits for the sign-in answer |
 | `QASE_QA_MAX_PAGES` | 12 | Pages crawled and audited |
@@ -335,19 +283,12 @@ readable; continuing one starts the engine.
 | `QASE_QA_EXPLORE_STEPS` | 30 | Reasoner exploration steps |
 | `QASE_QA_VISUAL_SHOTS` | 8 | Screenshots sent for visual review |
 | `QASE_QA_REASONER_TOKENS` / `_CALLS` | 600000 / 80 | Reasoner caps |
-| `QASE_QA_DRIVER` | jev | `jev`: JEV chooses every action, the reasoner reviews each screen; `reasoner`: the reasoner does both |
-| `QASE_QA_JEV_THRESHOLD` | 0.70 | JEV probability at which a candidate becomes a finding |
-| `QASE_QA_JEV_BAND` | 0.50 | JEV verdicts from here up to the threshold get the brain's second opinion |
-| `QASE_QA_JEV_CALLS` / `QASE_QA_JEV_TRIAGE_RESERVE` | 600 / 30 | JEV call cap, and calls kept for verification |
+| `QASE_QA_JEV_CALLS` | 40 | JEV caps |
 | `QASE_QA_REASONER`, `QASE_QA_JEV` | true | Set `false` to disable a model |
 | `QASE_REASONER_MODEL`, `QASE_REASONER_BASE_URL`, `QASE_REASONER_VISION` | Opus / Drytis gateway / true | Reasoner endpoint |
 | `QASE_QA_MAX_ARTIFACTS` | 120 | Screenshots saved per run |
 | `QASE_QA_JOURNEYS` | 3 | User journeys the reasoner may plan |
-| `QASE_QA_MAX_SCENARIOS` | 200 (80 with `QASE_QA_ORDER=unit`) | Upper bound on planned scenarios (all revisions) |
-| `QASE_QA_ORDER` | `page` | `page`: no up-front map. The start page is opened, security and quick site-wide checks run (headers, redirects, injection probes, storage, permissions), then the start page is tested completely (audit, layouts on other viewports, its own menus/tabs/panels, forms, menus, search, keyboard, idle DOM, then a journey on it). The next page is taken from the links and screens found so far and tested completely, and so on, up to `QASE_QA_MAX_PAGES` or the page share of the run. Each page gets at least 90 s (150 s for the first): fewer pages fully tested rather than all half-done; pages not reached are reported. Then journeys across pages, the link check, performance and the rest, the visual review. `unit`: the previous order (full map with UI walk, then each kind of check across all pages) |
-| `QASE_QA_PARALLEL` | 3 | Checks of one page (and the quick site-wide checks) run in this many parallel tabs; the journey is one of them, and only one journey runs at a time. 1 runs them one after another |
-| `QASE_QA_PAGE_JOURNEY_STEPS` | 14 | Step limit of a journey on one page (journeys across pages use `QASE_QA_EXPLORE_STEPS`) |
-| `QASE_QA_PAGE_SHARE` | 0.7 | Share of the execute time spent page by page (0.3–0.9); the rest is kept for site-wide checks and cross-page journeys |
+| `QASE_QA_MAX_SCENARIOS` | 80 | Upper bound on planned scenarios (all revisions) |
 | `QASE_QA_MAX_REAUTH` | 3 | Re-authentications after session expiry per run |
 
 ## Testing it
@@ -391,42 +332,3 @@ readable; continuing one starts the engine.
    needs, and map its detector ids to categories in `capabilities.js`.
 3. Plant the defect in `fixtureSite.js`, add it to `SEEDED_DEFECTS`, and make
    sure `/clean` still produces no page-level findings.
-
-## Phase 1 QA features (Dec 2026)
-
-- **Your workflow (signed-in testing).** The "What should work?" text on the launch form becomes the first check of the run (`server/qa/workflow.js`). It starts on the signed-in page when the run signs in, follows the steps with the full journey budget, then reloads the final page in a new tab and asks the reasoning model, on that screenshot, whether the workflow completed and whether saved data is still shown. A workflow that saves data needs "Allow test data writes"; without it the check is **Blocked** with that reason.
-- **Results summary.** The Results tab opens on every check as Passed, Failed or Blocked (`public/resultsSummary.js`), each with what was checked, why it was blocked, its duration, the issues it produced and their screenshots. Coverage, plan, stages and model details sit under "Technical details".
-- **One-click bug retest.** `POST /api/sessions/:id/findings/:findingId/retest` (`server/qa/retest.js`) re-checks one finding, read-only: the same security or page check where one exists, otherwise the reasoning model compares the old and new screenshots. The result (Fixed, Still broken, Could not confirm) is stored on the finding and sets its status. Security findings are retested without screenshots; active probes (open redirect, injection) need a new run.
-
-## Phase 2 QA features (Dec 2026)
-
-- **Cross-browser comparison.** `GET /api/matrix-runs/:id/comparison` (`server/qa/crossBrowser.js`) lines up the same checks across the browsers of a multi-browser run. The run's results board shows a check × browser grid (Pass / Fail / Blocked), differences first, with an "Only differences" filter (`public/crossBrowserView.js`).
-- **Animation checks** (`server/qa/detectors/animation.js`, run with the interaction check on every page): `motion.stuck_loader` (a spinner, skeleton, progress bar or aria-busy region still showing 7 s after the page went quiet; pages without loaders do not wait) and `motion.invisible_click_blocker` (an invisible layer on top of real controls, on load or left behind after a menu or dialog closes). Broken transitions were already covered by `motion.animation_unfinished`, `opens_behind`, `slow_animation` and `janky_animation`. The registry now has 154 categories.
-
-## QA benchmark
-
-`npm run qa:benchmark` runs the QA engine on the QA Lab (`server/qa/fixtureSite.js`, 34 seeded defects plus the defect-free `/clean` page) and scores it (`server/qa/benchmark.js`): seeded defects found and missed, false findings on `/clean`, other findings to review, run time and tokens. Each result is saved to `reports/benchmarks/` and compared with the last run that used the same models; `--fail-on-regression` exits 1 when a defect found last time is now missed. It uses the models in `.env`; without them it measures the automated checks only and says so.
-
-Baseline (3 Dec 2026, automated checks only, no models): 32/34 found (94.1%), 0 false findings, 2.4 min. The two misses (`motion.dead_control`, `forms.no_validation`) are low-confidence candidates that need model verification, so they are expected to be found with models on.
-
-## Browser coverage
-
-- Engines: Chromium, Firefox and WebKit (Safari engine) through Playwright. Every check runs in all three except the heap-memory check, which needs Chromium's DevTools protocol and is reported as *not applicable* (not a coverage gap) in Firefox and Safari. Firefox and Safari also lack some timing APIs (Safari: layout shift, LCP, long tasks; Firefox: layout shift, long tasks); the run says which were not measured instead of letting them pass silently.
-- Cancelled requests are never reported as failures in any engine (Chromium `net::ERR_ABORTED`, Firefox `NS_BINDING_ABORTED`, WebKit "cancelled"), including QASE's own blocked writes.
-- Safari on macOS skips links on a plain Tab; the keyboard check presses Option+Tab there, as Safari users do.
-- WebKit on Linux runs under a virtual display (Xvfb). A stale display lock is detected and replaced, and a WebKit launch that fails is retried once with a fresh display; a second failure names the fix (`npx playwright install --with-deps webkit`). The slow-connection check now runs everywhere: Chromium throttles at the network layer, Firefox and WebKit hold every request 400 ms.
-- Branded browsers (Chrome, Edge, Opera, Brave) run their real installed binary on Chromium. QASE looks in the Linux locations, the Mac `/Applications` bundles and the Windows `Program Files` folders, or in `QASE_BROWSER_PATH_<BRAND>` (for example `QASE_BROWSER_PATH_EDGE`). When a brand is not installed the run is labelled as emulated, never as the real browser.
-- DuckDuckGo cannot be automated and is not offered; its engines are covered by Safari (WebKit) and Edge.
-- `npm run qa:browsers` runs the QA benchmark in every browser this machine can run and prints them side by side (found, false findings, minutes), listing any seeded defect found in some browsers but missed in others. `npm run qa:benchmark -- --browser firefox` runs one browser and compares it with its previous run; `npm run qa:benchmark -- --device "Pixel 8"` runs it on any catalog phone or tablet (its viewport, density, touch and user agent).
-
-## Devices
-
-Every catalog device emulates its real CSS viewport and pixel density (`server/environmentCatalog.js`): Android phones use their own sizes (Pixel 8 412×915 @2.625, Galaxy S21 360×800 @3 …), not a shared placeholder, and no device lists physical panel pixels as its viewport. Desktops use their own resolution, density and touch screen too (a Windows QHD desktop runs at 2560×1440, a MacBook at 1440×900 @2, a touch laptop has touch). A test in `environmentCatalog.test.js` keeps every viewport plausible.
-
-Screenshots wider than 1600 device pixels (retina desktops, QHD) are captured in CSS pixels, so the model and the live view get page-sized images; phones keep device resolution so small text stays legible.
-
-On a phone, a page wider than the screen (a common mobile defect) widens the layout viewport, and Playwright's own scroll then pans only the visual viewport, so presses landed on the wrong element and every control below the first screen went untested. QASE scrolls the page itself before each press (`server/qa/viewportAlign.js`), and the interaction check presses with a tap on touch devices.
-
-## DOM change detection
-
-Every control the interaction check opens is bracketed by page snapshots (`server/qa/detectors/domChange.js`): visible headings, text, links, buttons, images and form fields outside the control and its panel, with their positions and field values, before the click, while it is open and after Escape closes it. Findings: `dom.page_shift_on_open` (an overlay moves most of the page underneath, usually a removed scrollbar; only judged for overlays, since accordions push content down by design), `dom.content_lost_on_open` (unrelated content disappears; not judged for modal dialogs, which may hide the page) and `dom.state_lost_after_close` (closing scrolls the page away by 200 px or more, clears typed field values or leaves content missing). Registry: 154 categories.

@@ -4,9 +4,17 @@
  * notice at a glance — overlapping or misaligned elements, cut-off text,
  * broken images, unreadable areas, inconsistent spacing, elements that jump
  * or end in a wrong state during an animation.
+ *
+ * DAE F9 (#24685): combined payloads — each shot may carry a DOM reasoning
+ * block (from qa/visionDomPayload.js) built from the page's real extracted
+ * element tree; compatible shots of the same page (same engine family +
+ * viewport + execution) are sent together as ONE multi-image request so the
+ * model can compare equivalents across engines/devices. Shots without DOM
+ * context behave exactly as before (legacy contract unchanged).
  */
 import { UNTRUSTED_CONTENT_RULE } from '../untrustedContent.js';
 import { candidate } from './findings.js';
+import { buildDomReasoningBlock, groupShotsForVision, shotFingerprint, dedupeShots } from './visionDomPayload.js';
 
 const PROMPT = `You are reviewing screenshots of a website for VISUAL DEFECTS that a user would notice.
 Report only clear, concrete defects you can see, for example:
@@ -23,9 +31,12 @@ Answer with JSON only: {"issues":[{"title":"…","severity":"high|medium|low","c
 const image = bytes => ({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${bytes.toString('base64')}` } });
 
 /**
- * shots: [{ url, viewport, label, bytes }]; filmstrips: [{ url, label, frames: [bytes] }]
+ * shots: [{ url, viewport, label, bytes, engine?, executionId?, domContext? }];
+ * filmstrips: [{ url, label, frames: [bytes] }]
+ * DAE F9: `analyzedFingerprints` (Set) carries run-scoped evidence
+ * fingerprints — unchanged shots are skipped, never re-analyzed.
  */
-export async function reviewVisuals({ models, shots, filmstrips, save, signal, deadline, maxCalls = 10, known = [] }) {
+export async function reviewVisuals({ models, shots, filmstrips, save, signal, deadline, maxCalls = 10, known = [], analyzedFingerprints = new Set() }) {
 	const out = [];
 	let calls = 0;
 	const ask = async (content, context) => {
@@ -37,22 +48,47 @@ export async function reviewVisuals({ models, shots, filmstrips, save, signal, d
 		], { maxTokens: 1500, signal, purpose: 'visual review' });
 		return Array.isArray(result?.issues) ? result.issues.slice(0, 6) : [];
 	};
-	// Reviews run three at a time: each call waits on the model, not on the page.
+	// DAE F9 (#24685): evidence-fingerprint dedup FIRST — a shot whose
+	// screenshot bytes, url, viewport and engine are unchanged from an
+	// earlier analysis in this run is skipped outright.
+	const { kept, newlyAnalyzed, skipped } = dedupeShots(shots, analyzedFingerprints);
+	for (const fingerprint of newlyAnalyzed) analyzedFingerprints.add(fingerprint);
+	// DAE F9: group compatible kept shots (same URL + engine family +
+	// viewport + execution) into ONE multi-image request.
+	// Reviews run three at a time (NIHARIKA Phase 3 concurrency; ask() guard caps calls).
 	const tasks = [];
-	for (const shot of shots) tasks.push(async () => {
-		const issues = await ask([image(shot.bytes)], `Page: ${shot.url}\nViewport: ${shot.viewport}`);
+	const groups = groupShotsForVision(kept);
+	for (const group of groups) {
+		const primaryShot = group.shots[0];
+		const images = group.shots.map(shot => image(shot.bytes));
+		// Combined payload: the DOM reasoning block rides the text context
+		// alongside the images — per-shot blocks for multi-image groups so
+		// the model knows which tree belongs to which screenshot.
+		const contextParts = [
+			group.shots.length > 1
+				? `${group.shots.length} screenshots of the same page (${group.shots.map(s => s.engine ?? s.viewport).join(', ')}) — compare them: a defect visible in only some is engine/device-specific.`
+				: `Page: ${primaryShot.url}\nViewport: ${primaryShot.viewport}`
+		];
+		for (const [index, shot] of group.shots.entries()) {
+			const block = buildDomReasoningBlock(shot.domContext);
+			if (!block) continue;
+			contextParts.push(group.shots.length > 1 ? `--- Screenshot ${index + 1} (${shot.engine ?? shot.viewport}) DOM context ---\n${block}` : `DOM reasoning context:\n${block}`);
+		}
+		tasks.push(async () => {
+		const issues = await ask(images, contextParts.join('\n'));
 		if (!issues) return;
 		let artifactId;
 		for (const issue of issues) {
 			if (!issue?.title || !issue?.actual || Number(issue.confidence) < 0.5) continue;
-			artifactId ??= await save(shot.bytes, `${shot.viewport}: ${shot.url}`);
+			artifactId ??= await save(primaryShot.bytes, `${primaryShot.viewport}: ${primaryShot.url}`);
 			out.push(candidate({ source: 'visual', detector: 'visual.review', category: issue.category, severity: issue.severity === 'high' ? 'high' : issue.severity === 'low' ? 'low' : 'medium',
-				confidence: Math.min(0.75, Number(issue.confidence) || 0.6), title: issue.title, url: shot.url, viewport: shot.viewport,
+				confidence: Math.min(0.75, Number(issue.confidence) || 0.6), title: issue.title, url: primaryShot.url, viewport: primaryShot.viewport,
 				actual: `${issue.actual}${issue.location ? ` (location: ${issue.location})` : ''}`, expected: issue.expected,
-				steps: [`Open ${shot.url} at the ${shot.viewport} viewport`, issue.location ? `Look at ${issue.location}` : 'Look at the page'],
-				fix: 'Inspect the highlighted area in the screenshot, find the CSS rule or component causing it, and verify the fix at every breakpoint.', artifactId, data: { key: issue.title } }));
+				steps: [`Open ${primaryShot.url} at the ${primaryShot.viewport} viewport`, issue.location ? `Look at ${issue.location}` : 'Look at the page'],
+				fix: 'Inspect the highlighted area in the screenshot, find the CSS rule or component causing it, and verify the fix at every breakpoint.', artifactId, data: { key: issue.title, ...(group.shots.length > 1 ? { engines: group.shots.map(s => s.engine).filter(Boolean) } : {}), ...(primaryShot.domContext ? { combinedPayload: true } : {}) } }));
 		}
-	});
+		});
+	}
 	for (const strip of filmstrips) {
 		if (strip.frames.length < 2) continue;
 		tasks.push(async () => {

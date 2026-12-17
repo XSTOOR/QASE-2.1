@@ -22,6 +22,33 @@ function productionPolicy(overrides = {}) {
 	});
 }
 
+test('a run-scoped trusted origin (QASE fixture server) is reachable as top-level and subresource; anything else private stays blocked', async () => {
+	const policy = createBrowserPolicy({
+		getTargetUrl: () => 'https://app.example.test/start',
+		environment: { NODE_ENV: 'production' },
+		resolveHost: publicDns,
+		trustedOrigins: ['http://127.0.0.1:45123']
+	});
+	// The exact fixture origin (top-level + subresource) is allowed.
+	assert.equal((await policy.evaluateNavigation('http://127.0.0.1:45123/accordion')).allowed, true);
+	assert.equal((await policy.evaluateRequest('http://127.0.0.1:45123/api/delay')).allowed, true);
+	// A DIFFERENT port on the same host is NOT covered — the trust is exact
+	// (scheme+host+port), never the whole loopback.
+	assert.equal((await policy.evaluateNavigation('http://127.0.0.1:45124/accordion')).allowed, false);
+	assert.equal((await policy.evaluateNavigation('http://localhost:45123/accordion')).allowed, false);
+	// Junk entries are ignored, never honored.
+	const junk = createBrowserPolicy({
+		getTargetUrl: () => 'https://app.example.test/start',
+		environment: { NODE_ENV: 'production' },
+		resolveHost: publicDns,
+		trustedOrigins: ['not a url', '*', '']
+	});
+	assert.equal((await junk.evaluateNavigation('http://127.0.0.1:45123/accordion')).allowed, false);
+	// Without the parameter the loopback stays blocked (regression guard).
+	const bare = productionPolicy();
+	assert.equal((await bare.evaluateNavigation('http://127.0.0.1:45123/accordion')).allowed, false);
+});
+
 test('recognizes private and reserved IPv4 and IPv6 ranges', () => {
 	for (const address of [
 		'0.0.0.0', '10.1.2.3', '100.64.0.1', '127.0.0.1', '169.254.169.254',

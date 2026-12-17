@@ -9,6 +9,7 @@
  * Findings say "indicator" where only a symptom (not exploitation) is observed.
  */
 import { candidate } from '../findings.js';
+import { createBrowserPolicy } from '../../browserPolicy.js';
 
 const MARKER = 'qase7x';
 const PROBE = `${MARKER}"'><qase-probe data-q="1"></qase-probe>`;
@@ -25,6 +26,11 @@ export const SECURITY_FIX = {
 	clickjacking: 'Prevent framing with Content-Security-Policy: frame-ancestors \'self\' (and X-Frame-Options: SAMEORIGIN for older browsers).',
 	nosniff_missing: 'Send X-Content-Type-Options: nosniff on every response.',
 	referrer_policy_missing: 'Send Referrer-Policy: strict-origin-when-cross-origin (or stricter).',
+	// DAE F6 (#24625): policy-layer remediations (detectors/securityPolicy.js)
+	permissions_policy_missing: 'Send a Permissions-Policy header that disables features the page does not use (e.g. Permissions-Policy: geolocation=(), camera=(), microphone=(), payment=()). This is defense-in-depth, not an exposed capability.',
+	permissions_policy_wide_open: 'Restrict powerful features to trusted origins (Permissions-Policy: geolocation=(self), camera=()) or disable them entirely (feature=()) so embedded third-party content cannot request them.',
+	permissions_policy_malformed: 'Fix the Permissions-Policy syntax: every directive must be feature=() or feature=(origin list). A malformed policy is ignored by browsers.',
+	hsts_weak: 'Raise the HSTS max-age (e.g. max-age=31536000; includeSubDomains) so the HTTPS-only guarantee survives longer than the attack window.',
 	version_disclosure: 'Remove version details from Server and X-Powered-By headers (e.g. app.disable("x-powered-by"), server_tokens off).',
 	cookie_flags: 'Set Secure, HttpOnly and SameSite=Lax (or Strict) on session and authentication cookies.',
 	cors_reflection: 'Do not reflect arbitrary Origin values. Allow-list exact trusted origins, and never combine a wildcard or reflected origin with Access-Control-Allow-Credentials: true.',
@@ -93,7 +99,58 @@ function versionBelow(version, minimum) {
 	return false;
 }
 
-async function probe(url, { method = 'GET', headers = {}, redirect = 'manual', maxBytes = 65536, timeoutMs = 8000, fetchImpl = fetch } = {}) {
+// Phase 14 S1 (#22766): server-side probes fetch user-derived URLs. Every
+// probe now passes a browser-safety policy gate (same rules as the browser
+// layer: http/https only, no private/reserved destinations, DNS resolved and
+// validated before connect). Fail-closed: no policy → no fetch. The module
+// takes `env` (default process.env) so test harnesses can allow their
+// loopback fixture origins exactly like the browser layer does.
+const probeAllowedWith = env => {
+	const policy = createBrowserPolicy({ getTargetUrl: () => undefined, environment: env ?? process.env });
+	return async url => {
+		try {
+			const decision = await policy.evaluateRequest(String(url));
+			return decision?.allowed === true;
+		} catch {
+			return false;
+		}
+	};
+};
+let probeAllowed = probeAllowedWith(process.env);
+export function setProbePolicyEnvironment(env) {
+	probeAllowed = probeAllowedWith(env);
+}
+
+async function probe(url, { method = 'GET', headers = {}, redirect = 'manual', maxRedirects = 0, maxBytes = 65536, timeoutMs = 8000, fetchImpl = fetch } = {}) {
+	if (!await probeAllowed(url)) return { error: 'Blocked by browser safety policy.', blocked: true };
+	// Reviewer WARN fix (#22766): a 'follow' redirect would let the server
+	// steer the probe to a destination the policy never validated. Follow
+	// manually instead and re-gate EVERY hop (fail-closed), bounded by
+	// maxRedirects. Same-origin/3xx hops that pass the gate proceed; anything
+	// else stops the probe with the policy error.
+	const followRedirects = redirect === 'follow';
+	let current = String(url);
+	for (let hop = 0; hop <= maxRedirects; hop++) {
+		const response = await probeOnce(current, { method, headers, redirect: 'manual', maxBytes, timeoutMs, fetchImpl });
+		if (response.error || response.blocked) return response;
+		if (followRedirects && response.status >= 300 && response.status < 400) {
+			const location = response.headers?.location;
+			if (!location) return response;
+			const next = new URL(location, current).href;
+			if (hop === maxRedirects) return { error: `Too many redirects (max ${maxRedirects}).`, status: response.status, url: current };
+			if (!await probeAllowed(next)) return { error: 'Redirect blocked by browser safety policy.', blocked: true, status: response.status, url: next };
+			current = next;
+			continue;
+		}
+		return response;
+	}
+	return { error: 'Redirect loop.', url: current };
+}
+
+/** Test surface for the policy-gated probe (Phase 14 S1 #22766). */
+export function probeForTest() { return probe; }
+
+async function probeOnce(url, { method, headers, redirect, maxBytes, timeoutMs, fetchImpl }) {
 	try {
 		const response = await fetchImpl(url, { method, headers: { 'User-Agent': 'QASE-QA/2 (+authorized testing)', ...headers }, redirect, signal: AbortSignal.timeout(timeoutMs) });
 		let body = '';
@@ -224,7 +281,7 @@ export async function auditPageSecurity(page, { url, viewport, fetchImpl = fetch
 	const sources = [{ name: 'inline scripts', text: facts.inline }];
 	for (const src of facts.scripts.filter(src => src.startsWith(origin) && !scannedScripts.has(src)).slice(0, 12)) {
 		scannedScripts.add(src);
-		const response = await probe(src, { fetchImpl, maxBytes: 3_000_000, redirect: 'follow' });
+		const response = await probe(src, { fetchImpl, maxBytes: 3_000_000, redirect: 'follow', maxRedirects: 3 });
 		if (!response.error && response.status === 200) {
 			sources.push({ name: src, text: response.body });
 			if (/\/\/# sourceMappingURL=(?!data:)(\S+\.map)/.test(response.body.slice(-500))) {
@@ -320,7 +377,7 @@ export async function probeInjection({ browser, profile, url, params = [], fetch
 			for (const name of quoteParams.slice(0, 4)) {
 				const sql = new URL(url);
 				sql.searchParams.set(name, `${sql.searchParams.get(name) ?? '1'}'`);
-				const response = await probe(sql.href, { fetchImpl, maxBytes: 200000, redirect: 'follow' });
+				const response = await probe(sql.href, { fetchImpl, maxBytes: 200000, redirect: 'follow', maxRedirects: 3 });
 				if (!response.error && SQL_ERRORS.test(response.body)) {
 					out.push(candidate({ detector: 'security.sql_error', category: 'security', severity: 'high', confidence: 0.85, url,
 						title: `SQL injection indicator: a quote in "${name}" causes a database error`,

@@ -15,6 +15,7 @@
  * It also streams JPEG frames to the dashboard's live view.
  */
 import { chromium } from 'playwright';
+import { createRuntimeDiagnostics } from './runtimeDiagnostics.js';
 import { createAnimationTiming } from './animationTiming.js';
 import { resolveEngine, ensureXvfb } from '../browserEngines.js';
 import { revealInLayout } from './viewportAlign.js';
@@ -218,7 +219,12 @@ export function scaleScreenshots(page, deviceScaleFactor = 1, captureViewports, 
 
 /** The run's runtime plan; old runs without an environment keep their stored engine. */
 export function runtimePlan(session, dependencies) {
-	return resolveRunRuntime({ environment: session.environmentSnapshot, engine: session.engine ?? 'chromium', permissionScenario: session.permissionScenario }, dependencies);
+	// #23844 / Prompt C RCA-01: the cross-browser fan-out's sub-executions
+	// carry engineOverride — a caller that DELIBERATELY chose an engine. It
+	// must reach resolveRunRuntime (which gives it precedence over the
+	// environment mapping); without it every sub-execution launched Chromium
+	// under its engine's label.
+	return resolveRunRuntime({ environment: session.environmentSnapshot, engine: session.engine ?? 'chromium', engineOverride: session?.engineOverride, permissionScenario: session.permissionScenario, browserChannel: session.browserChannel }, dependencies);
 }
 
 // Classify only requests already refused. This cannot authorize a request
@@ -244,7 +250,7 @@ export function emulatedTouchDetected(facts) {
 		|| (facts.launchedEngineId === 'chromium' && facts.maxTouchPoints > 0);
 }
 
-export async function createQaBrowser({ session, allowWrites = false, publishFrame, onBlocked, onScreenMismatch, limitPageLoads, env = process.env, headless = env.QASE_HEADLESS !== 'false' } = {}) {
+export async function createQaBrowser({ session, allowWrites = false, publishFrame, onBlocked, onScreenMismatch, limitPageLoads, diagnostics = createRuntimeDiagnostics({ session }), runId, logger, trustedOrigins = [], env = process.env, headless = env.QASE_HEADLESS !== 'false' } = {}) {
 	// One plan for every mode: the engine follows the selected browser, an
 	// unrunnable selection is refused, a branded binary or device farm is used
 	// when available (server/runRuntime.js).
@@ -263,6 +269,10 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 			browser = await engine.type.launch({ headless, ...engine.launch });
 		}
 	} else browser = await launchEngine(engine, headless);
+	// Push-SQA runtime diagnostics: a disconnected browser is reported to the
+	// run's diagnostics collector (never thrown).
+	let closing = false;
+	browser.once('disconnected', () => { if (!closing) diagnostics.issue('Browser disconnected'); });
 	const origins = allowedOrigins(session.targetUrl, env);
 	const entry = new URL(session.targetUrl);
 	let entryRedirect;
@@ -271,13 +281,45 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	// scheme rules identical to every other QASE mode. Verdicts are cached per origin.
 	const policy = createBrowserPolicy({ getTargetUrl: () => session.targetUrl, environment: env });
 	const verdicts = new Map();
+	// Phase 14 P14-4 (#25131): verdicts are cached for a bounded window
+	// (QASE_BROWSER_POLICY_VERDICT_TTL_MS). Unbounded caching keeps a stale
+	// allowed-verdict alive for the whole browser lifetime, which widens the
+	// DNS-rebinding/TOCTOU window between a policy check and a later
+	// navigation/request. Default keeps prior behavior only when explicitly
+	// configured as 0; the platform default is a 2-minute revalidation window.
+	const VERDICT_TTL_MS = (() => {
+		const raw = Number(env?.QASE_BROWSER_POLICY_VERDICT_TTL_MS);
+		if (!Number.isFinite(raw) || raw < 0) return 120_000;
+		return Math.max(0, raw);
+	})();
+	function cachedVerdict(key, evaluate) {
+		const entry = verdicts.get(key);
+		if (entry && (VERDICT_TTL_MS === 0 || (Date.now() - entry.at) < VERDICT_TTL_MS)) return entry.promise;
+		policyEvaluations += 1;
+		const promise = evaluate();
+		verdicts.set(key, { at: Date.now(), promise });
+		return promise;
+	}
+	let policyEvaluations = 0;
 	const policyAllows = async (url, topLevel = false) => {
+		const decision = await policyAllowsDetailed(url, topLevel);
+		return decision?.allowed !== false;
+	};
+	// #24398: the detailed verdict (code + reason) the engine reads to classify
+	// a pre-observe navigation failure (DNS, private network, …) into the
+	// diagnostics taxonomy. Same cache and policy as policyAllows.
+	const policyAllowsDetailed = async (url, topLevel = false) => {
 		let parsed;
-		try { parsed = new URL(url); } catch { return false; }
-		if (['data:', 'blob:', 'about:'].includes(parsed.protocol)) return true;
+		try { parsed = new URL(url); } catch { return { allowed: false, code: 'INVALID_URL', reason: 'Browser safety rejected an invalid destination URL.' }; }
+		// Phase 14 S1 (#22766) + upstream merge: opaque origins fail closed.
+		// about:blank is the harness's own initial page — allowed. Every other
+		// data:/blob:/about: URL is unvalidated content (no origin, no DNS
+		// check) → rejected.
+		if (parsed.protocol === 'about:') return { allowed: parsed.href === 'about:blank' };
+		if (['data:', 'blob:'].includes(parsed.protocol)) return { allowed: false, code: 'OPAQUE_ORIGIN', reason: 'Browser safety rejected an opaque (data/blob) origin.' };
 		const key = `${topLevel ? 'nav' : 'req'}:${parsed.origin}`;
-		if (!verdicts.has(key)) verdicts.set(key, (topLevel ? policy.evaluateNavigation(url) : policy.evaluateRequest(url)).then(result => result.allowed !== false).catch(() => false));
-		return verdicts.get(key);
+		const result = await cachedVerdict(key, () => (topLevel ? policy.evaluateNavigation(url) : policy.evaluateRequest(url)).catch(() => ({ allowed: false, code: 'POLICY_ERROR', reason: 'The browser safety policy could not evaluate this destination.' })));
+		return { allowed: result?.allowed !== false, code: result?.code, reason: result?.reason ?? (result?.allowed === false ? 'Blocked by the browser safety policy.' : undefined) };
 	};
 	const contexts = new Map();
 	// Evidence can be saved later, after another page or viewport is active.
@@ -290,6 +332,12 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	let sessionSnapshot; // { origin, items } — sessionStorage is per tab and never part of storageState
 	const contextKeys = new WeakMap();
 	const pageRequests = new WeakMap(); // page → Map(request → start time)
+	const chromeSessions = new WeakMap();
+	// Reused CDP session per page (runtime diagnostics; Chromium only).
+	function chromeSession(page) {
+		if (!chromeSessions.has(page)) chromeSessions.set(page, page.context().newCDPSession(page));
+		return chromeSessions.get(page);
+	}
 	const settledUrls = new WeakMap(); // page → URL of the document last settled
 	const recentAims = new WeakMap(); // same locator text can have different positions in parallel tabs
 	const touchContexts = new WeakSet(); // contexts emulating a touch screen
@@ -305,6 +353,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	const blockedByPage = new WeakMap();
 	const recentBlocked = [];
 	const noteBlocked = (event, request) => {
+		diagnostics.markBlocked(request);
 		try {
 			const frame = request.frame();
 			const owner = frame.page();
@@ -386,6 +435,32 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		return created;
 	}
 
+	/**
+	 * Some branded Chromium binaries (seen: Opera 136) race applying the
+	 * context's touch emulation to a new target: the page starts reporting
+	 * maxTouchPoints 0 and a fine pointer even though the context was created
+	 * with hasTouch, so a tablet or phone run is silently a desktop run. The
+	 * bundled engines never do this. Re-asserting the emulation over CDP per
+	 * page pins it; Playwright's own tap dispatch is unaffected (taps still
+	 * deliver touch events, verified against the same binary).
+	 */
+	async function ensureTouchEmulation(ctx, page, profile) {
+		if (plan.remote || !plan.brandedExecutablePath || engine.id !== 'chromium' || !profile?.hasTouch) return;
+		// Detaching the CDP session reverts the emulation (verified against the
+		// Opera binary), so the session is left attached for the page's lifetime
+		// and closed with it.
+		const reassert = async () => {
+			const cdp = await ctx.newCDPSession(page).catch(() => null);
+			if (!cdp) return false;
+			try { await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 }); }
+			catch { await cdp.detach().catch(() => {}); return false; }
+			page.once('close', () => cdp.detach().catch(() => {}));
+			return true;
+		};
+		const sticks = async () => (await page.evaluate(() => navigator.maxTouchPoints).catch(() => 1)) > 0;
+		if (!await reassert() || !await sticks()) { await reassert(); }
+	}
+
 	/** Opens a page with observation hooks. Returns { page, log }. */
 	async function openPage(profile, options = {}) {
 		let ctx = await context(profile, options);
@@ -397,11 +472,17 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 			ctx = await context(profile, options);
 			page = await ctx.newPage();
 		}
+		await ensureTouchEmulation(ctx, page, profile);
 		scaleScreenshots(page, profile.deviceScaleFactor, captureViewports, timing);
 		const log = { console: [], pageErrors: [], failedRequests: [], responses: [], dialogs: [], websockets: [], mainResponse: undefined };
 		// Requests in flight, for settle(): an action is done when what it started has finished.
 		const inflight = new Map();
 		pageRequests.set(page, inflight);
+		log.runtime = diagnostics.attach(page, log, inflight);
+		if (diagnostics.enabled && engine.id === 'chromium') {
+			try { await log.runtime.useCDP(await chromeSession(page)); }
+			catch { diagnostics.issue('Chrome session unavailable; Playwright monitoring continued'); }
+		}
 		page.on('request', request => { if (inflight.size < 500) inflight.set(request, Date.now()); });
 		page.on('requestfinished', request => inflight.delete(request));
 		page.on('requestfailed', request => inflight.delete(request));
@@ -417,19 +498,19 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		});
 		page.on('response', response => {
 			const request = response.request();
-			push(log.responses, { url: response.url(), status: response.status(), method: request.method(), resourceType: request.resourceType(), ts: Date.now() });
+			push(log.responses, { url: response.url(), status: response.status(), method: request.method(), resourceType: request.resourceType(), contentType: response.headers()['content-type'], ts: Date.now() });
 		});
 		page.on('dialog', dialog => {
-			push(log.dialogs, { type: dialog.type(), message: dialog.message().slice(0, 500), ts: Date.now() });
+			push(log.dialogs, { type: dialog.type(), message: diagnostics.policy.message(dialog.message()), ts: Date.now() });
 			dialog.dismiss().catch(() => {});
 		});
 		page.on('popup', popup => popup.close().catch(() => {}));
 		page.on('websocket', socket => {
-			const entry = { url: socket.url().slice(0, 300), frames: 0, errors: [], closedAt: undefined, openedAt: Date.now() };
+			const entry = { url: diagnostics.policy.url(socket.url()), frames: 0, errors: [], closedAt: undefined, openedAt: Date.now() };
 			push(log.websockets, entry);
 			socket.on('framereceived', () => { entry.frames++; });
 			socket.on('framesent', () => { entry.frames++; });
-			socket.on('socketerror', error => { if (entry.errors.length < 5) entry.errors.push(String(error).slice(0, 200)); });
+			socket.on('socketerror', error => { if (entry.errors.length < 5) entry.errors.push(diagnostics.policy.message(error)); });
 			socket.on('close', () => { entry.closedAt = Date.now(); });
 		});
 		activePage = page;
@@ -541,8 +622,12 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		await inspectScreen(page);
 		if (log && response) {
 			let headers = {};
-			try { headers = await response.allHeaders(); } catch { /* headers unavailable */ }
-			log.mainResponse = { url: response.url(), status: response.status(), headers };
+			try {
+				const allowed = ['content-security-policy', 'strict-transport-security', 'x-frame-options', 'x-content-type-options', 'referrer-policy', 'permissions-policy', 'server', 'x-powered-by', 'x-aspnet-version'];
+				const received = response.headers();
+				for (const name of allowed) if (received[name]) headers[name] = received[name].replace(/'nonce-[^']+'/gi, "'nonce-[redacted]'");
+			} catch { /* headers unavailable */ }
+			log.mainResponse = { url: response.url(), status: response.status(), headers, statusContract: log.runtime?.hasStatusContract(response.request()) };
 		}
 		return response;
 	}
@@ -680,9 +765,11 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	 * Presses a control the way the device's user would: a tap (touch events,
 	 * then the click) on a touch screen, a mouse click elsewhere.
 	 */
-	async function activate(locator, options = {}) {
+	async function activate(locator, options = {}, page) {
 		let touch = false;
-		try { touch = touchContexts.has(locator.page().context()); } catch { /* detached locator */ }
+		// Prefer the caller-supplied page: `locator` can be an ElementHandle
+		// (no .page() method), and every caller in the tree passes the page.
+		try { touch = touchContexts.has((page ?? locator.page?.())?.context()); } catch { /* detached locator */ }
 		await revealInLayout(locator);
 		// Press where the element itself is hit, not its geometric centre: the centre of a
 		// list row or card is often a nested control (Reply, Delete, a menu) — a wrong click.
@@ -701,8 +788,11 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	 * (Playwright's own checks then decide).
 	 */
 	async function aimPoint(locator) {
+		// ElementHandles have no .page(); a Locator does. Key the cache by the
+		// page when known, else by the locator itself (handles are unique
+		// objects; WeakMap accepts any object).
+		const owner = locator.page?.() ?? locator;
 		const key = String(locator);
-		const owner = locator.page();
 		const cached = recentAims.get(owner);
 		if (cached?.key === key && Date.now() - cached.at < 1500) return cached.aim;
 		const aim = await measureAim(locator);
@@ -812,10 +902,20 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	}
 
 	async function close() {
+		closing = true;
 		stopFrames();
+		await diagnostics.flush().catch(() => {});
 		for (const ctx of contexts.values()) await ctx.close().catch(() => {});
 		contexts.clear();
 		await browser.close().catch(() => {});
+	}
+
+	/**
+	 * Wraps a control press so the runtime diagnostics observe the interaction
+	 * as an executed action (correlated with the page's network events).
+	 */
+	function observeAction(page, element, name, run) {
+		return diagnostics.action(page, { name, element, run, executed: () => true });
 	}
 
 	/**
@@ -867,13 +967,19 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		origins,
 		inScope: url => originAllowed(url, origins),
 		policyAllows,
+		policyAllowsDetailed,
 		/** fetch() for server-side probes, restricted by the same policy. */
 		guardedFetch: fetchImpl => async (url, init) => {
 			if (!await policyAllows(String(url), false)) throw new Error(`Blocked by browser safety policy: ${new URL(String(url)).origin}`);
 			return fetchImpl(url, init);
 		},
-		context, openPage, goto, settle, interact, activate, aimPoint, markedScreenshot, permitWritesFor, useSignedInState,
+		chromeSession, observeAction, context, openPage, goto, settle, interact, activate, aimPoint, markedScreenshot, permitWritesFor, useSignedInState,
 		isTouchPage: page => touchContexts.has(page.context()),
+		/** Phase 14 P14-4 (#25131): count of live policy evaluations (cache
+		 * misses). Observability for the verdict-TTL revalidation window —
+		 * used by tests to prove re-evaluation actually happens. */
+		policyEvaluationCount: () => policyEvaluations,
+		policyVerdictTtlMs: () => VERDICT_TTL_MS,
 		signedIn: () => Boolean(storageState),
 		startFrames, stopFrames,
 		getLastFrame: () => lastFrame,

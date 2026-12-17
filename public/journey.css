@@ -22,7 +22,10 @@ body.studio-workspace #settings .modal-body { padding: 24px; }
 body.studio-workspace #settings .field { margin-bottom: 20px; }
 body.studio-workspace #settings :is(input, select) { min-height: 42px; border-radius: 8px; }
 body.studio-workspace #settings .modal-foot { gap: 12px; }
-body.studio-workspace #qa-start { --journey-soft: color-mix(in srgb, var(--accent) 7%, var(--surface-1)); }
+body.studio-workspace #qa-start { --journey-soft: var(--surface-1); }
+@supports (background: color-mix(in srgb, red 10%, transparent)) {
+  body.studio-workspace #qa-start { --journey-soft: color-mix(in srgb, var(--accent) 7%, var(--surface-1)); }
+}
 body.studio-workspace #qa-start .route-page-shell { width: min(1200px, 100%); border: 0; }
 body.studio-workspace #qa-start .modal-head { padding: 26px 40px; gap: 16px; }
 body.studio-workspace #qa-start .modal-body { grid-template-columns: 212px minmax(0, 650px); gap: 44px; padding: 36px 40px; background: var(--surface-1); }
@@ -31,7 +34,7 @@ body.studio-workspace #qa-start .route-section-nav > p { font-size: 10px; letter
 body.studio-workspace #qa-start .route-section-nav > button { display: flex; text-align: left; align-items: center; gap: 12px; border: 1px solid transparent; border-radius: 12px; padding: 14px 12px; min-height: 66px; background: transparent; color: var(--text-secondary); font-size: 13px; }
 body.studio-workspace #qa-start .route-section-nav > button > span { display: grid; place-items: center; width: 28px; height: 28px; flex: 0 0 28px; border: 1px solid var(--border-strong); border-radius: 50%; background: var(--surface-1); font-size: 12px; }
 body.studio-workspace #qa-start .route-section-nav button small { display: block; margin-top: 5px; font-size: 11px; font-weight: 400; color: var(--text-muted); }
-body.studio-workspace #qa-start .route-section-nav button[aria-current="step"] { background: var(--journey-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 20%, var(--border)); font-weight: 650; }
+body.studio-workspace #qa-start .route-section-nav button[aria-current="step"] { background: var(--journey-soft); color: var(--accent); border-color: rgb(195, 207, 238); border-color: color-mix(in srgb, var(--accent) 20%, var(--border)); font-weight: 650; }
 body.studio-workspace #qa-start .route-section-nav button[aria-current="step"] > span { background: var(--accent); color: var(--bg); border-color: var(--accent); }
 body.studio-workspace #qa-start .route-section-nav button[data-complete="true"] > span { border-color: var(--accent); color: var(--accent); }
 body.studio-workspace #qa-start .journey-nav-note { display: flex; align-items: flex-start; gap: 9px; padding: 18px 10px; margin-top: 24px; border-top: 1px solid var(--border); color: var(--text-muted); }

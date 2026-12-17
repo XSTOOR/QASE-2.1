@@ -295,7 +295,15 @@ export function createBrowserPolicy({
 	// is intentionally tiny: getBrowserActionGrant() → {category, location,
 	// runScoped, …}|null, setBrowserActionGrant(grant|null).
 	getBrowserActionGrant,
-	setBrowserActionGrant
+	setBrowserActionGrant,
+	// PHASE 09 (#24367): run-scoped trusted origins. QASE's OWN fixture
+	// server (startDynamicFixture) is operator infrastructure, exactly like
+	// the demo site — the Edge Dynamic DOM suite needs the browser to reach
+	// it. Run-scoped: ONLY this run's bridge sees the allowance, it is never
+	// an operator-wide or process-wide hole, and the fixture port is closed
+	// when the suite finishes. Each entry is a full origin (scheme+host+port)
+	// validated before it is honored.
+	trustedOrigins = []
 } = {}) {
 	const nodeEnvironment = String(environment.NODE_ENV ?? '').toLowerCase();
 	const production = nodeEnvironment === 'production';
@@ -304,6 +312,17 @@ export function createBrowserPolicy({
 	const allowedOrigins = splitCsv(environment.QASE_BROWSER_ALLOWED_ORIGINS)
 		.map(parseOriginRule).filter(Boolean);
 	const allowedPrivateHosts = splitCsv(environment.QASE_BROWSER_ALLOWED_PRIVATE_HOSTS);
+	// PHASE 09 (#24367): run-scoped trusted origins, normalized to exact
+	// origin strings. `http://127.0.0.1:<port>` (the fixture server) is the
+	// only intended user; the normalization keeps anything else (bare hosts,
+	// wildcards, junk) from being honored.
+	const runScopedTrustedOrigins = new Set(
+		(Array.isArray(trustedOrigins) ? trustedOrigins : [])
+			.map(origin => {
+				try { return new URL(String(origin)).origin; } catch { return null; }
+			})
+			.filter(Boolean)
+	);
 	// The instance's own public origin is always reachable: it is the
 	// operator's own service (the dashboard and its demo site), never an
 	// attacker-controlled target. This keeps internal E2E runs and
@@ -328,8 +347,12 @@ export function createBrowserPolicy({
 		(ownOriginHost !== undefined && cleanHost(hostname) === ownOriginHost)
 		|| allowedPrivateHosts.some(rule => hostRuleMatches(hostname, rule));
 
+	// PHASE 09 (#24367): run-scoped trusted origin check — exact origin
+	// match only (scheme + host + port).
+	const trustedOriginAllowed = url => runScopedTrustedOrigins.has(url.origin);
+
 	async function validatePublicDestination(url) {
-		if (privateNetworkDisabled || privateHostAllowed(url.hostname)) {
+		if (privateNetworkDisabled || privateHostAllowed(url.hostname) || trustedOriginAllowed(url)) {
 			return success(url);
 		}
 		const hostname = cleanHost(url.hostname);
@@ -396,6 +419,9 @@ export function createBrowserPolicy({
 		if (!parsedTarget.allowed) return parsedTarget;
 		const target = parsedTarget.url;
 		if (url.origin === target.origin) return success(url);
+		// PHASE 09 (#24367): QASE's own fixture origin (run-scoped) is
+		// operator infrastructure, in scope by construction.
+		if (trustedOriginAllowed(url)) return success(url);
 		// Studio meeting links hand off to the meeting app through buttons and
 		// redirects. Treat only that exact declared room as a target alias;
 		// never grant the entire meeting origin or another room.
@@ -412,6 +438,9 @@ export function createBrowserPolicy({
 			return success(url);
 		}
 		if (allowedOrigins.some(rule => originRuleMatches(url, rule))) return success(url);
+		// PHASE 09 (#24367): QASE's own fixture origin (run-scoped) is
+		// operator infrastructure, in scope by construction.
+		if (trustedOriginAllowed(url)) return success(url);
 		if (observedMeetingLinks.has(meetingDestinationKey(url))) return success(url);
 		return blocked(
 			BROWSER_POLICY_CODES.OUT_OF_SCOPE_NAVIGATION,

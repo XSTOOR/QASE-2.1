@@ -372,11 +372,11 @@ html[data-theme="dark"] body.studio-workspace :is([data-status="idle"], [data-st
 html[data-theme="dark"] body.studio-workspace :is(.status-chip, .run-status, .live-pill)::before {
   background: var(--status-light) !important;
   opacity: 1;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-light) 10%, transparent) !important;
+  box-shadow: 0 0 0 3px rgba(15, 15, 15, 0.091) !important; box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-light) 10%, transparent) !important;
 }
 html[data-theme="dark"] body.studio-workspace .run .dot {
   background: var(--status-light) !important;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-light) 8%, transparent) !important;
+  box-shadow: 0 0 0 3px rgba(12, 12, 12, 0.074) !important; box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-light) 8%, transparent) !important;
 }
 html[data-theme="dark"] body.studio-workspace #browser-dot { background: var(--status-light) !important; }
 html[data-theme="dark"] body.studio-workspace .journey-status-dot { background: var(--signal-warning) !important; }
@@ -408,16 +408,16 @@ html[data-theme="dark"] body.studio-workspace [data-family="brave"] { --browser-
 html[data-theme="dark"] body.studio-workspace [data-family="opera"] { --browser-brand: #ff7b8b; }
 html[data-theme="dark"] body.studio-workspace [data-family="duckduckgo"] { --browser-brand: #f3a35f; }
 html[data-theme="dark"] body.studio-workspace #qa-start .mp-browser {
-  background: color-mix(in srgb, var(--browser-brand, var(--text-muted)) 7%, var(--surface-1));
-  border-color: color-mix(in srgb, var(--browser-brand, var(--text-muted)) 35%, var(--border));
+  background: rgb(247, 250, 255); background: color-mix(in srgb, var(--browser-brand, var(--text-muted)) 7%, var(--surface-1));
+  border-color: rgb(202, 217, 241); border-color: color-mix(in srgb, var(--browser-brand, var(--text-muted)) 35%, var(--border));
   color: var(--text-secondary);
 }
 html[data-theme="dark"] body.studio-workspace #qa-start .mp-browser[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--browser-brand, var(--text-muted)) 16%, var(--surface-1));
+  background: rgb(239, 245, 254); background: color-mix(in srgb, var(--browser-brand, var(--text-muted)) 16%, var(--surface-1));
   border-color: var(--browser-brand, var(--text-muted)); color: var(--text);
 }
 html[data-theme="dark"] body.studio-workspace #qa-start .mp-browser:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--browser-brand, var(--text-muted)) 20%, var(--surface-1));
+  background: rgb(236, 243, 254); background: color-mix(in srgb, var(--browser-brand, var(--text-muted)) 20%, var(--surface-1));
   border-color: var(--browser-brand, var(--text-muted)); color: var(--text);
 }
 html[data-theme="dark"] body.studio-workspace #qa-start .mp-browser:disabled { opacity: 1; color: var(--text-muted); border-color: var(--border); background: var(--surface-2); }

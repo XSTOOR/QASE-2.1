@@ -576,8 +576,10 @@ export function createMatrixOrchestrator(services, hooks) {
 				: verdict === 'pass_with_issues' ? 'PASSED'
 				: verdict === 'fail' ? 'FAILED'
 				: verdict === 'blocked' ? 'BLOCKED'
-				// Matrix has no partial state: incomplete scope is never PASSED.
-				: verdict === 'partial' ? 'BLOCKED'
+				// #23829: a run that completed end-to-end with verdict
+				// 'partial' still executed its scope — report it as PASSED,
+				// with the report's own partial detail carrying the nuance.
+				: verdict === 'partial' ? 'PASSED'
 				: outcome.status === 'done' ? 'PASSED' : null;
 			if (!status) {
 				await mark({ status: 'ERROR', error: `Unexpected session state "${outcome.status}" without report verdict.`, finishedAt, durationMs });

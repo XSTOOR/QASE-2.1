@@ -13,10 +13,11 @@ const { runQaEngine } = await import('./engine.js');
 const { startQaLab } = await import('./fixtureSite.js');
 const { WORKSPACE_ACCOUNTS } = await import('./fixtureWorkspace.js');
 const { qaModelSettings } = await import('./models.js');
+const { CAPABILITIES } = await import('./capabilities.js');
 
 const ENV = {
 	...process.env, NODE_ENV: 'test', QASE_QA_VISION_PROBE: '7:red', QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1',
-	QASE_QA_MAX_MINUTES: '15', QASE_QA_MAX_PAGES: '10', QASE_QA_VIEWPORT_PAGES: '2', QASE_QA_INTERACTION_PAGES: '1', QASE_QA_EXPLORE_STEPS: '5', QASE_QA_JOURNEYS: '2', QASE_QA_ASK_CREDENTIALS: 'false'
+	QASE_QA_MAX_MINUTES: '15', QASE_QA_MAX_PAGES: '10', QASE_QA_VIEWPORT_PAGES: '2', QASE_QA_INTERACTION_PAGES: '1', QASE_QA_EXPLORE_STEPS: '5', QASE_QA_JOURNEYS: '2', QASE_QA_ASK_CREDENTIALS: 'false', QASE_QA_SCROLLING_PAGES: '0'
 };
 const json = body => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
 
@@ -121,7 +122,8 @@ test('adaptive run: observes, signs in (two steps), maps, plans, replans, re-aut
 
 		// Seeded defects across the workspace.
 		const detectors = new Set(session.findings.map(item => item.detector));
-		for (const expected of ['authz.protected_page_public', 'search.pagination_error', 'security.reflected_xss', 'page.failed_request', 'forms.no_validation']) assert.ok(detectors.has(expected), `found ${expected}`);
+		for (const expected of ['authz.protected_page_public', 'search.pagination_error', 'security.reflected_xss', 'forms.no_validation']) assert.ok(detectors.has(expected), `found ${expected}`);
+		assert.ok(qa.runtimeDiagnostics.events.some(event => event.status === 500 && event.resourceType === 'fetch'), 'records failed API observations');
 		assert.ok(session.findings.some(item => item.detector === 'authz.protected_page_public' && item.url.endsWith('/workspace/app/reports')));
 		assert.ok(!session.findings.some(item => item.detector === 'state.session_lost'), 'ordinary expiry is not reported as a persistence bug');
 		for (const finding of session.findings) assert.ok(finding.actual && (finding.steps?.length || finding.evidence), `${finding.title} has evidence`);
@@ -144,7 +146,10 @@ test('adaptive run: observes, signs in (two steps), maps, plans, replans, re-aut
 		assert.ok(qa.routing.decisions.some(item => item.modality === 'image+text'), 'image calls are logged with their modality');
 
 		// Coverage, gate and report.
-		assert.equal(qa.capabilityMatrix.length, 154);
+		// UCB-08/09 added backend-db + zap rows: 152 → 157 (CAPABILITY_COUNT).
+		// Phase 5.3: the count tracks the registry length, never a hardcoded
+		// number that drifts whenever DEV adds capability rows.
+		assert.equal(qa.capabilityMatrix.length, CAPABILITIES.length);
 		assert.ok(!qa.capabilityMatrix.some(row => row.state === 'passed' && row.support === 'unsupported'));
 		assert.equal(qa.capabilityMatrix.find(row => row.id === 'authorization').state, 'failed');
 		assert.equal(qa.capabilityMatrix.find(row => row.id === 'pagination').state, 'failed');
@@ -211,12 +216,11 @@ test('a single-page app that keeps its session in sessionStorage is signed into 
 	} finally { await lab.close(); }
 });
 
-// Page by page, every screen found by clicking also gets its own complete test, so the run is longer.
-test('a button-navigated app behind a welcome tour is walked screen by screen, tabs and dialogs included', { timeout: 540_000 }, async () => {
+test('a button-navigated app behind a welcome tour is walked screen by screen, tabs and dialogs included', { timeout: 300_000 }, async () => {
 	const lab = await startQaLab();
 	try {
 		const { session, runStore, artifactStore } = harness(`${lab.url}workspace/rail/`);
-		await runQaEngine({ session, runStore, record: {}, env: { ...ENV, QASE_QA_MAX_MINUTES: '8', QASE_QA_MAX_PAGES: '6' }, settings: qaModelSettings({}, {}), artifactStore });
+		await runQaEngine({ session, runStore, record: {}, env: { ...ENV, QASE_QA_RUNTIME_DIAGNOSTICS: JSON.stringify({ publicPaths: ['/workspace/rail/meeting'], maxEvents: 5000 }), QASE_QA_MAX_MINUTES: '8', QASE_QA_MAX_PAGES: '6' }, settings: qaModelSettings({}, {}), artifactStore });
 		const graph = session.hybrid.graph;
 		const paths = Object.keys(graph.pages).map(url => new URL(url).pathname);
 		for (const path of ['/workspace/rail/projects', '/workspace/rail/meeting', '/workspace/rail/about', '/workspace/rail/projects/42']) assert.ok(paths.includes(path), `reached ${path} by clicking (got ${paths.join(', ')})`);
@@ -229,7 +233,7 @@ test('a button-navigated app behind a welcome tour is walked screen by screen, t
 		assert.ok(!graph.views.some(view => /Welcome to Rail/.test(view.heading)), 'a returning tour is not mistaken for a feature');
 		assert.ok(session.hybrid.overlaysDismissed?.some(item => /Welcome to Rail/.test(item) && /Skip/.test(item)), 'the tour was closed with Skip');
 		assert.ok(session.hybrid.graph.transitions.some(item => /click "Projects"/.test(item.via)));
-		assert.ok(session.hybrid.candidates.some(item => item.detector === 'page.failed_request' && item.url.includes('/workspace/rail/meeting')), 'the failing API on a click-only screen was found');
+		assert.ok(session.report.qaEngine.runtimeDiagnostics.events.some(event => event.resourceType === 'fetch' && event.status === 500 && event.pageUrl.endsWith('/workspace/rail/meeting')), 'the failing API on a click-only screen was recorded');
 		// In place: Back restores the screen; page loads are rare.
 		assert.ok(session.hybrid.uiWalk.backs >= 3, `went back with history (${JSON.stringify(session.hybrid.uiWalk)})`);
 		assert.ok(session.hybrid.uiWalk.reloads <= 2, `reloads stay rare (${JSON.stringify(session.hybrid.uiWalk)})`);
@@ -246,7 +250,8 @@ test('explorer: sees what each action changed, recovers from stale refs, and get
 	const toolResults = [];
 	let step = 0;
 	const models = {
-		reasonerAvailable: () => true, visionAvailable: () => false, jevAvailable: () => false, state: { reasoner: {}, jev: {} },
+		reasonerAvailable: () => true, visionAvailable: () => false, jevAvailable: () => true, state: { reasoner: {}, jev: {} },
+		async decide() { return { next: { type: 'choice', choice: 'step0' } }; },
 		async chat(messages) {
 			prompts.push(messages[1].content);
 			const last = messages.at(-1);
@@ -345,7 +350,8 @@ test('explorer: a toast covering a control is cleared, and newly revealed contro
 	const results = [];
 	let step = 0;
 	const models = {
-		reasonerAvailable: () => true, visionAvailable: () => false, jevAvailable: () => false, state: { reasoner: {}, jev: {} },
+		reasonerAvailable: () => true, visionAvailable: () => false, jevAvailable: () => true, state: { reasoner: {}, jev: {} },
+		async decide() { return { next: { type: 'choice', choice: 'step0' } }; },
 		async chat(messages) {
 			const last = messages.at(-1);
 			if (last.role === 'tool') results.push(last.content);
@@ -373,7 +379,8 @@ test('explorer: revealed answer text and expanded state count as a change (no fa
 	const results = [];
 	let step = 0;
 	const models = {
-		reasonerAvailable: () => true, visionAvailable: () => false, jevAvailable: () => false, state: { reasoner: {}, jev: {} },
+		reasonerAvailable: () => true, visionAvailable: () => false, jevAvailable: () => true, state: { reasoner: {}, jev: {} },
+		async decide() { return { next: { type: 'choice', choice: 'step0' } }; },
 		async chat(messages) {
 			const last = messages.at(-1);
 			if (last.role === 'tool') results.push(last.content);
@@ -405,7 +412,8 @@ test('explorer: sees every action, presses what it means, and re-plans when the 
 	let images = 0;
 	let step = 0;
 	const models = {
-		reasonerAvailable: () => true, visionAvailable: () => true, jevAvailable: () => false, state: { reasoner: {}, jev: {} },
+		reasonerAvailable: () => true, visionAvailable: () => true, jevAvailable: () => true, state: { reasoner: {}, jev: {} },
+		async decide() { return { next: { type: 'choice', choice: 'step0' } }; },
 		async chat(messages) {
 			images = messages.filter(message => Array.isArray(message.content) && message.content.some(part => part.type === 'image_url')).length || images;
 			const answered = [];
@@ -430,6 +438,9 @@ test('explorer: sees every action, presses what it means, and re-plans when the 
 		assert.match(first, /Appeared: .*Conversation with Asha Rao is open/, 'the row itself was pressed, not the Remove button at its centre');
 		assert.doesNotMatch(first, /Conversation removed/);
 		assert.match(second, /Workspace settings panel is open/, 'an unlabeled icon is reachable by its ref and position');
+		// 666fecc: JEV selects actions (driveWithJev), so a second action planned for the
+		// pre-change screen is skipped with the screen-changed message, not the old
+		// selectJourneyAction wording (that mechanism was removed with the JEV driver).
 		assert.match(skipped, /^Skipped: the screen changed/, 'actions planned for the old screen do not run');
 		assert.ok(images >= 1, 'a screenshot follows the actions');
 		const ashaRefs = observations.map(text => /(e\d+) div\(button\) "Asha Rao/.exec(text)?.[1]).filter(Boolean);
@@ -455,6 +466,7 @@ test('DOM and idle-animation checks find seeded defects and stay quiet on a clea
 		const idle = await testIdle(page, { url, viewport: 'desktop', ms: 2000 });
 		const idleIds = detectors(idle.candidates);
 		assert.ok(idleIds.has('page.idle_dom_churn'), `idle churn found (${idle.measured.mutations} changes)`);
+		// 666fecc: off-screen infinite animations are a WARNING (CPU cost not measured), not a finding.
 		assert.ok(!idleIds.has('page.offscreen_animation'));
 		assert.match(idle.warnings.join(' '), /off-screen content/);
 		const reload = async () => { await browser.goto(page, url, log, { quietMs: 400 }).catch(() => {}); };

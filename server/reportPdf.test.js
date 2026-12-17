@@ -174,3 +174,23 @@ test('PDF labels REAL DEVICE only from recorded runtime facts', () => {
 	assert.match(simHtml, /SIMULATED \(local-simulation\)/);
 	assert.doesNotMatch(simHtml, /REAL DEVICE/);
 });
+
+test('Phase 13 S7: Safari defect ladder section renders in the PDF HTML only for stamped findings', () => {
+	const plain = buildReportHtml(makeSession());
+	assert.equal(plain.includes('Safari defect review'), false);
+
+	const stamped = makeSession();
+	stamped.findings.push({
+		id: 'f-s1', severity: 'high', title: 'Login button dead <b>xss</b>', category: 'functional',
+		steps: [], expected: 'submits', actual: 'nothing',
+		safariDefect: { status: 'pending_review', outcome: 'application_defect', category: 'interactive', needsManualReview: true },
+		evidenceManifest: { entries: [{ kind: 'safari-screenshot', status: 'captured', artifactId: 'ART-7' }] },
+	});
+	const html = buildReportHtml(stamped);
+	assert.match(html, /<h2>Safari defect review<\/h2>/);
+	assert.match(html, /Ladder: 1 pending review/);
+	assert.match(html, /<th>Outcome<\/th><td>application defect<\/td>/);
+	assert.match(html, /safari-screenshot \(captured · ART-7\)/);
+	assert.match(html, /Needs manual review/);
+	assert.equal(html.includes('<b>xss</b>'), false);
+});

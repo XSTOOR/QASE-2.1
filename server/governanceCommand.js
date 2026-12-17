@@ -3,12 +3,19 @@ import {
 	CLEANUP_ATTESTATION_ACKNOWLEDGEMENT,
 	PURGE_ACKNOWLEDGEMENT
 } from './postgres/retentionRepository.js';
+import {
+	ARTIFACT_PURGE_ACKNOWLEDGEMENT,
+	previewOrphanArtifacts,
+	purgeOrphanArtifacts
+} from './artifactGovernance.js';
 
 export const GOVERNANCE_APPLY_ACKNOWLEDGEMENT = 'I_APPROVE_QASE_DATA_LIFECYCLE';
 
 const ACTIONS = new Set([
 	'runs-preview', 'runs-purge', 'auth-preview', 'auth-cleanup',
-	'hold-place', 'hold-release', 'cleanup-attest'
+	'hold-place', 'hold-release', 'cleanup-attest',
+	// P14-2 (#25129): orphaned on-disk evidence (local artifact store).
+	'artifacts-preview', 'artifacts-purge'
 ]);
 
 function optionalNumber(environment, key) {
@@ -48,12 +55,24 @@ function requireApply(environment, apply) {
 	}
 }
 
+/** P14-2 (#25129): the orphaned-artifact actions need a run-existence probe. */
+function requireRunProbe(runExists) {
+	if (typeof runExists !== 'function') {
+		throw new TypeError('This governance action requires a runExists(sessionId) existence probe.');
+	}
+}
+
 /** Dispatch one constructor-bound tenant governance command. */
 export async function runGovernanceCommand({
 	repository,
 	cleanupRepository = repository,
 	environment = {},
-	args = []
+	args = [],
+	// P14-2 (#25129): existence probe for the orphaned-artifact actions.
+	// (sessionId) => boolean | Promise<boolean>; a throwing probe must be
+	// treated by the caller as "run exists" (fail-safe, never orphan-able).
+	runExists = null,
+	cwd = process.cwd()
 } = {}) {
 	if (!repository || typeof repository !== 'object') throw new TypeError('A retention repository is required.');
 	const action = String(args[0] ?? '').trim();
@@ -71,6 +90,19 @@ export async function runGovernanceCommand({
 		case 'runs-preview':
 			return repository.previewRuns({
 				batchSize, retentionDays, policyVersion: selectedPolicyVersion(environment)
+			});
+		case 'artifacts-preview':
+			// P14-2 (#25129): read-only orphan preview over the LOCAL artifact
+			// filesystem (pg rows are covered by runs-* actions).
+			requireRunProbe(runExists);
+			return previewOrphanArtifacts({ environment, runExists, cwd });
+		case 'artifacts-purge':
+			requireRunProbe(runExists);
+			requireApply(environment, apply);
+			return purgeOrphanArtifacts({
+				environment, runExists, cwd,
+				acknowledgement: ARTIFACT_PURGE_ACKNOWLEDGEMENT,
+				execute: true
 			});
 		case 'auth-preview':
 			return repository.cleanupExpiredAuth({ batchSize });

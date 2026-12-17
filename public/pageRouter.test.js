@@ -33,6 +33,22 @@ test('invalid and unsafe routes resolve to the runs page', () => {
 	}
 });
 
+test('exec-detail routes: valid uexec id round-trips; unsafe ids rejected (DAE F14 #24694)', () => {
+	const executionId = 'uexec-01234567-89ab-4cde-89ab-cdef01234567';
+	assert.equal(routeHash({ name: 'exec-detail', executionId }), `#/executions/${executionId}`);
+	const parsed = parsePageRoute(`#/executions/${executionId}`);
+	assert.equal(parsed.name, 'exec-detail');
+	assert.equal(parsed.executionId, executionId);
+	assert.equal(parsed.valid, true);
+	// Trailing slash canonicalizes.
+	assert.equal(parsePageRoute(`#/executions/${executionId}/`).canonical, `#/executions/${executionId}`);
+	// Unsafe / malformed ids → runs page, never a route.
+	assert.equal(parsePageRoute('#/executions/../../account').valid, false);
+	assert.equal(parsePageRoute('#/executions/uexec-not-a-uuid').valid, false);
+	assert.equal(parsePageRoute('#/executions/12345678-1234-4234-8234-123456789abc').valid, false, 'bare session id is not an execution id');
+	assert.equal(routeHash({ name: 'exec-detail', executionId: '<script>' }), '#/runs');
+});
+
 test('router navigation updates the URL and applies one route', async () => {
 	const listeners = new Map();
 	const applied = [];

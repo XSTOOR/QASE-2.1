@@ -25,11 +25,17 @@ export function lastRunByCase(sessions = []) {
 /**
  * Human status for a case given its last session:
  * Passed / Failed / Running / Not run.
- * Heuristic (no server verdict field exists): a finished QA run with recorded
- * findings counts as Failed; finished with none as Passed; anything still
- * live as Running; no session at all as Not run.
+ * UCB-10 (#24469): the server now stamps the REAL execution outcome on the
+ * case record (`lastExecution.executionStatus`, unified vocabulary) — when
+ * present it wins. Otherwise the legacy heuristic applies: a finished QA run
+ * with recorded findings counts as Failed; finished with none as Passed;
+ * anything still live as Running; no session at all as Not run.
  */
 export function caseStatus(testCase, lastRun) {
+	const stamped = String(testCase?.lastExecution?.executionStatus ?? '');
+	if (['Passed', 'Failed', 'Blocked', 'Inconclusive', 'Requires Revalidation', 'Skipped'].includes(stamped)) {
+		return stamped === 'Requires Revalidation' ? 'Inconclusive' : stamped;
+	}
 	if (!lastRun) return 'Not run';
 	const status = String(lastRun.status ?? '').toLowerCase();
 	if (['running', 'queued', 'starting', 'awaiting_input', 'resuming'].includes(status)) return 'Running';

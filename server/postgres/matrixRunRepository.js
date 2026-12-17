@@ -7,7 +7,8 @@
 import { randomUUID } from 'node:crypto';
 
 const RUN_COLUMNS = ['title', 'target_url', 'status', 'defaults_used', 'defaults_snapshot',
-	'requested_profiles', 'requested_browsers', 'item_count', 'owner_user_id', 'started_at', 'finished_at'];
+	'requested_profiles', 'requested_browsers', 'item_count', 'owner_user_id', 'started_at', 'finished_at',
+	'dom_module_selection', 'network_runtime_selection', 'edge_dyn_selection', 'backend_db_selection', 'api_expectations', 'ui_consistency_selection', 'edge_dyn_run_options'];
 const ITEM_COLUMNS = ['test_case_id', 'environment_id', 'profile_id', 'platform', 'device', 'os',
 	'os_version', 'browser', 'browser_code', 'browser_version', 'device_type', 'status', 'reason',
 	'session_id', 'verdict', 'error', 'findings', 'started_at', 'finished_at', 'duration_ms',
@@ -38,6 +39,14 @@ function rowToRun(row) {
 		requestedBrowsers: row.requested_browsers ?? [],
 		itemCount: row.item_count,
 		ownerUserId: row.owner_user_id ?? null,
+		domModuleSelection: row.dom_module_selection ?? null,
+		networkRuntimeSelection: row.network_runtime_selection ?? null,
+		edgeDynSelection: row.edge_dyn_selection ?? null,
+		backendDbSelection: row.backend_db_selection ?? null,
+		uiConsistencySelection: row.ui_consistency_selection ?? null,
+		apiExpectations: row.api_expectations ?? null,
+		// Phase 09 (#24914): clamped run-level Edge Dynamic DOM options.
+		edgeDynRunOptions: row.edge_dyn_run_options ?? null,
 		createdAt: row.created_at?.toISOString?.() ?? row.created_at,
 		startedAt: row.started_at?.toISOString?.() ?? row.started_at ?? null,
 		finishedAt: row.finished_at?.toISOString?.() ?? row.finished_at ?? null,
@@ -138,7 +147,16 @@ export function createPostgresMatrixRepository(pool, { tenantContext } = {}) {
 						defaults_used: 'defaultsUsed', defaults_snapshot: 'defaultsSnapshot',
 						requested_profiles: 'requestedProfiles', requested_browsers: 'requestedBrowsers',
 						item_count: 'itemCount', owner_user_id: 'ownerUserId',
-						started_at: 'startedAt', finished_at: 'finishedAt'
+						started_at: 'startedAt', finished_at: 'finishedAt',
+						dom_module_selection: 'domModuleSelection',
+						network_runtime_selection: 'networkRuntimeSelection',
+						edge_dyn_selection: 'edgeDynSelection',
+						backend_db_selection: 'backendDbSelection',
+						api_expectations: 'apiExpectations',
+						ui_consistency_selection: 'uiConsistencySelection',
+						// Phase 09 (#24914): clamped run-level Edge Dynamic DOM
+						// options (jsonb object; NULL = engine defaults).
+						edge_dyn_run_options: 'edgeDynRunOptions'
 					}[column];
 					cols.push(column);
 					values.push(record[field] ?? null);

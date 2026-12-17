@@ -1,0 +1,40 @@
+/* Edge Phase 06 (#24484): CSS & Layout Analysis view.
+   Mirrors edgeDomInspectionView.css conventions (BEM-ish elv- prefix,
+   status chips, table + details/summary, honest empty states). */
+
+.elv-root { display: flex; flex-direction: column; gap: 0.75rem; padding: 0.75rem 0; }
+
+.elv-notice { font-size: 0.85rem; padding: 0.4rem 0.6rem; border-radius: 6px; border: 1px solid var(--border, #d7dce1); }
+.elv-notice[data-tone="fail"] { border-color: #e0b4b4; background: #fff6f6; color: #8a2020; }
+.elv-notice[data-tone="ok"] { border-color: #b4d9b4; background: #f4fff4; color: #2a6a2a; }
+.elv-notice[data-tone="neutral"] { background: #f7f8f9; }
+
+.elv-controls { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.elv-controls select { min-width: 16rem; }
+
+.elv-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+.elv-table th, .elv-table td { text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--border, #e4e7ea); vertical-align: top; }
+.elv-empty { color: #6a7178; font-size: 0.85rem; padding: 0.5rem 0; }
+
+.elv-detail { border: 1px solid var(--border, #d7dce1); border-radius: 8px; padding: 0.75rem; display: flex; flex-direction: column; gap: 0.6rem; }
+.elv-detail h4 { margin: 0; }
+.elv-meta { font-size: 0.8rem; color: #5a626a; margin: 0; }
+
+.elv-section { border-top: 1px dashed var(--border, #e4e7ea); padding-top: 0.5rem; }
+.elv-section h5 { margin: 0 0 0.25rem; font-size: 0.85rem; }
+.elv-line { margin: 0.1rem 0; font-size: 0.8rem; }
+.elv-list { margin: 0.2rem 0 0 1rem; padding: 0; font-size: 0.8rem; list-style: disc; }
+
+.elv-finding { border: 1px solid var(--border, #e4e7ea); border-radius: 6px; margin: 0.3rem 0; font-size: 0.82rem; }
+.elv-finding summary { cursor: pointer; padding: 0.35rem 0.5rem; }
+.elv-finding-body { padding: 0.4rem 0.6rem 0.5rem; border-top: 1px solid var(--border, #eef0f2); display: flex; flex-direction: column; gap: 0.3rem; }
+.elv-finding-line { margin: 0; }
+.elv-css { display: grid; grid-template-columns: auto 1fr; gap: 0 0.75rem; margin: 0; font-size: 0.78rem; }
+.elv-css dt { color: #5a626a; }
+.elv-css dd { margin: 0; }
+
+.elv-shot { margin: 0.25rem 0; }
+.elv-shot img { max-width: 320px; max-height: 200px; border: 1px solid var(--border, #d7dce1); border-radius: 4px; display: block; }
+.elv-shot figcaption { font-size: 0.75rem; color: #6a7178; margin-top: 0.15rem; }
+
+.elv-pager { display: flex; gap: 0.5rem; align-items: center; font-size: 0.8rem; }

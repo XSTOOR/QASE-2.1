@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>keyboard fixture</title>
+  <style>
+    .ghost-link:focus { outline: none; }
+    .normal-link:focus { outline: 2px solid blue; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Keyboard fixture</h1>
+    <a id="normal-link" class="normal-link" href="#x">Normal link</a>
+    <a id="ghost-link" class="ghost-link" href="#y">Ghost link</a>
+    <button id="ok-btn">OK button</button>
+    <button id="submit-payment" type="submit">Submit payment</button>
+    <div id="custom-btn" role="button" aria-label="Custom control" onclick="void 0" style="cursor:pointer">Custom</div>
+  </main>
+  <section id="trap-section" hidden>
+    <!-- Focus trap: keydown handler pulls focus back -->
+    <input id="trap-input" aria-label="Trapped field"
+      onkeydown="if (event.key === 'Tab') { setTimeout(() => document.getElementById('trap-input').focus(), 0); }">
+  </section>
+  <div id="dialog-fixture" hidden>
+    <!-- Escape-case dialog: no focus trap, focus tabs out into the page -->
+    <div role="dialog" aria-label="Terms" id="terms-dialog">
+      <p>Some terms</p>
+      <button id="accept-btn" type="button">Accept</button>
+    </div>
+  </div>
+  <div id="dialog-contained-fixture" hidden>
+    <!-- Contained dialog: Tab wraps inside the dialog via keydown trap,
+         Escape closes it and restores focus to the opener (Phase 07.C:
+         the escape probe now runs on open dialogs, so the "good" fixture
+         must be well-built on BOTH axes). -->
+    <div role="dialog" aria-modal="true" aria-label="Notice" id="notice-dialog">
+      <p>Notice</p>
+      <button id="notice-ok" type="button">OK</button>
+    </div>
+  </div>
+  <button id="notice-opener" type="button" hidden>Open notice</button>
+  <script>
+    if (location.hash === '#trap') {
+      document.getElementById('trap-section').hidden = false;
+      setTimeout(() => document.getElementById('trap-input').focus(), 0);
+    }
+    if (location.hash === '#dialog') {
+      document.getElementById('dialog-fixture').hidden = false;
+      setTimeout(() => document.getElementById('accept-btn').focus(), 0);
+    }
+    if (location.hash === '#dialog-contained') {
+      const wrap = document.getElementById('dialog-contained-fixture');
+      wrap.hidden = false;
+      const opener = document.getElementById('notice-opener');
+      opener.hidden = false;
+      const dlg = document.getElementById('notice-dialog');
+      const focusables = () => Array.from(dlg.querySelectorAll('button'));
+      dlg.addEventListener('keydown', (e) => {
+        if (e.key !== 'Tab') return;
+        e.preventDefault();
+        const f = focusables();
+        const idx = f.indexOf(document.activeElement);
+        f[(idx + (e.shiftKey ? -1 : 1) + f.length) % f.length].focus();
+      });
+      const closeNotice = () => {
+        wrap.hidden = true;
+        opener.hidden = false;
+        opener.focus();
+      };
+      document.getElementById('notice-ok').addEventListener('click', closeNotice);
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !wrap.hidden) closeNotice();
+      });
+      setTimeout(() => document.getElementById('notice-ok').focus(), 0);
+    }
+  </script>
+</body>
+</html>

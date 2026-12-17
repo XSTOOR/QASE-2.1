@@ -164,7 +164,10 @@ async function verifyDefaultLaunch(t, rehearsal, { outage = false } = {}) {
 	page.setDefaultTimeout(20000);
 	const run = await launch(page, runtime.base, target + (rehearsal ? '/about-first' : '/'));
 	const qa = run.report.qaEngine;
-	assert.equal(run.selectedTests.length, 8);
+	// The default launch selects every available standard test in the catalog.
+	// The catalog grew to 9 when the Microsoft Edge interaction check landed
+	// (ca308a4); the count follows the catalog, not a hard-coded list.
+	assert.equal(run.selectedTests.length, 9);
 	assert.deepEqual(qa.selectedCoverage.map(item => item.id), run.selectedTests);
 	if (outage) {
 		assert.equal(run.report.verdict, 'partial');
@@ -360,7 +363,7 @@ test('normal QA launcher routes navigation to JEV and links the observed destina
 		if (path === '/wrong') assert.ok(!events.includes('GET /help'));
 		assert.equal(run.findings.length, path === '/wrong' ? 1 : 0);
 		assert.equal(run.report.covered.length, expectedState === 'inconclusive' ? 0 : 1);
-		assert.equal(run.report.verdict, { failed: 'fail', passed: 'pass', inconclusive: 'partial' }[expectedState]);
+		assert.equal(run.report.verdict, { failed: 'fail', passed: 'pass', inconclusive: 'partial' }[expectedState], JSON.stringify({path,notCovered:run.report.notCovered,gate:qa.gate, limitations:qa.limitations}));
 		const capability = qa.capabilityMatrix.find(item => item.id === 'navigation');
 		assert.equal(capability.state, expectedState);
 		assert.equal(qa.capabilityMatrix.filter(item => item.state === 'passed').length, path === '/right' ? 1 : 0);

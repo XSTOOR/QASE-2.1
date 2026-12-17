@@ -145,12 +145,47 @@ test('postgres mode awaits migrations and service loading before becoming availa
 			calls.push('repository:create');
 			return repository;
 		},
+		createPhaseExecutionRepository() {
+			calls.push('phase-execution-repository:create');
+			return {
+				backend: 'postgres',
+				async list() { return []; },
+				async get() { return null; },
+				async update() { return null; },
+				async appendHistory() { return null; },
+				async insertExecution() { return null; },
+				async getExecution() { return null; },
+				async listExecutions() { return []; },
+				async seedFromCatalog() {}
+			};
+		},
+		createEdgePhaseExecutionRepository() {
+			calls.push('edge-phase-execution-repository:create');
+			return {
+				backend: 'postgres',
+				async list() { return []; },
+				async get() { return null; },
+				async update() { return null; },
+				async appendHistory() { return null; },
+				async insertExecution() { return null; },
+				async getExecution() { return null; },
+				async listExecutions() { return []; },
+				async seedFromCatalog() {}
+			};
+		},
 		createPostgresServices(options) {
 			assert.equal(options.repository, repository);
 			assert.ok(options.tenantContext);
 			calls.push('services:create');
 			return services;
 		},
+		// DAE F1/F5/F7/F10/F11: the postgres-path repositories are injected
+		// here because this test's pool is a stub without connect().
+		createPageInventoryRepository: () => ({}),
+		createRecordingRepository: () => ({}),
+		createSecurityGrantRepository: () => ({}),
+		createUnifiedExecutionRepository: () => ({}),
+		createPlanVersionRepository: () => ({}),
 		createEnvironmentRepository(receivedPool, options) {
 			assert.equal(receivedPool, pool);
 			assert.ok(options.tenantContext);
@@ -189,6 +224,7 @@ test('postgres mode awaits migrations and service loading before becoming availa
 		'pool:create', 'migrate:start', 'migrate:done',
 		'repository:create', 'services:create', 'services:load:start'
 	]);
+	void 'phase-execution-repository is created after service load (asserted in the settled list below)';
 
 	load.resolve();
 	const result = await creation;
@@ -202,7 +238,8 @@ test('postgres mode awaits migrations and service loading before becoming availa
 		'pool:create', 'migrate:start', 'migrate:done',
 		'repository:create', 'services:create', 'services:load:start', 'services:load:done',
 		'device-catalog:create', 'device-catalog:seed',
-		'environment-repository:create', 'environment-repository:seed'
+		'environment-repository:create', 'environment-repository:seed',
+		'phase-execution-repository:create', 'edge-phase-execution-repository:create'
 	]);
 });
 
@@ -268,6 +305,28 @@ test('distributed API mode wires Redis, encrypted secrets, queue, and remote age
 		},
 		pool,
 		createRepository: () => repository,
+		createPhaseExecutionRepository: () => ({
+			backend: 'postgres',
+			async list() { return []; },
+			async get() { return null; },
+			async update() { return null; },
+			async insertExecution() { return null; },
+			async getExecution() { return null; },
+			async listExecutions() { return []; },
+			async appendExecutionStep() { return null; },
+			async finalizeExecution() { return null; }
+		}),
+		createEdgePhaseExecutionRepository: () => ({
+			backend: 'postgres',
+			async list() { return []; },
+			async get() { return null; },
+			async update() { return null; },
+			async insertExecution() { return null; },
+			async getExecution() { return null; },
+			async listExecutions() { return []; },
+			async appendExecutionStep() { return null; },
+			async finalizeExecution() { return null; }
+		}),
 		createEventTransport: () => eventTransport,
 		createCredentialVault: () => credentialVault,
 		createPostgresServices: options => {
@@ -276,6 +335,13 @@ test('distributed API mode wires Redis, encrypted secrets, queue, and remote age
 			assert.equal(options.recoverActiveRuns, false);
 			return services;
 		},
+		// DAE F1/F5/F7/F10/F11/Part-17: stub the postgres-path repositories
+		// (this test's pool has no connect()).
+		createPageInventoryRepository: () => ({}),
+		createRecordingRepository: () => ({}),
+		createSecurityGrantRepository: () => ({}),
+		createUnifiedExecutionRepository: () => ({}),
+		createPlanVersionRepository: () => ({}),
 		createExecutionQueue: options => { assert.equal(options.pool, pool); return executionQueue; },
 		createDistributedAgent: options => {
 			assert.equal(options.queue, executionQueue);

@@ -30,7 +30,11 @@ const execFileAsync = promisify(execFile);
  * Chromium-family and launch through Playwright's chromium engine via
  * executablePath — genuinely that brand's binary, genuinely executing.
  */
-const LOCAL_BROWSERS_ROOT = '/workspace/.local-browsers';
+// Registry root. Env-overridable (P14-3 #25130) so the production image,
+// whose app root is /app, can mount the browser volume at any path — e.g.
+// QASE_LOCAL_BROWSERS_ROOT=/app/.local-browsers. Default keeps the
+// workspace path used by dev and all existing callers.
+const LOCAL_BROWSERS_ROOT = process.env.QASE_LOCAL_BROWSERS_ROOT || '/workspace/.local-browsers';
 
 // The same brands installed on a Mac or a Windows machine (local development
 // and self-hosted runners), plus an explicit override per brand:

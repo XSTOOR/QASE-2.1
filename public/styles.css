@@ -2094,6 +2094,56 @@ a {
   padding: 2px 0;
 }
 
+/* Phase 13.1: DOM module dependency hints & warning state */
+.qa-dom-dep {
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+
+#qa-dom-dep-note {
+  color: var(--text-secondary);
+  display: block;
+  padding-top: 2px;
+}
+
+#qa-dom-dep-note.qa-dom-dep-warning {
+  color: var(--danger, #d33);
+}
+
+/* Phase 13.2: DOM Engine module status card */
+.qe-dom-modules {
+  display: grid;
+  gap: 6px;
+}
+
+.qe-dom-module {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid rgba(127, 127, 127, 0.12);
+}
+
+.qe-dom-module:last-child {
+  border-bottom: none;
+}
+
+.qe-dom-module small {
+  color: var(--text-secondary);
+}
+
+.qe-dom-module-reason {
+  flex-basis: 100%;
+  font-style: italic;
+}
+
+.qe-dom-modules-note {
+  color: var(--text-secondary);
+  font-size: 12px;
+  margin: 0 0 8px;
+}
+
 .scope-browser-row {
   display: flex;
   align-items: center;
@@ -2698,7 +2748,76 @@ a {
   white-space: nowrap;
 }
 
+/* Phase 2.3 (#24825): structured activity meta line — scope, page section,
+ * current URL, check id, expected→actual, execution status. Renders only
+ * when the activity record carries structured fields. */
+.act-meta {
+  margin-top: 3px;
+  overflow: hidden;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Phase 2.3 (#24825): the run-id traceability chip on structured
+ * activities (Activity ↔ Plan ↔ Results share one run id). Row 2 of the
+ * third column — below the timestamp, never overlapping it. */
+.act-runid {
+  grid-column: 3;
+  grid-row: 2;
+  justify-self: end;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  max-width: 120px;
+  color: var(--text-faint);
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 9px;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  white-space: nowrap;
+}
+
+/* Dec-15 (#24837): recorded tool chip on each activity + the feed's JEV
+   execution line (routing record). Narrow-viewport safe: wraps instead of
+   overflowing. */
+.act-tool {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  margin-top: 3px;
+  padding: 1px 7px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.25));
+  border-radius: 999px;
+  color: var(--text-faint);
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 10px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.act-jev-status {
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.25));
+  border-radius: 8px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+/* Phase 2.3 (#24825): explicit grid placement keeps the timestamp top-right
+ * (row 1 of column 3); the run-id chip renders in row 2 below it. */
 .act-time {
+  grid-column: 3;
+  grid-row: 1;
+  justify-self: end;
   padding-top: 1px;
   color: var(--text-faint);
   font-family: "SFMono-Regular", Consolas, monospace;
@@ -2972,6 +3091,13 @@ a {
   padding-left: 20px;
 }
 
+/* Phase 5.3 (#24907): reproduction steps with long unbroken URLs (login
+   redirects, token probes) overflow the finding body on narrow screens —
+   same wrap rule as the dd cells. */
+.finding li {
+  overflow-wrap: anywhere;
+}
+
 .finding li + li {
   margin-top: 5px;
 }
@@ -2995,6 +3121,19 @@ a {
 .finding dd {
   margin: 0;
   color: var(--text-secondary);
+}
+
+/* Phase 5.3 (#24907): unbreakable content inside finding bodies —
+   long URLs, base64-ish secret fragments and AWS key ids in Expected/
+   Actual rows — used to clip (.finding-body scrollWidth > clientWidth) on
+   390px phones because dd inherited no wrapping rule. finding-meta already
+   had overflow-wrap: anywhere; the dd and the nav diagnostics value cells
+   now get the same treatment, so the text wraps instead of overflowing. */
+.finding dd,
+.nav-destination-diagnostics dd,
+.finding .finding-actual,
+.finding .finding-expected {
+  overflow-wrap: anywhere;
 }
 
 .finding-actions {
@@ -13091,7 +13230,7 @@ dialog:not([open]) { display: none !important; }
 .qa-matrix-category-chip.is-active {
   border-color: var(--accent, #8b5cf6);
   color: var(--text, #e6e6e6);
-  background: color-mix(in srgb, var(--accent, #8b5cf6) 12%, transparent);
+  background: rgba(5, 10, 25, 0.107); background: color-mix(in srgb, var(--accent, #8b5cf6) 12%, transparent);
   font-weight: 600;
 }
 
@@ -13131,12 +13270,12 @@ dialog:not([open]) { display: none !important; }
 }
 
 .qa-matrix-popular-chip:hover {
-  border-color: color-mix(in srgb, var(--accent, #8b5cf6) 50%, transparent);
+  border-color: rgba(16, 31, 77, 0.333); border-color: color-mix(in srgb, var(--accent, #8b5cf6) 50%, transparent);
 }
 
 .qa-matrix-popular-chip.is-selected {
   border-color: var(--accent, #8b5cf6);
-  background: color-mix(in srgb, var(--accent, #8b5cf6) 14%, transparent);
+  background: rgba(6, 11, 28, 0.123); background: color-mix(in srgb, var(--accent, #8b5cf6) 14%, transparent);
   font-weight: 600;
 }
 
@@ -13202,7 +13341,7 @@ dialog:not([open]) { display: none !important; }
 .qa-matrix-mode-btn.is-active {
   border-color: var(--accent, #8b5cf6);
   color: var(--text, #e6e6e6);
-  background: color-mix(in srgb, var(--accent, #8b5cf6) 12%, transparent);
+  background: rgba(5, 10, 25, 0.107); background: color-mix(in srgb, var(--accent, #8b5cf6) 12%, transparent);
   font-weight: 600;
 }
 
@@ -13217,9 +13356,9 @@ dialog:not([open]) { display: none !important; }
   align-items: center;
   gap: 4px;
   padding: 2px 7px;
-  border: 1px solid color-mix(in srgb, var(--accent, #8b5cf6) 45%, transparent);
+  border: 1px solid rgba(15, 29, 72, 0.31); border: 1px solid color-mix(in srgb, var(--accent, #8b5cf6) 45%, transparent);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--accent, #8b5cf6) 10%, transparent);
+  background: rgba(4, 8, 21, 0.091); background: color-mix(in srgb, var(--accent, #8b5cf6) 10%, transparent);
   color: var(--text, #e6e6e6);
   font-size: 11px;
   font-weight: 600;
@@ -13231,14 +13370,14 @@ dialog:not([open]) { display: none !important; }
 
 .qa-matrix-assignment-chip.is-missing {
   border-color: var(--warn-border, #d97706);
-  background: color-mix(in srgb, #d97706 12%, transparent);
+  background: rgba(23, 13, 1, 0.107); background: color-mix(in srgb, #d97706 12%, transparent);
   color: var(--warn-text, #f5b544);
 }
 
 /* #16043 — the ACTIVE browser card: the device list picks for THIS one. */
 .qa-matrix-browser-card.is-active {
   border-color: var(--accent, #8b5cf6);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #8b5cf6) 35%, transparent);
+  box-shadow: 0 0 0 2px rgba(13, 24, 60, 0.259); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #8b5cf6) 35%, transparent);
 }
 
 /* #16043 — picker hint above the device list in per-browser mode. */
@@ -13256,7 +13395,7 @@ dialog:not([open]) { display: none !important; }
 
 /* #16043 — assigned device row (the active browser's device). */
 .qa-matrix-device-row.is-assigned {
-  border-color: color-mix(in srgb, var(--accent, #8b5cf6) 55%, transparent);
+  border-color: rgba(17, 33, 82, 0.355); border-color: color-mix(in srgb, var(--accent, #8b5cf6) 55%, transparent);
 }
 
 .qa-matrix-browser-card {
@@ -13286,7 +13425,7 @@ dialog:not([open]) { display: none !important; }
 .qa-matrix-browser-card.is-selected {
   border-color: var(--accent, #4c8dff);
   box-shadow: inset 0 0 0 1px var(--accent, #4c8dff);
-  background: color-mix(in srgb, var(--accent, #4c8dff) 8%, transparent);
+  background: rgba(4, 7, 17, 0.074); background: color-mix(in srgb, var(--accent, #4c8dff) 8%, transparent);
 }
 
 .qa-matrix-browser-card.is-unavailable {
@@ -13391,7 +13530,7 @@ dialog:not([open]) { display: none !important; }
 .qa-matrix-platform-tab.is-active {
   border-color: var(--accent, #4c8dff);
   color: var(--accent, #4c8dff);
-  background: color-mix(in srgb, var(--accent, #4c8dff) 8%, transparent);
+  background: rgba(4, 7, 17, 0.074); background: color-mix(in srgb, var(--accent, #4c8dff) 8%, transparent);
 }
 
 .qa-matrix-platform-tab:focus-visible {
@@ -13430,7 +13569,7 @@ dialog:not([open]) { display: none !important; }
 
 .qa-matrix-device-row.is-selected {
   border-color: var(--accent, #4c8dff);
-  background: color-mix(in srgb, var(--accent, #4c8dff) 8%, transparent);
+  background: rgba(4, 7, 17, 0.074); background: color-mix(in srgb, var(--accent, #4c8dff) 8%, transparent);
 }
 
 .qa-matrix-device-row.is-unavailable {
@@ -13480,7 +13619,7 @@ dialog:not([open]) { display: none !important; }
 
 /* The card is informational. Only the labelled button and browser checkboxes
    are interactive, preventing metadata clicks from changing run coverage. */
-.qa-matrix-device.is-scoped { box-shadow: inset 2px 0 0 var(--accent, #4c8dff); background: color-mix(in srgb, var(--accent, #4c8dff) 6%, transparent); }
+.qa-matrix-device.is-scoped { box-shadow: inset 2px 0 0 var(--accent, #4c8dff); background: rgba(3, 5, 13, 0.057); background: color-mix(in srgb, var(--accent, #4c8dff) 6%, transparent); }
 
 /* #15164: brief highlight when 'Change device' jumps to the in-modal matrix. */
 .qa-matrix-flash { animation: qa-matrix-flash 1.2s ease-out; }
@@ -13885,4 +14024,122 @@ dialog:not([open]) { display: none !important; }
 	color: var(--ink-2, #5b6472);
 	background: var(--surface-2, #f4f5f7);
 	border-radius: 8px;
+}
+
+/* ── Phase 11 (#22677): DOM generation dialog + review warnings ────────── */
+.tc-gen-warnings { display:flex; flex-direction:column; gap:4px; margin:6px 0; }
+.tc-gen-warning { color:#b54708; font-size:12px; }
+.tc-risk-ack { display:inline-flex; align-items:center; gap:6px; font-size:11.5px; color:#b54708; margin-left:6px; }
+.tc-gen-cats { display:grid; grid-template-columns:repeat(2, 1fr); gap:4px 12px; margin:6px 0 12px; }
+.tc-gen-cat { font-size:12.5px; color:var(--text); display:flex; align-items:center; gap:6px; }
+.tc-gen-cat-legend { font-size:12px; color:var(--text-muted); margin-top:4px; }
+.tc-gen-status { font-size:12.5px; color:var(--text-secondary); min-height:1.2em; margin:6px 0; }
+.tc-gen-issues { display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--text-muted); max-height:180px; overflow-y:auto; }
+.tc-gen-dialog .modal-inner { max-width:560px; }
+
+/* DOM Intelligence module picker (PROMPT A §11): hidden unless the
+ * dom-intelligence scope is checked (.visible toggled from app.js). */
+.scope-dom-modules {
+	display: none;
+	flex-wrap: wrap;
+	gap: 0.35rem 1rem;
+	margin: 0.15rem 0 0.35rem 1.4rem;
+	padding-left: 0.6rem;
+	border-left: 1px solid rgba(128, 128, 128, 0.35);
+}
+.scope-dom-modules.visible { display: flex; }
+.scope-dom-modules label { font-size: 0.85rem; }
+
+/* PHASE 09 (#24368): Edge Dynamic DOM run options row — shown only when
+ * the edge-dynamic scope is checked (the [hidden] attribute is toggled
+ * from app.js). Small inline inputs; server clamps all values. */
+.scope-edge-dynamic-options {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem 1rem;
+	margin: 0.15rem 0 0.35rem 1.4rem;
+	padding: 0.45rem 0.6rem;
+	border-left: 1px solid rgba(128, 128, 128, 0.35);
+	flex-direction: column;
+}
+.scope-edge-dynamic-options[hidden] { display: none; }
+.scope-edge-dynamic-option { display: flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; }
+.scope-edge-dynamic-option label { color: var(--text-secondary); }
+.qa-edge-dynamic-input { width: 6rem; }
+@media (min-width: 640px) {
+	.scope-edge-dynamic-options { flex-direction: row; }
+}
+
+/* ---------------------------------------------------------------------------
+ * UCB-11 (#24470) · Analytics trends — sparkline cards + daily status mix.
+ * ------------------------------------------------------------------------- */
+.qa-analytics-trends { margin-top: 18px; }
+.qa-analytics-trends h4 {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin: 0 0 8px;
+}
+.qa-analytics-trends h5 {
+  font-family: var(--font-ui);
+  font-size: 12px;
+  color: var(--text-muted);
+  margin: 14px 0 6px;
+}
+.qa-analytics-trend-window { font-size: 12px; color: var(--text-muted); margin: 0 0 10px; }
+.qa-analytics-trend-empty { font-size: 12px; color: var(--text-muted); margin: 0; }
+.qa-analytics-trend-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.qa-analytics-trend-card {
+  background: var(--surface-1, var(--surface-2));
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.qa-analytics-trend-label {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.qa-analytics-trend-value {
+  font-family: var(--font-ui);
+  font-size: 18px;
+  line-height: 1.1;
+  color: var(--text);
+}
+.qa-analytics-trend-row {
+  display: grid;
+  grid-template-columns: 132px 1fr;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.qa-analytics-trend-row-label { font-size: 12px; color: var(--text-muted); }
+.qa-analytics-trend-browsers,
+.qa-analytics-trend-status-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  font-size: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.qa-analytics-trend-status-list li,
+.qa-analytics-trend-browsers li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
 }

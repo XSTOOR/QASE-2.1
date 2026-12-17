@@ -459,3 +459,38 @@ test('Phase 2: parent with zero batches reads as an honest empty aggregate (no i
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test('A2 (#22953): domModuleSelection is normalized and persisted on matrix runs', async () => {
+	const { backend, dir } = tempBackend();
+	try {
+		const matrix = createMatrixService(backend, testServices());
+		const chromeRows = fixtureEnvironments()
+			.filter((env) => env.browserCode === 'chrome');
+		const env = chromeRows[0];
+		const run = await matrix.create({
+			targetUrl: 'https://example.com',
+			configurationEnvIds: [env.envId],
+			domModuleSelection: ['layout', 'runtime', 'bogus', 'layout']
+		});
+		// Whitelisted, deduped, in order.
+		assert.deepEqual(run.domModuleSelection, ['layout', 'runtime']);
+		// Round-trips through the backend.
+		const read = await matrix.get(run.id);
+		assert.deepEqual(read.domModuleSelection, ['layout', 'runtime']);
+		// Invalid / unknown-only selections degrade to null (no narrowing).
+		const runOff = await matrix.create({
+			targetUrl: 'https://example.com',
+			configurationEnvIds: [env.envId],
+			domModuleSelection: 'garbage'
+		});
+		assert.equal(runOff.domModuleSelection, null);
+		const parent = await matrix.createParentRun({
+			targetUrl: 'https://example.com',
+			totalPlanned: 1,
+			domModuleSelection: ['snapshot']
+		});
+		assert.deepEqual(parent.domModuleSelection, ['snapshot']);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});

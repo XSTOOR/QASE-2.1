@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Phase 6 a11y fixture</title>
+</head>
+<body>
+  <header><button aria-label="Primary"></button></header>
+  <nav aria-label="Main"><a href="#a">About</a></nav>
+  <main id="main">
+    <h1>Fixture page</h1>
+    <h4>Skipped levels</h4>
+    <button></button>
+    <button>Save</button>
+    <button id="search-button" aria-label="Search"></button>
+    <img src="pic.png" alt="chart of sales by quarter">
+    <img src="deco.png" alt="">
+    <img src="logo.png">
+    <form>
+      <label for="em">Email</label>
+      <input id="em" type="text" value="jane@corp.example">
+      <input id="pw" type="password" value="hunter2">
+      <input id="nl" type="text">
+      <button type="submit">Delete account</button>
+    </form>
+    <!-- full-a11y Phase 1 (#25085) contrast + dialog fixtures -->
+    <p id="low-contrast" style="color: #777777; background-color: #999999">Faint but real text</p>
+    <p id="good-contrast" style="color: #000000; background-color: #ffffff">Solid readable text</p>
+    <div id="contrast-on-parent" style="background-color: #ffffff">
+      <p id="faint-inherited" style="color: #999999">Text over inherited white background</p>
+    </div>
+    <div id="contrast-uncertain" style="background-image: linear-gradient(to right, #ffffff, #dddddd)">
+      <p id="faint-on-gradient" style="color: #999999">Text on a gradient</p>
+    </div>
+    <div id="unnamed-dialog" role="dialog" aria-label="" style="display:block; width: 200px; height: 100px;">
+      <p>Dialog body without a name</p>
+    </div>
+    <div id="named-modal" role="dialog" aria-label="Confirm deletion" aria-modal="true" style="display:block; width: 200px; height: 100px;">
+      <button id="modal-close" aria-label="Close">X</button>
+    </div>
+  </main>
+</body>
+</html>

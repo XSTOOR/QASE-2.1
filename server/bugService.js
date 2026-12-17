@@ -23,6 +23,10 @@ const MAX_STEPS = 50;
 const STEP_MAX = 1000;
 const SEVERITIES = Object.freeze(['low', 'medium', 'high', 'critical']);
 const STATUSES = Object.freeze(['open', 'in_progress', 'resolved', 'wont_fix', 'reopened']);
+// Phase 12 (#22881): priority is SEPARATE from severity (spec §9) — the
+// urgency to FIX, not the impact evidence. 'requires-review' means evidence
+// does not yet support a priority; only a human reviewer sets the rest.
+const PRIORITIES = Object.freeze(['requires-review', 'low', 'medium', 'high', 'urgent']);
 
 /** Normalize + validate a bug payload. Returns the bug record fields. */
 export function normalizeBugInput(input = {}) {
@@ -53,6 +57,38 @@ export function normalizeBugInput(input = {}) {
 		throw new BugValidationError(`each step must be at most ${STEP_MAX} characters.`);
 	}
 	const text = (value) => (value === undefined || value === null ? null : String(value).trim() || null);
+	// Phase 12 (#22881): priority is optional and defaults to requires-review —
+	// never invented from severity.
+	let priority = input.priority === undefined || input.priority === null
+		? 'requires-review'
+		: String(input.priority).toLowerCase();
+	if (!PRIORITIES.includes(priority)) {
+		throw new BugValidationError(`priority must be one of: ${PRIORITIES.join(', ')}.`);
+	}
+	const detected = (value) => {
+		if (value === undefined || value === null || value === '') return null;
+		if (value instanceof Date) return value.toISOString();
+		const num = Number(value);
+		if (Number.isFinite(num) && num > 0 && String(value).trim() === String(num)) {
+			return new Date(num).toISOString();
+		}
+		return String(value);
+	};
+	// Occurrences: append-only history, last 50 (finding-side contract).
+	const occurrences = Array.isArray(input.occurrences)
+		? input.occurrences
+			.filter((entry) => entry && typeof entry === 'object')
+			.map((entry) => ({
+				findingId: typeof entry.findingId === 'string' ? entry.findingId.slice(0, 128) : undefined,
+				runId: typeof entry.runId === 'string' ? entry.runId.slice(0, 128) : undefined,
+				ts: entry.ts ?? undefined,
+				matchedOn: Array.isArray(entry.matchedOn)
+					? entry.matchedOn.map((key) => String(key).slice(0, 32)).filter(Boolean).slice(0, 4)
+					: undefined,
+				bugNumber: typeof entry.bugNumber === 'string' ? entry.bugNumber.slice(0, 16) : undefined
+			}))
+			.slice(-50)
+		: [];
 	return {
 		title,
 		description,
@@ -61,7 +97,24 @@ export function normalizeBugInput(input = {}) {
 		category: text(input.category),
 		expected: text(input.expected),
 		actual: text(input.actual),
-		steps
+		steps,
+		priority,
+		// Phase 12 (#22881) provenance — additive, caller-supplied only, never
+		// invented. NULL means "not set".
+		sourceModule: text(input.sourceModule),
+		defectCategory: text(input.defectCategory),
+		verificationStatus: text(input.verificationStatus),
+		duplicateRef: (input.duplicateRef && typeof input.duplicateRef === 'object')
+			? structuredClone(input.duplicateRef)
+			: null,
+		occurrences,
+		firstDetectedAt: detected(input.firstDetectedAt),
+		lastDetectedAt: detected(input.lastDetectedAt),
+		// Phase 11 B (#21821): optional finding fingerprint for cross-run
+		// duplicate matching (a bug created FROM a finding carries the
+		// finding's key so later runs recognize it). Additive: absent on
+		// hand-created bugs, matching falls back to text/selector.
+		fingerprint: text(input.fingerprint)
 	};
 }
 
@@ -87,6 +140,18 @@ function rowToBug(row) {
 		expected: row.expected ?? null,
 		actual: row.actual ?? null,
 		steps: row.steps ?? [],
+		// Phase 11 B (#21821): finding fingerprint when the bug was created
+		// from a QASE finding (cross-run dedupe key).
+		fingerprint: row.fingerprint ?? null,
+		// Phase 12 (#22881): additive provenance (migration 058 / local JSON).
+		priority: row.priority ?? 'requires-review',
+		sourceModule: row.source_module ?? row.sourceModule ?? null,
+		defectCategory: row.defect_category ?? row.defectCategory ?? null,
+		verificationStatus: row.verification_status ?? row.verificationStatus ?? null,
+		duplicateRef: row.duplicate_ref ?? row.duplicateRef ?? null,
+		occurrences: row.occurrences ?? [],
+		firstDetectedAt: row.first_detected_at ?? row.firstDetectedAt ?? null,
+		lastDetectedAt: row.last_detected_at ?? row.lastDetectedAt ?? null,
 		environmentId: row.environment_id ?? row.environmentId ?? null,
 		environmentSnapshot: row.environment_snapshot ?? row.environmentSnapshot ?? null,
 		executionLevel: row.execution_level ?? row.executionLevel ?? null,
@@ -141,6 +206,12 @@ export function createLocalBugBackend(options = {}) {
 			const status = filters.status ? String(filters.status).toLowerCase() : '';
 			const severity = filters.severity ? String(filters.severity).toLowerCase() : '';
 			const environmentId = filters.environmentId ?? '';
+			// Phase 12 (#22881): priority + fingerprint filters (additive).
+			const priority = filters.priority ? String(filters.priority).toLowerCase() : '';
+			const fingerprint = filters.fingerprint ? String(filters.fingerprint) : '';
+			// Phase 12 (#22884): linkedRunId filter — the per-run report
+			// surface lists only this run's confirmed bugs (bounded read).
+			const linkedRunId = filters.linkedRunId ? String(filters.linkedRunId) : '';
 			return [...byBugNumber.values()]
 				.filter((record) => (term
 					? `${record.bugNumber} ${record.title} ${record.category ?? ''}`.toLowerCase().includes(term)
@@ -148,6 +219,9 @@ export function createLocalBugBackend(options = {}) {
 				.filter((record) => (status ? record.status === status : true))
 				.filter((record) => (severity ? record.severity === severity : true))
 				.filter((record) => (environmentId ? record.environmentId === environmentId : true))
+				.filter((record) => (priority ? (record.priority ?? 'requires-review') === priority : true))
+				.filter((record) => (fingerprint ? record.fingerprint === fingerprint : true))
+				.filter((record) => (linkedRunId ? record.linkedRunId === linkedRunId : true))
 				.sort((left, right) => String(left.bugNumber).localeCompare(String(right.bugNumber)));
 		},
 		async get(_tenant, bugNumber) {
@@ -156,10 +230,14 @@ export function createLocalBugBackend(options = {}) {
 		},
 		async create(_tenant, input) {
 			loadFromDisk();
+			// normalizeBugInput validates + coerces everything (priority,
+			// provenance, detected-at timestamps); record fields below only
+			// add the non-normalized shapes (environment, links, evidence).
+			const normalized = normalizeBugInput(input);
 			const record = {
 				id: randomUUID(),
 				bugNumber: nextBugNumber(byBugNumber),
-				...normalizeBugInput(input),
+				...normalized,
 				environmentId: input.environmentId ?? null,
 				environmentSnapshot: input.environmentSnapshot
 					? structuredClone(input.environmentSnapshot)
@@ -168,6 +246,15 @@ export function createLocalBugBackend(options = {}) {
 				linkedRunId: input.linkedRunId ?? null,
 				linkedTestCaseId: input.linkedTestCaseId ?? null,
 				evidence: Array.isArray(input.evidence) ? structuredClone(input.evidence) : [],
+				// Phase 12 (#22881): provenance normalized by normalizeBugInput.
+				priority: input.priority ?? 'requires-review',
+				sourceModule: input.sourceModule ?? null,
+				defectCategory: input.defectCategory ?? null,
+				verificationStatus: input.verificationStatus ?? null,
+				duplicateRef: input.duplicateRef ? structuredClone(input.duplicateRef) : null,
+				occurrences: Array.isArray(input.occurrences) ? structuredClone(input.occurrences) : [],
+				firstDetectedAt: normalized.firstDetectedAt,
+				lastDetectedAt: normalized.lastDetectedAt,
 				createdAt: new Date().toISOString(),
 				updatedAt: new Date().toISOString()
 			};
@@ -187,7 +274,30 @@ export function createLocalBugBackend(options = {}) {
 				category: patch.category !== undefined ? patch.category : record.category,
 				expected: patch.expected !== undefined ? patch.expected : record.expected,
 				actual: patch.actual !== undefined ? patch.actual : record.actual,
-				steps: patch.steps !== undefined ? patch.steps : record.steps
+				steps: patch.steps !== undefined ? patch.steps : record.steps,
+				priority: patch.priority !== undefined ? patch.priority : record.priority,
+				sourceModule: patch.sourceModule !== undefined ? patch.sourceModule : record.sourceModule,
+				defectCategory: patch.defectCategory !== undefined ? patch.defectCategory : record.defectCategory,
+				verificationStatus: patch.verificationStatus !== undefined ? patch.verificationStatus : record.verificationStatus,
+				duplicateRef: patch.duplicateRef !== undefined ? patch.duplicateRef : record.duplicateRef,
+				firstDetectedAt: patch.firstDetectedAt !== undefined ? patch.firstDetectedAt : record.firstDetectedAt,
+				lastDetectedAt: patch.lastDetectedAt !== undefined ? patch.lastDetectedAt : record.lastDetectedAt,
+				// Occurrences are APPEND-ONLY: a PATCH that would SHRINK the
+				// history throws (postgres backend does the same — harmonized
+				// contract, fail-closed, never silent).
+				occurrences: patch.occurrences !== undefined
+					? (() => {
+						if (!Array.isArray(patch.occurrences) || patch.occurrences.length < (record.occurrences?.length ?? 0)) {
+							throw new Error('Bug occurrences are append-only — a PATCH may not shrink the occurrence history.');
+						}
+						return patch.occurrences;
+					})()
+					: record.occurrences,
+				// Phase 11 B (#21821): the finding fingerprint is part of the
+				// record, not the editable payload — preserve it on update
+				// (the dedupe key must survive status changes; a PATCH that
+				// never mentions fingerprint cannot erase it).
+				fingerprint: patch.fingerprint !== undefined ? patch.fingerprint : record.fingerprint
 			});
 			Object.assign(record, merged);
 			record.updatedAt = new Date().toISOString();
@@ -199,6 +309,28 @@ export function createLocalBugBackend(options = {}) {
 			const record = byBugNumber.get(String(bugNumber));
 			if (!record) return null;
 			byBugNumber.delete(String(bugNumber));
+			persistNow();
+			return record;
+		},
+		/**
+		 * Phase 12 (#22881): append ONE occurrence to the bug's history —
+		 * status/severity/priority/assignment untouched (pure append). Best
+		 * known contract mirror of localServices linkOccurrence on findings.
+		 */
+		async appendOccurrence(_tenant, bugNumber, occurrence) {
+			loadFromDisk();
+			const record = byBugNumber.get(String(bugNumber));
+			if (!record) return null;
+			record.occurrences = [...(Array.isArray(record.occurrences) ? record.occurrences : []), occurrence].slice(-50);
+			const ts = occurrence?.ts;
+			if (ts) {
+				const iso = ts instanceof Date ? ts.toISOString()
+					: (Number.isFinite(Number(ts)) && String(ts).trim() === String(Number(ts)))
+						? new Date(Number(ts)).toISOString()
+						: String(ts);
+				record.lastDetectedAt = iso;
+			}
+			record.updatedAt = new Date().toISOString();
 			persistNow();
 			return record;
 		}
@@ -257,18 +389,39 @@ export function createBugService(backend, options = {}) {
 					input = { ...input, environmentSnapshot: normalized.environmentSnapshot };
 				}
 			}
-			const enriched = await associateFromRun({ ...normalized, ...input });
+			// Provenance keys survive the input spread: normalized already
+			// validated/defaults them; a caller's undefined would clobber them.
+			const enrichedInput = { ...normalized, ...input };
+			for (const key of ['priority', 'sourceModule', 'defectCategory', 'verificationStatus', 'duplicateRef', 'occurrences', 'firstDetectedAt', 'lastDetectedAt']) {
+				if (enrichedInput[key] === undefined) enrichedInput[key] = normalized[key];
+			}
+			const enriched = await associateFromRun(enrichedInput);
 			return rowToBug(await backend.create(withTenant(), enriched));
 		},
 		async update(bugNumber, patch = {}) {
 			const existing = await backend.get(withTenant(), bugNumber);
 			if (!existing) return null;
+			// Facade-level priority validation: invalid values must surface as
+			// 422 QASE_BUG_INVALID on BOTH backends (postgres would otherwise
+			// hit the SQL CHECK and 500).
+			if (patch.priority !== undefined && patch.priority !== null) {
+				normalizeBugInput({ title: 'priority-check', priority: patch.priority });
+			}
 			return rowToBug(await backend.update(withTenant(), bugNumber, patch));
 		},
 		async remove(bugNumber) {
 			return rowToBug(await backend.remove(withTenant(), bugNumber));
 		},
+		/**
+		 * Phase 12 (#22881): append an occurrence to a bug (append-only —
+		 * never overwrites status/severity/priority/assignment, spec §7).
+		 */
+		async appendOccurrence(bugNumber, occurrence) {
+			return rowToBug(await backend.appendOccurrence(withTenant(), bugNumber, occurrence));
+		},
 		SEVERITIES,
-		STATUSES
+		STATUSES,
+		// Phase 12 (#22881): priority ladder, separate from severity.
+		PRIORITIES
 	};
 }

@@ -1,0 +1,29 @@
+# P14-3 (#25130) — PersistentVolumeClaim for the real Microsoft Edge binary.
+#
+# Holds the extracted microsoft-edge-stable .deb tree (opt/microsoft/msedge/
+# microsoft-edge and its shared libraries), populated ONCE per cluster by the
+# operator following docs/edge-deployment/installation.md. Mounted read-only
+# into the qase-worker pods at /app/.local-browsers (see base/qase.yaml).
+#
+# Notes:
+# - Read-only mount is intentional: the app never writes browser binaries.
+# - ReadWriteMany is used because worker pods run with replicas ≥ 2; on a
+#   single-node cluster ReadWriteOnce also works.
+# - If an operator prefers not to run Edge at all, simply do not create this
+#   PVC (and remove the volume/volumeMount + QASE_EDGE_ENABLED from the
+#   worker) — the Edge layer degrades honestly to edge_not_available.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qase-local-browsers
+  namespace: qase
+spec:
+  accessModes:
+    - ReadWriteMany
+  # Replace with the cluster's durable shared-filesystem storage class.
+  storageClassName: replace-with-rwx-storage-class
+  resources:
+    requests:
+      # The extracted Edge tree is roughly 700 MB; 5 Gi leaves headroom for
+      # upgrades (old version retained until the new one is validated).
+      storage: 5Gi

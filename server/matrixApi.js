@@ -15,6 +15,7 @@ import { compareBrowsers } from './qa/crossBrowser.js';
 
 import { MatrixValidationError } from './matrixService.js';
 import { TestCaseValidationError } from './testCaseService.js';
+import { UI_CONSISTENCY_SCOPE_VALUE } from '../public/qaScopeCatalog.js';
 
 export function createMatrixRoutes({ matrix, orchestrator, bugs, onError, events, loadSession }) {
 	return (app) => {
@@ -32,7 +33,33 @@ export function createMatrixRoutes({ matrix, orchestrator, bugs, onError, events
 		});
 		app.post('/api/matrix-runs', async (request, response) => {
 			try {
-				const record = await matrix.create(request.body, { ownerUserId: request.auth?.userId ?? null });
+				// UCB-10 (#24469): same admission gate as the single-run routes —
+				// explicit apiExpectations require the deployment flag, the
+				// network-runtime scope, and (when narrowed) the
+				// api-response-validation subcategory. The store backstops shape,
+				// but the gate belongs at the route like /api/sessions does.
+				if (request.body?.apiExpectations !== undefined && request.body?.apiExpectations !== null) {
+					const { admitApiExpectations } = await import('./qa/apiExpectations.js');
+					const admission = admitApiExpectations({
+						expectations: request.body.apiExpectations,
+						scopeSelected: Array.isArray(request.body?.scopeSelection) && request.body.scopeSelection.includes('network-runtime'),
+						subcategorySelection: Array.isArray(request.body?.networkRuntimeSelection) ? request.body.networkRuntimeSelection : undefined,
+					});
+					if (!admission.ok) {
+						response.status(422).json({ error: admission.error });
+						return;
+					}
+				}
+				// UIC-01 (#24543): same admission gate as the single-run
+				// routes — the cross-page-consistency scope (or any explicit
+				// uiConsistencySelection) requires QASE_UI_CONSISTENCY_VALIDATION.
+				const uiConsistencyCategorySelected = (Array.isArray(request.body?.scopeSelection) && request.body.scopeSelection.includes(UI_CONSISTENCY_SCOPE_VALUE))
+					|| request.body?.uiConsistencySelection !== undefined;
+				if (uiConsistencyCategorySelected && process.env.QASE_UI_CONSISTENCY_VALIDATION !== 'true') {
+					response.status(422).json({ error: 'Cross-Page UI Consistency validation is not enabled on this deployment (QASE_UI_CONSISTENCY_VALIDATION). Ask the operator to enable it before selecting the cross-page-consistency scope.' });
+					return;
+				}
+				const record = await matrix.create(request.body, { ownerUserId: request.auth?.userId ?? null, role:request.auth?.role });
 				if (request.body?.start !== false && orchestrator) {
 					const started = orchestrator.start(record.id);
 					if (!started.ok) {

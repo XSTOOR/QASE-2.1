@@ -58,6 +58,10 @@ export function createOperationalControls(options = {}) {
 		throw new TypeError('mutationPrefixes must contain absolute path prefixes ending in /.');
 	}
 	const now = options.now ?? (() => process.hrtime.bigint());
+	// Phase 14 P14-6 (#25133): injectable in-app resource metric suppliers.
+	// Each is OPTIONAL — a missing supplier emits no line (honest absence),
+	// and a throwing supplier is contained (metrics render must never 500).
+	const resourceMetrics = options.resourceMetrics ?? null;
 	const logger = options.logger;
 	if (logger !== undefined && typeof logger?.info !== 'function') throw new TypeError('Operational logger is invalid.');
 	const startedAt = options.startedAt ?? Date.now();
@@ -195,7 +199,53 @@ export function createOperationalControls(options = {}) {
 				`qase_execution_expired_leases ${finite(stats.expiredLeases)}`
 			);
 		}
+
+		// Phase 14 P14-6 (#25133): in-app resource metrics — measured from
+		// THIS process at render time, never estimated. Unmeasurable values
+		// are reported as 0 via finite() only when the supplier says so;
+		// absent suppliers emit no line (no fabricated zero).
+		lines.push(
+			'# HELP qase_process_cpu_seconds_total Total user+system CPU seconds consumed by the process.',
+			'# TYPE qase_process_cpu_seconds_total counter'
+		);
+		const usage = process.cpuUsage();
+		lines.push(`qase_process_cpu_seconds_total ${((usage.user + usage.system) / 1e6).toFixed(3)}`);
+		if (resourceMetrics?.activeBrowserSessions !== undefined) {
+			const sessions = safeMetricValue(resourceMetrics.activeBrowserSessions);
+			if (sessions !== undefined) lines.push(
+				'# HELP qase_active_browser_sessions Live browser sessions across engines.',
+				'# TYPE qase_active_browser_sessions gauge',
+				`qase_active_browser_sessions ${finite(sessions)}`
+			);
+		}
+		if (resourceMetrics?.failedCleanups !== undefined) {
+			const failed = safeMetricValue(resourceMetrics.failedCleanups);
+			if (failed !== undefined) lines.push(
+				'# HELP qase_failed_cleanup_total Browser teardowns that left live processes behind (honest count, never fabricated).',
+				'# TYPE qase_failed_cleanup_total counter',
+				`qase_failed_cleanup_total ${finite(failed)}`
+			);
+		}
+		if (resourceMetrics?.edgeAvailability !== undefined) {
+			const edge = safeMetricValue(resourceMetrics.edgeAvailability);
+			if (edge !== undefined) lines.push(
+				'# HELP qase_edge_available Whether a real Microsoft Edge binary resolves on this host (1) or not (0).',
+				'# TYPE qase_edge_available gauge',
+				`qase_edge_available ${edge?.available === true ? 1 : 0}`
+			);
+		}
 		return `${lines.join('\n')}\n`;
+	}
+
+	/** P14-6: contain supplier failures — a throwing supplier means the
+	 *  metric is unmeasurable this render; emit no line, never a fabricated
+	 *  zero, and never a 500. */
+	function safeMetricValue(supplier) {
+		try {
+			return supplier();
+		} catch {
+			return undefined;
+		}
 	}
 
 	function mount(app, dependencies = {}) {

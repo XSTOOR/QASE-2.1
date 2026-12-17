@@ -69,3 +69,17 @@ export async function runTurn(session, input, runStore) {
 	if (session.mode === 'founder') return runFounderTurn(session, input, runStore);
 	return runQaTurn(session, input, runStore);
 }
+
+/**
+ * Phase 11 B (#21821): the QA engine reads prior BUGS for cross-run dedupe.
+ * Called from qa/index.js via runStore.priorBugs. Bugs are tenant-scoped
+ * (not per-user) exactly like the existing bug API; dedupe only USES the
+ * list for matching — nothing is written. Failures degrade to "no bug
+ * matches", never block a run.
+ */
+export async function priorBugsForOwner(session, bugsService) {
+	if (!bugsService?.list) return [];
+	try {
+		return await bugsService.list({ limit: 100 });
+	} catch { return []; }
+}

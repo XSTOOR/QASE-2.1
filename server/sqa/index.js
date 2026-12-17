@@ -16,7 +16,12 @@ export async function runSqaTurn(session, _input, runStore) {
 	record.userStopRequested = false;
 	record.dispose = () => { record.controller?.abort(); };
 	try {
-		await runSqaEngine({ session, runStore, record, signal: controller.signal });
+		await runSqaEngine({
+			session, runStore, record, signal: controller.signal,
+			// Phase 09 D2/D10: postgres-backed dynamic event persistence (same
+			// tenant-scoped handle the QA engine uses; local mode → null).
+			repository: typeof runStore.domSnapshotRepository === 'function' ? runStore.domSnapshotRepository() : null,
+		});
 	} finally {
 		record.running = false;
 		record.controller = undefined;

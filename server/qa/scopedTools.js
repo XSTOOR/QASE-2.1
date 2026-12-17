@@ -23,7 +23,9 @@ export function scopedRequest(session, goal) {
 	if (focus?.some(unit => !unit)) return; // Leave custom workflows with the journey executor.
 	const supported = ['navigation', 'forms', 'responsive'];
 	const focusedScope = scope?.length && scope.every(id => ['forms', ...layoutScopes, 'navigation'].includes(id));
-	const standard = !focus && tests.length === defaults.length && defaults.every(id => tests.includes(id)) && !focusedScope;
+	// Previous runs saved the eight general checks before the Edge-only option existed.
+	const standard = !focus && !focusedScope && tests.every(id => defaults.includes(id))
+		&& defaults.every(id => id === 'edge_interaction' || tests.includes(id));
 	if (!standard && !focus && !tests.every(id => supported.includes(id)) && !focusedScope) return;
 	const wanted = focus ?? ['navigation', 'forms', 'layout', 'scroll'];
 	const tools = [...new Set(wanted)].filter(unit => layoutScopes.some(layoutScope => allowedTool(session, { unit, layoutScope })));

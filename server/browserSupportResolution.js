@@ -21,6 +21,10 @@
  *  - opera         SUPPORTED locally — REAL Opera binary (136, launch-verified).
  *  - firefox       SUPPORTED locally (Playwright Firefox, Gecko engine).
  *  - safari        ENGINE_EQUIVALENT locally (Playwright WebKit) — no macOS host, never branded Safari.
+ *                  Phase 13 S2 (#23581): with QASE_SAFARI_ENABLED='true' AND a reachable remote
+ *                  macOS WebDriver endpoint (QASE_SAFARI_WEBDRIVER_URL), Safari upgrades to REAL
+ *                  Safari on WebDriver (Safari uses WebDriver, never CDP); unavailable → the honest
+ *                  engine-equivalent WebKit resolution stands unchanged.
  *  - duckduckgo    NOT SUPPORTED — mobile-only, no Linux desktop build, no automation channel; visible in the catalog but can never execute or pass.
  *
  * All four branded binaries sit on this host and are probed/launch-verified
@@ -29,6 +33,8 @@
  */
 
 import { localBrowserEntry, isExecutableLocalBrand, lastLocalBrowserProbe } from './localBrowserRegistry.js';
+import { resolveSafariRealAvailability, safariSupportOverlay, safariSupportOverlaySync } from './safari/realAvailability.js';
+import { resolveEdgeRealAvailability, edgeSupportOverlay, edgeRealAvailabilitySync } from './edge/realAvailability.js';
 
 export const BROWSER_SUPPORT_STATUS = Object.freeze({
 	SUPPORTED: 'supported',
@@ -184,6 +190,29 @@ export async function resolveBrowserSupport(platformId, browserCode, providers =
 			engineEquivalent: false
 		};
 	}
+	// Phase 13 S2 (#23581): real Safari upgrade — only when the Safari layer is
+	// enabled AND the remote WebDriver endpoint is reachable. The probe result
+	// is TTL-cached (30s) so hot paths don't dial the endpoint; when not ready,
+	// the existing honest engine-equivalent WebKit resolution applies. Zero
+	// behavior change when the layer is off.
+	const code = String(browserCode ?? '').toLowerCase();
+	const safariOverlay = code === 'safari' ? safariSupportOverlay(await resolveSafariRealAvailability()) : null;
+	if (safariOverlay) {
+		return {
+			...safariOverlay,
+			provider: 'safari-webdriver',
+			engineEquivalent: false
+		};
+	}
+	// Edge Prompt 00 (#24334): real-Edge overlay — only when the Edge layer is
+	// enabled AND the registry probe confirms the real Edge binary. Mirrors the
+	// Safari overlay semantics: launch-free probe facts travel along; the
+	// launch-verified facts come from the Edge adapter when initialized. When
+	// not ready, the existing branded Edge resolution above (unchanged) applies.
+	if (code === 'edge') {
+		const edgeOverlay = edgeSupportOverlay(await resolveEdgeRealAvailability());
+		if (edgeOverlay) return { ...edgeOverlay, engineEquivalent: false };
+	}
 	return {
 		...browser.fallback,
 		provider: 'local-playwright',
@@ -232,6 +261,26 @@ export function resolveBrowserSupportSync(platformId, browserCode, providers = {
 			probeNote: entry.reason,
 			engineEquivalent: false
 		};
+	}
+	// Phase 13 S2 (#23581): the SYNC variant never dials the remote endpoint —
+	// it applies only a READY result already cached by the async variant
+	// (environmentCatalog/availability refreshes call the async form). No cache
+	// or not ready → the honest engine-equivalent WebKit resolution stands.
+	const code = String(browserCode ?? '').toLowerCase();
+	const cachedSafari = code === 'safari' ? safariSupportOverlaySync() : null;
+	if (cachedSafari) {
+		return {
+			...cachedSafari,
+			provider: 'safari-webdriver',
+			engineEquivalent: false
+		};
+	}
+	// Edge Prompt 00 (#24334): sync Edge overlay — only applies an already-cached
+	// READY probe (same cache semantics as the Safari sync overlay).
+	const cachedEdge = code === 'edge' ? edgeRealAvailabilitySync() : null;
+	if (cachedEdge) {
+		const edgeOverlay = edgeSupportOverlay(cachedEdge);
+		if (edgeOverlay) return { ...edgeOverlay, engineEquivalent: false };
 	}
 	return {
 		...browser.fallback,

@@ -13,7 +13,7 @@ import {
 } from './appQaSelection.js';
 
 test('the catalog exposes a Security testing category of 6 checks with availability', () => {
-	assert.equal(QA_TEST_CATALOG_VERSION, '2026.10.1');
+	assert.equal(QA_TEST_CATALOG_VERSION, '2026.11.0');
 	assert.deepEqual(QA_SECURITY_TEST_IDS, [
 		'security_authentication',
 		'security_authorization',
@@ -22,9 +22,9 @@ test('the catalog exposes a Security testing category of 6 checks with availabil
 		'security_mitm',
 		'security_dos'
 	]);
-	assert.equal(QA_STANDARD_TESTS.length, 14);
+	assert.equal(QA_STANDARD_TESTS.length, 15);
 	const standard = QA_STANDARD_TESTS.filter(test => test.category === 'standard');
-	assert.equal(standard.length, 8);
+	assert.equal(standard.length, 9);
 	assert.ok(standard.every(test => test.availability.available === true));
 });
 
@@ -40,7 +40,7 @@ test('unavailable security checks carry honest, specific reasons', () => {
 test('public catalog payload includes category and availability', () => {
 	const payload = publicQaTestCatalog();
 	assert.equal(payload.catalogVersion, QA_TEST_CATALOG_VERSION);
-	assert.equal(payload.tests.length, 14);
+	assert.equal(payload.tests.length, 15);
 	for (const test of payload.tests) {
 		assert.ok(['standard', 'security'].includes(test.category));
 		assert.ok(typeof test.availability.available === 'boolean');
@@ -52,6 +52,17 @@ test('public catalog payload includes category and availability', () => {
 	assert.equal(mitm.category, 'security');
 	assert.equal(mitm.availability.available, false);
 	assert.match(mitm.availability.reason, /agreed, configured MITM scenario/);
+});
+
+test('the catalog includes the Edge interaction check with 17 categories (#24494)', () => {
+	const edge = QA_STANDARD_TESTS.find(test => test.id === 'edge_interaction');
+	assert.ok(edge, 'edge_interaction check must exist in the catalog');
+	assert.equal(edge.category, 'standard');
+	assert.equal(edge.title, 'Microsoft Edge Interaction Testing');
+	assert.equal(edge.availability.available, true);
+	assert.ok(edge.description.includes('17 categories'));
+	// Newly available: it validates like any other standard id.
+	assert.deepEqual(validateQaSelectedTests(['edge_interaction']), ['edge_interaction']);
 });
 
 test('available security ids validate like standard ids', () => {

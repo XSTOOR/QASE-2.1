@@ -6,10 +6,24 @@ import { normalizeFounderState } from './founder/state.js';
 import { normalizeFullReviewState } from './fullReview/state.js';
 import { invalidTransition, recordLifecyclePhase } from './runLifecycle.js';
 import { DEFAULT_DEVICE_ID, isDeviceId } from './deviceProfiles.js';
-import { isEngineId } from './browserEngines.js';
+import { isEngineId, ENGINE_IDS } from './browserEngines.js';
 import { DEFAULT_ACTOR_USER_ID } from './tenancy.js';
 import { clearSecrets, secretNames } from './secrets.js';
-import { normalizeQaScopeSelection } from '../public/qaScopeCatalog.js';
+import { normalizeQaScopeSelection, normalizeDomModuleSelection, DOM_INTELLIGENCE_MODULE_IDS, normalizeNetworkRuntimeSelection, normalizeEdgeDynSelection, normalizeBackendDbSelection, normalizeUiConsistencySelection } from '../public/qaScopeCatalog.js';
+import { normalizeBrowserChannelSelection } from './qa/browserChannelSelection.js';
+import { normalizeApiExpectationsInput } from './qa/apiExpectations.js';
+
+/** UCB-10 (#24469): normalize apiExpectations for session storage —
+ *  undefined when omitted/empty (derived baseline path), the validated
+ *  array otherwise. Throws the normalizer's error on junk. */
+function sessionApiExpectationsOf(raw) {
+	if (raw === undefined || raw === null) return undefined;
+	const normalized = normalizeApiExpectationsInput(raw);
+	if (!normalized.valid) throw new TypeError(normalized.error);
+	return normalized.omitted ? undefined : normalized.expectations;
+}
+import { resolveEdgeDynRunOptions } from './edgeDyn/runner.js';
+import { resolveNetworkRuntimeRunOptions } from './networkRuntime/scope.js';
 
 /**
  * In-memory session store with a JSON mirror on disk.
@@ -119,6 +133,27 @@ function serializeSessions() {
 }
 const windowsRenameDelays = [10, 25, 50];
 
+/**
+ * Phase XB4 (#23156): the engine a finding was observed on. XB1 stamps the
+ * engine dimension directly (finding.engine); findings whose evidence came
+ * through the bug-detection correlator carry the union in data.engines and
+ * the primary in data.engine. Legacy rows have neither → null (no engine
+ * claim, never a fabricated default).
+ */
+export function engineOf(finding) {
+	const direct = finding?.engine;
+	if (typeof direct === 'string' && ENGINE_IDS.includes(direct)) return direct;
+	const data = finding?.data;
+	if (typeof data?.engine === 'string' && ENGINE_IDS.includes(data.engine)) return data.engine;
+	return null;
+}
+
+/** The full engine set a finding was observed on (correlated unions). */
+export function enginesOf(finding) {
+	const all = [...(finding?.engines ?? []), ...(finding?.data?.engines ?? [])];
+	return [...new Set(all.filter(id => typeof id === 'string' && ENGINE_IDS.includes(id)))];
+}
+
 function replaceSessionFile(temporary, target) {
 	for (let attempt = 0; ; attempt++) {
 		try { fs.renameSync(temporary, target); return; }
@@ -164,6 +199,12 @@ export { persistSoon };
 
 /** Flushes pending local history before the process exits. */
 export function flushSessions(options) {
+	// Explicit flushes include direct edits that did not emit a change event.
+	serialized.clear();
+	flushPending(options);
+}
+
+function flushPending(options) {
 	clearTimeout(saveTimer);
 	saveTimer = undefined;
 	persistNow(options);
@@ -269,6 +310,12 @@ export function createSession(title = 'New test run', options = {}) {
 	if (options.environmentId !== undefined && typeof options.environmentId !== 'string') {
 		throw new TypeError('Run creation received an invalid environment id.');
 	}
+	// P13-2 (#24990): Edge channel pin — validated through the shared
+	// normalizer (junk and non-Edge channel pins are refused at admission,
+	// before a session exists; absent = env default applies).
+	if (options.browserChannel !== undefined && options.browserChannel !== null && options.browserChannel !== '') {
+		normalizeBrowserChannelSelection(options.browserChannel, { engine: options.engine });
+	}
 	if (options.environmentSnapshot !== undefined
 		&& (!options.environmentSnapshot || typeof options.environmentSnapshot !== 'object' || Array.isArray(options.environmentSnapshot))) {
 		throw new TypeError('Run creation received an invalid environment snapshot.');
@@ -277,6 +324,11 @@ export function createSession(title = 'New test run', options = {}) {
 	// spawned by the matrix orchestrator so the run can be traced back.
 	if (options.matrixRunId !== undefined && typeof options.matrixRunId !== 'string') {
 		throw new TypeError('Run creation received an invalid matrix run id.');
+	}
+	// Admin control plane (Phase 5): retry linkage — set when this session is
+	// an administrator-initiated replay of a previous run. Traceability only.
+	if (options.retriedFromRunId !== undefined && typeof options.retriedFromRunId !== 'string') {
+		throw new TypeError('Run creation received an invalid retry origin run id.');
 	}
 	if (options.testCaseId !== undefined && typeof options.testCaseId !== 'string') {
 		throw new TypeError('Run creation received an invalid test case id.');
@@ -317,12 +369,109 @@ export function createSession(title = 'New test run', options = {}) {
 			throw new TypeError('Security authorization must be { confirmed: boolean, notes?: string }.');
 		}
 	}
+	// DAE F10 (#24687): security tier grants resolved from the persistent
+	// grant store at admission — shape-checked here (booleans per known
+	// tier; anything else is refused, never silently dropped).
+	if (options.securityTierGrants !== undefined && options.securityTierGrants !== null) {
+		const grants = options.securityTierGrants;
+		if (typeof grants !== 'object' || Array.isArray(grants)) {
+			throw new TypeError('Security tier grants must be an object of tier → boolean.');
+		}
+		for (const [tier, granted] of Object.entries(grants)) {
+			if (!['passive', 'active', 'restricted'].includes(tier) || typeof granted !== 'boolean') {
+				throw new TypeError(`Invalid security tier grant for '${tier}'.`);
+			}
+		}
+	}
 	// Coverage scope selection (Supported Coverage panel): normalized via the
 	// shared qaScopeCatalog; undefined = full coverage (legacy behavior).
 	if (options.scopeSelection !== undefined) {
 		const normalized = normalizeQaScopeSelection(options.scopeSelection);
 		if (normalized === undefined) {
 			throw new TypeError('Run creation received an invalid scope selection.');
+		}
+	}
+	// DOM Intelligence per-module selection (PROMPT A §11, #22953):
+	// whitelisted against the registry module ids; undefined = no narrowing.
+	if (options.domModuleSelection !== undefined) {
+		if (!Array.isArray(options.domModuleSelection)
+			|| options.domModuleSelection.length === 0
+			|| options.domModuleSelection.some(id => typeof id !== 'string' || !DOM_INTELLIGENCE_MODULE_IDS.includes(id))) {
+			throw new TypeError('Run creation received an invalid DOM module selection.');
+		}
+	}
+	// PHASE 10N (#24353): Network & Runtime subcategory selection —
+	// whitelisted against the 20 spec subcategory ids; undefined = full
+	// scan when the parent scope was selected, or absent (legacy runs).
+	if (options.networkRuntimeSelection !== undefined
+		&& options.networkRuntimeSelection !== null
+		&& normalizeNetworkRuntimeSelection(options.networkRuntimeSelection) === undefined
+		&& (Array.isArray(options.networkRuntimeSelection) && options.networkRuntimeSelection.length > 0)) {
+		throw new TypeError('Run creation received an invalid network runtime selection.');
+	}
+	// UCB-08 (#24467): Backend & Database Validation subcategory selection —
+	// whitelisted against the 4 subcategory ids; undefined = full scan when
+	// the parent scope was selected, or absent (legacy runs).
+	if (options.backendDbSelection !== undefined
+		&& options.backendDbSelection !== null
+		&& normalizeBackendDbSelection(options.backendDbSelection) === undefined
+		&& (Array.isArray(options.backendDbSelection) && options.backendDbSelection.length > 0)) {
+		throw new TypeError('Run creation received an invalid backend database selection.');
+	}
+	// UIC-01 (#24543): Cross-Page UI Consistency subcategory selection —
+	// whitelisted against the 20 subcategory ids; undefined = full scan when
+	// the parent scope was selected, or absent (legacy runs).
+	if (options.uiConsistencySelection !== undefined
+		&& options.uiConsistencySelection !== null
+		&& normalizeUiConsistencySelection(options.uiConsistencySelection) === undefined
+		&& (Array.isArray(options.uiConsistencySelection) && options.uiConsistencySelection.length > 0)) {
+		throw new TypeError('Run creation received an invalid cross-page UI consistency selection.');
+	}
+	// PHASE 09 (#24366): Edge Dynamic DOM & Animation subcategory selection —
+	// whitelisted against the 20 Phase 09 subcategory ids; undefined = full
+	// scan when the parent scope was selected, or absent (legacy runs).
+	if (options.edgeDynSelection !== undefined
+		&& options.edgeDynSelection !== null
+		&& normalizeEdgeDynSelection(options.edgeDynSelection) === undefined
+		&& (Array.isArray(options.edgeDynSelection) && options.edgeDynSelection.length > 0)) {
+		throw new TypeError('Run creation received an invalid Edge Dynamic DOM selection.');
+	}
+	// PHASE 09 (#24367): Edge Dynamic DOM run-level options — clamped at the
+	// session boundary so a malformed or out-of-range request can NEVER
+	// reach the engine unclamped (the runner clamps again; this is defense
+	// in depth). Unknown option keys are dropped, never invented.
+	if (options.edgeDynRunOptions !== undefined && options.edgeDynRunOptions !== null) {
+		const raw = options.edgeDynRunOptions;
+		if (typeof raw !== 'object' || Array.isArray(raw)) {
+			throw new TypeError('Run creation received a non-object Edge Dynamic DOM options payload.');
+		}
+	}
+	// UCB-05 (#24464): per-run cross-browser fan-out engines — whitelisted
+	// against the engine ids, deduped, capped; undefined = env default.
+	if (options.crossBrowserEngines !== undefined && options.crossBrowserEngines !== null) {
+		if (!Array.isArray(options.crossBrowserEngines)
+			|| options.crossBrowserEngines.some(id => typeof id !== 'string' || !isEngineId(id))) {
+			throw new TypeError('Run creation received an invalid cross-browser engine selection.');
+		}
+	}
+	// #24513: Network & Runtime run-level options — strict type guard +
+	// clamp at the session boundary (postgresServices.js already resolves
+	// via the same resolver; the local store mirrors it). Non-object
+	// payloads are refused honestly; unknown keys dropped, values clamped
+	// to the engine's own bounds by resolveNetworkRuntimeRunOptions.
+	if (options.networkRuntimeRunOptions !== undefined && options.networkRuntimeRunOptions !== null) {
+		const raw = options.networkRuntimeRunOptions;
+		if (typeof raw !== 'object' || Array.isArray(raw)) {
+			throw new TypeError('Run creation received a non-object Network & Runtime options payload.');
+		}
+	}
+	// UCB-10 (#24469): explicit per-run API expectations — strict shape
+	// validation (junk is refused, never dropped); undefined = none (the
+	// network-runtime engine's derived baseline path applies unchanged).
+	if (options.apiExpectations !== undefined && options.apiExpectations !== null) {
+		const normalized = normalizeApiExpectationsInput(options.apiExpectations);
+		if (!normalized.valid) {
+			throw new TypeError(`Run creation received invalid API expectations: ${normalized.error}`);
 		}
 	}
 	const timestamp = Date.now();
@@ -345,15 +494,55 @@ export function createSession(title = 'New test run', options = {}) {
 		environmentSnapshot: options.environmentSnapshot ? structuredClone(options.environmentSnapshot) : undefined,
 		/** #14633 (NI02 Phase 1): matrix run that spawned this session, if any. */
 		matrixRunId: options.matrixRunId,
+		/** Admin retry origin (Phase 5): the run this session replays, if any. */
+		retriedFromRunId: options.retriedFromRunId,
+		/** P13-2 (#24990): Edge release channel this run is pinned to
+		 *  (stable/beta/dev/canary); undefined = env default applies. */
+		browserChannel: normalizeBrowserChannelSelection(options.browserChannel, { engine: options.engine }),
 		/** Test case this run executes (Phase 4; frozen snapshot). */
 		testCaseId: options.testCaseId,
 		testCaseSnapshot: options.testCaseSnapshot ? structuredClone(options.testCaseSnapshot) : undefined,
-		engine: isEngineId(options.engine) ? options.engine : 'chromium',
-		/** Analytics cohort ('pilot' for invite-admitted users) — read by the
-		 *  run_started/run_finished status hook, which has no request context. */
-		cohort: options.cohort === 'pilot' ? 'pilot' : undefined,
 		/** Coverage values selected in the New QA Run dialog (whitelisted). */
 		scopeSelection: normalizeQaScopeSelection(options.scopeSelection) ?? undefined,
+		/** DOM Intelligence modules selected in the New QA Run dialog (#22953). */
+		domModuleSelection: normalizeDomModuleSelection(options.domModuleSelection),
+		/** PHASE 10N (#24353): Network & Runtime subcategories selected in the
+		 *  New QA Run dialog (undefined = full scan when scope is selected). */
+		networkRuntimeSelection: normalizeNetworkRuntimeSelection(options.networkRuntimeSelection),
+		/** PHASE 09 (#24366): Edge Dynamic DOM & Animation subcategories
+		 *  selected in the New QA Run dialog (undefined = full scan when the
+		 *  edge-dynamic scope is selected). */
+		edgeDynSelection: normalizeEdgeDynSelection(options.edgeDynSelection),
+		/** UCB-08 (#24467): Backend & Database Validation subcategories
+		 *  selected in the New QA Run dialog (undefined = full scan when the
+		 *  backend-db scope is selected). */
+		backendDbSelection: normalizeBackendDbSelection(options.backendDbSelection),
+		/** UIC-01 (#24543): Cross-Page UI Consistency subcategories
+		 *  selected in the New QA Run dialog (undefined = full scan when the
+		 *  cross-page-consistency scope is selected). */
+		uiConsistencySelection: normalizeUiConsistencySelection(options.uiConsistencySelection),
+		/** UCB-10 (#24469): explicit per-run API expectations (undefined =
+		 *  none — the network-runtime engine applies its derived baseline
+		 *  validation instead). Validated strict; stored as given. */
+		apiExpectations: sessionApiExpectationsOf(options.apiExpectations),
+		/** PHASE 09 (#24367): Edge Dynamic DOM run-level options
+		 *  (monitoringDurationMs, animationTimeoutMs, renderThresholdMs,
+		 *  viewportWidth/Height) — clamped by the runner to the dynamic
+		 *  engine's own bounds; stored raw-but-whitelisted here. */
+		edgeDynRunOptions: options.edgeDynRunOptions
+			? resolveEdgeDynRunOptions(options.edgeDynRunOptions).clamped
+			: undefined,
+		/** #24513: Network & Runtime run-level options (monitoringDurationMs,
+		 *  slowResponseMs, …) — clamped to the engine's bounds at the session
+		 *  boundary; empty object stores nothing (env defaults apply). */
+		networkRuntimeRunOptions: options.networkRuntimeRunOptions
+			? (resolveNetworkRuntimeRunOptions(options.networkRuntimeRunOptions) ?? undefined)
+			: undefined,
+		/** UCB-05 (#24464): additional fan-out engines for this run
+		 *  (normalized array; undefined = the env default applies). */
+		crossBrowserEngines: options.crossBrowserEngines
+			? [...new Set(options.crossBrowserEngines.filter(id => isEngineId(id)))].slice(0, 4)
+			: undefined,
 		messages: [],
 		activities: [],
 		findings: (options.findings ?? []).map(normalizeFindingStatus),
@@ -366,6 +555,11 @@ export function createSession(title = 'New test run', options = {}) {
 		/** Security testing authorization for runs with security checks. */
 		securityAuthorization: options.securityAuthorization
 			? structuredClone(options.securityAuthorization)
+			: undefined,
+		/** DAE F10 (#24687): resolved security tier grants (passive/active/
+		 *  restricted booleans) — the engine's active-tier gate reads this. */
+		securityTierGrants: options.securityTierGrants
+			? structuredClone(options.securityTierGrants)
 			: undefined,
 		contextUsage: undefined,
 		/** Token usage recorded after each run: provider-reported or estimated. */
@@ -411,10 +605,11 @@ export function listSessions({ limit = 100, ownerUserId, unbounded = false } = {
 			device: isDeviceId(session.device) ? session.device : DEFAULT_DEVICE_ID,
 			deviceLandscape: session.deviceLandscape === true,
 			engine: isEngineId(session.engine) ? session.engine : 'chromium',
+			// P13-2 (#24990): Edge channel pin (omitted for legacy/other runs).
+			...(typeof session.browserChannel === 'string' && session.browserChannel ? { browserChannel: session.browserChannel } : {}),
 			// Test-case join key (Phase 11 bulk flows): last-run aggregation
 			// and per-environment records map runs to cases without full loads.
 			testCaseId: session.testCaseId ?? undefined,
-			engine: isEngineId(session.engine) ? session.engine : 'chromium',
 			createdAt: session.createdAt,
 			updatedAt: session.updatedAt,
 			// Needed by boot-time recovery (runResume), which runs without a
@@ -426,6 +621,10 @@ export function listSessions({ limit = 100, ownerUserId, unbounded = false } = {
 			pausedSeconds: session.pausedSeconds ?? 0,
 			durationSeconds: activeDurationSeconds(session),
 			findingCount: session.findings.length,
+			// UCB-11 (#24470): critical severity count so the analytics
+			// card stops showing a fabricated 0 (the field was read but
+			// never populated).
+			criticalCount: session.findings.filter(finding => finding?.severity === 'critical').length,
 			...(session.qaExecutionMode === 'hybrid' ? { qaExecutionMode: 'hybrid' } : {}),
 			messageCount: session.messages.length,
 			...(session.report?.verdict ? { reportVerdict: session.report.verdict } : {}),
@@ -518,8 +717,8 @@ export function setFindingStatus(session, findingId, { status, note } = {}) {
  * tracked bugs), filtered by status/severity/run/free-text search, ordered
  * severity-major then newest first.
  */
-export function aggregateFindings({ ownerUserId, status, severity, runId, search, limit, source } = {}) {
-	return aggregateSessionFindings(sessions.values(), { ownerUserId, status, severity, runId, search, limit, source });
+export function aggregateFindings({ ownerUserId, status, severity, runId, search, limit, source, dedupe, engine, category, url } = {}) {
+	return aggregateSessionFindings(sessions.values(), { ownerUserId, status, severity, runId, search, limit, source, dedupe, engine, category, url });
 }
 
 /**
@@ -530,7 +729,7 @@ export function aggregateFindings({ ownerUserId, status, severity, runId, search
 /** Where a backlog row came from: QA bugs, compliance gaps or Founder do-now items. */
 export const FINDING_SOURCES = Object.freeze(['qa', 'sqa', 'founder']);
 
-export function aggregateSessionFindings(sessionIterable, { ownerUserId, status, severity, runId, search, limit, source } = {}) {
+export function aggregateSessionFindings(sessionIterable, { ownerUserId, status, severity, runId, search, limit, source, dedupe = true, engine, category, url } = {}) {
 	if (source !== undefined && !FINDING_SOURCES.includes(source)) {
 		const error = new TypeError('Invalid finding source filter.');
 		error.code = 'QASE_FINDING_SOURCE_INVALID';
@@ -548,6 +747,19 @@ export function aggregateSessionFindings(sessionIterable, { ownerUserId, status,
 	}
 	const bounded = Number.isSafeInteger(limit) ? Math.min(500, Math.max(1, limit)) : 200;
 	const needle = typeof search === 'string' && search.trim() ? search.trim().toLowerCase() : undefined;
+	// Phase XB4 (#23156): browser/URL/category filters on the aggregate.
+	// Engine accepts the real registry ids only; url/category are substring
+	// matches on the finding's own fields (page URL / category).
+	const engineFilter = engine !== undefined && String(engine).trim() !== '' ? String(engine).trim().toLowerCase() : undefined;
+	if (engineFilter !== undefined && !ENGINE_IDS.includes(engineFilter)) {
+		const error = new TypeError('Invalid finding engine filter.');
+		error.code = 'QASE_FINDING_ENGINE_INVALID';
+		error.name = 'QASE_FINDING_ENGINE_INVALID';
+		error.code = 'QASE_FINDING_ENGINE_INVALID';
+		throw error;
+	}
+	const urlNeedle = typeof url === 'string' && url.trim() ? url.trim().toLowerCase() : undefined;
+	const categoryFilter = typeof category === 'string' && category.trim() ? category.trim().toLowerCase() : undefined;
 	const rows = [];
 	for (const session of sessionIterable) {
 		if (ownerUserId && session.ownerUserId !== ownerUserId) continue;
@@ -557,11 +769,13 @@ export function aggregateSessionFindings(sessionIterable, { ownerUserId, status,
 			if (status !== undefined && finding.status !== status) continue;
 			if (severity !== undefined && finding.severity !== severity) continue;
 			if (runId !== undefined && session.id !== runId) continue;
+			if (engineFilter !== undefined && engineOf(finding) !== engineFilter && !enginesOf(finding).includes(engineFilter)) continue;
+			if (categoryFilter !== undefined && String(finding.category ?? '').toLowerCase() !== categoryFilter) continue;
+			if (urlNeedle && !String(finding.url ?? '').toLowerCase().includes(urlNeedle)) continue;
 			if (needle) {
 				const haystack = `${finding.title ?? ''}\n${finding.category ?? ''}\n${finding.url ?? ''}`.toLowerCase();
 				if (!haystack.includes(needle)) continue;
-			}
-			rows.push({
+			}			rows.push({
 				id: finding.id,
 				runId: session.id,
 				source: session.mode,
@@ -579,8 +793,60 @@ export function aggregateSessionFindings(sessionIterable, { ownerUserId, status,
 				ts: finding.ts,
 				status: finding.status,
 				statusTs: finding.statusTs,
-				statusNote: finding.statusNote
+				statusNote: finding.statusNote,
+				// Phase 11 B (#21821): duplicate lineage + occurrence count. A
+				// confirmed duplicate is counted once under its original; the
+				// occurrence history stays queryable on the original row. The
+				// selector/detector keys let prior rows match structurally
+				// (cross-run dedupe), not just by text similarity.
+				fingerprint: finding.fingerprint,
+				selector: finding.selector,
+				detector: finding.detector,
+				viewport: finding.viewport,
+				// Phase XB4 (#23156): engine dimension on the aggregate row —
+				// the single observed engine plus the correlated union.
+				engine: engineOf(finding) ?? undefined,
+				engines: enginesOf(finding).length ? enginesOf(finding) : undefined,
+				browserVersion: finding.browserVersion ?? finding.data?.browserVersion ?? undefined,
+				verification: finding.verification,
+				detection: finding.detection,
+				dedupe: finding.dedupe,
+				occurrences: Array.isArray(finding.occurrences) ? finding.occurrences.length : undefined,
+				// Phase 11 C (#21822): the finding's bug reference (set by review
+				// confirm/link) and its review state (unreviewed/confirmed/rejected)
+				// so aggregate surfaces and the review queue can show them without
+				// a per-run hydrate. Best-effort: absent review map → undefined.
+				linkedBugNumber: finding.linkedBugNumber
+					?? session.findingReviews?.[finding.id]?.linkedBugNumber ?? undefined,
+				review: session.findingReviews?.[finding.id]
+					? {
+						state: session.findingReviews[finding.id].state,
+						assigneeUserId: session.findingReviews[finding.id].assigneeUserId ?? null,
+						reviewedAt: session.findingReviews[finding.id].reviewedAt ?? null,
+						duplicateOf: session.findingReviews[finding.id].duplicateOf ?? null
+					}
+					: undefined
 			});
+		}
+	}
+	// Phase 11 B (#21821): aggregate-level dedupe. Confirmed duplicates of a
+	// finding that still appears in the aggregate collapse into their original
+	// row; the original gains the occurrence count. best-effort, never throws.
+	if (dedupe !== false) {
+		const byId = new Map(rows.map(row => [row.id, row]));
+		const drop = new Set();
+		for (const row of rows) {
+			const linked = row.dedupe?.status === 'confirmed_duplicate' ? row.dedupe.originalId : undefined;
+			const original = linked ? byId.get(linked) : undefined;
+			if (!original || original === row || drop.has(original.id)) continue;
+			original.occurrences = Math.max(Number(original.occurrences ?? 1), 1) + 1;
+			original.runIds = [...new Set([...(original.runIds ?? [original.runId]), row.runId])];
+			drop.add(row.id);
+		}
+		if (drop.size) {
+			const kept = rows.filter(row => !drop.has(row.id));
+			kept.sort((a, b) => FINDING_SEVERITY_ORDER.indexOf(a.severity) - FINDING_SEVERITY_ORDER.indexOf(b.severity) || (b.ts ?? 0) - (a.ts ?? 0));
+			return kept.slice(0, bounded);
 		}
 	}
 	rows.sort((a, b) => {
@@ -627,7 +893,7 @@ export function emit(session, type, payload = {}, { durable = false } = {}) {
 	if (!EPHEMERAL.has(type)) {
 		session.updatedAt = Date.now();
 		dirty.add(session.id);
-		if (durable) flushSessions({ strict: true }); else persistSoon();
+		if (durable) flushPending({ strict: true }); else persistSoon();
 	}
 	bus.emit(session.id, { type, sessionId: session.id, ts: Date.now(), ...payload });
 }

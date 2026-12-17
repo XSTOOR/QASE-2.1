@@ -36,6 +36,20 @@ describe('qaWorkflows · last-run aggregation', () => {
 		assert.equal(caseStatus({}, { status: 'interrupted' }), 'Not run');
 		assert.deepEqual(['Failed', 'Running', 'Not run', 'Passed'].sort((a, b) => statusRank(a) - statusRank(b)), ['Failed', 'Running', 'Not run', 'Passed']);
 	});
+
+	test('caseStatus: stamped lastExecution wins over the run heuristic (#24469)', () => {
+		// Stamped verdicts from the server (unified vocabulary) take precedence.
+		assert.equal(caseStatus({ lastExecution: { executionStatus: 'Passed' } }, { status: 'done', findings: [{ title: 'bug' }] }), 'Passed');
+		assert.equal(caseStatus({ lastExecution: { executionStatus: 'Failed' } }, { status: 'done', findings: [] }), 'Failed');
+		assert.equal(caseStatus({ lastExecution: { executionStatus: 'Blocked' } }, undefined), 'Blocked');
+		assert.equal(caseStatus({ lastExecution: { executionStatus: 'Inconclusive' } }, undefined), 'Inconclusive');
+		assert.equal(caseStatus({ lastExecution: { executionStatus: 'Skipped' } }, undefined), 'Skipped');
+		// Requires Revalidation maps to the legacy Inconclusive display label.
+		assert.equal(caseStatus({ lastExecution: { executionStatus: 'Requires Revalidation' } }, undefined), 'Inconclusive');
+		// Unknown/absent stamps fall through to the heuristic unchanged.
+		assert.equal(caseStatus({ lastExecution: { executionStatus: 'Whatever' } }, { status: 'done', findings: [] }), 'Passed');
+		assert.equal(caseStatus({ lastExecution: null }, { status: 'running' }), 'Running');
+	});
 });
 
 describe('qaWorkflows · card metadata', () => {

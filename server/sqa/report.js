@@ -16,6 +16,8 @@ const ORIGIN_LABEL = { requested: 'Requested by you', found: 'Found by Qase', bo
 export const originLabel = framework => ORIGIN_LABEL[framework.origin] ?? '';
 
 export const DISCLAIMER = 'This is an automated compliance-readiness assessment of the publicly observable product. It is not legal advice, an audit opinion or a certification. Requirements marked "needs documents" can only be confirmed with internal evidence. Have a qualified professional confirm which laws apply before relying on this report.';
+import { domIntelligenceMarkdown } from '../domIntelligence/reporting.js';
+import { buildA11ySectionMarkdown } from '../accessibility/reportSection.js';
 
 export function frameworkScores(state) {
 	return state.frameworks.map(framework => {
@@ -135,6 +137,12 @@ export function buildSqaMarkdown(session) {
 	const needsDocs = state.requirements.filter(item => item.status === 'needs_documents');
 	if (needsDocs.length) lines.push('', '## Needs internal documents', '', ...needsDocs.map(item => `- ${item.id} ${item.title}: ${item.observed || item.check}`));
 	if (report.notCovered?.length) lines.push('', '## Not covered', '', ...report.notCovered.map(item => `- ${item}`));
+	const domIntelSection = domIntelligenceMarkdown(session);
+	if (domIntelSection) lines.push(domIntelSection);
+	// Phase 5 (#25217): accessibility scans the bridge performed during this
+	// assessment — presence-guarded, same honesty rules as the API section.
+	const a11ySection = buildA11ySectionMarkdown(session);
+	if (a11ySection) lines.push('', a11ySection);
 	if (state.sources?.length) lines.push('', '## Sources consulted', '', ...state.sources.slice(0, 40).map(item => `- [${cell(item.title || item.url)}](${item.url})`));
 	lines.push('', '---', '', `_${report.disclaimer}_`, '');
 	return lines.join('\n');

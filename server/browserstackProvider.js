@@ -116,6 +116,22 @@ export async function resolveExecution(environment, credentials = browserstackCr
 			browserSupport: support
 		};
 	}
+	// Phase 13 S2 (#23581): an EXPLICIT real-Safari request that did not
+	// resolve to a real WebDriver path blocks honestly — never a silent
+	// engine-equivalent substitution when the user demanded branded Safari
+	// (the same no-silent-fallback contract as REAL DEVICE UNAVAILABLE).
+	// Without the explicit request, Safari keeps today's engine-equivalent
+	// WebKit path, so existing behavior is untouched.
+	if (environment.browserCode === 'safari' && environment.realSafariRequested && !support.realSafari) {
+		return {
+			mode: 'blocked',
+			label: `${environment.device} · ${environment.browser} ${environment.browserVersion} — REAL SAFARI UNAVAILABLE`,
+			reason: `REAL SAFARI UNAVAILABLE — ${support.reason ?? 'the real-Safari WebDriver path is not available'}. Execution is blocked; run Safari with the engine-equivalent WebKit path explicitly, or configure the remote macOS WebDriver endpoint (QASE_SAFARI_ENABLED / QASE_SAFARI_WEBDRIVER_URL).`,
+			capabilities: null,
+			connectOptions: null,
+			browserSupport: support
+		};
+	}
 	if (environment.executionProvider === 'environment' && credentials) {
 		const connectOptions = browserstackConnectOptions(environment, credentials);
 		if (connectOptions) {

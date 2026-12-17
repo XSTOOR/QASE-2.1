@@ -389,7 +389,11 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 				{ role: 'user', content: shot ? [{ type: 'text', text: brief }, { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${shot.toString('base64')}` } }] : brief }
 			], { maxTokens: 1500, signal, purpose: 'screen' });
 			summary.brainReviews++;
+			// The final review sees the same screens the screen reviews judged: a
+			// defect that repeats is ONE issue (same dedup as the screen-review path).
 			for (const issue of normalizePlan(reply, observedElements(page)).issues) {
+				if (reported.some(title => similarTitle(title, issue.title))) continue;
+				reported.push(issue.title);
 				await runTool('report_issue', { title: issue.title, category: issue.category, severity: issue.severity, actual: issue.actual, expected: issue.expected, evidence: issue.evidence });
 			}
 		}

@@ -10,20 +10,28 @@
  */
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { connect } from 'node:net';
 import { dirname, join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright';
 
-export const ENGINE_IDS = ['chromium', 'firefox', 'webkit'];
+export const ENGINE_IDS = ['chromium', 'firefox', 'webkit', 'edge'];
 
 const registry = [
 	{ id: 'chromium', label: 'Chromium (Chrome)', available: true, reason: null },
 	{ id: 'firefox', label: 'Firefox', available: true, reason: null },
-	{ id: 'webkit', label: 'WebKit (Safari engine)', available: true, reason: null }
+	{ id: 'webkit', label: 'WebKit (Safari engine)', available: true, reason: null },
+	// UCB-04 (#24463): Edge as a FIRST-CLASS engine id. It launches the
+	// branded Microsoft Edge binary via the Chromium engine type (the same
+	// branded-binary mechanism the environment path already used) — never
+	// bundled Chromium relabeled as Edge. Availability is the REAL local
+	// registry probe; unavailable → honest reason, callers fall back only
+	// when they explicitly choose to.
+	{ id: 'edge', label: 'Microsoft Edge (branded binary)', available: true, reason: null }
 ];
 
 let xvfb = null; // { proc, display, ready }
 
-/** The PID written in an X lock file, if any. */
+/** The PID written in an X lock file, if any. (webkitLaunch.test contract) */
 function lockPid(lockPath) {
 	try { return Number(readFileSync(lockPath, 'utf8').trim()) || undefined; } catch { return undefined; }
 }
@@ -43,24 +51,31 @@ export function displayAlive(lockPath, proc) {
 export async function ensureXvfb(display = ':77', { restart = false } = {}) {
 	if (process.platform !== 'linux') return null;
 	if (process.env.QASE_DISABLE_XVFB === 'true') return null;
-	const lockPath = `/tmp/.X${display.replace(':', '')}-lock`;
 	if (restart) {
 		try { xvfb?.proc?.kill(); } catch { /* already gone */ }
 		xvfb = null;
 	}
-	// Ready only while its Xvfb is really running: after a server restart, a crash or a
-	// container wake-up the lock file can outlive the process, and WebKit then dies on start
-	// ("Target page, context or browser has been closed").
-	if (xvfb?.ready && displayAlive(lockPath, xvfb.proc)) return xvfb;
-	xvfb = null;
-	if (existsSync(lockPath)) {
-		if (!restart && displayAlive(lockPath)) {
-			xvfb = { proc: null, display, ready: true };
-			return xvfb;
-		}
-		// Stale lock (or a restart was asked for): clear it so a fresh Xvfb can take the display.
-		try { const pid = lockPid(lockPath); if (pid && restart) process.kill(pid); } catch { /* not ours or gone */ }
-		try { rmSync(lockPath, { force: true }); rmSync(`/tmp/.X11-unix/X${display.replace(':', '')}`, { force: true }); } catch { /* best effort */ }
+	if (xvfb?.ready) return xvfb;
+	const lockPath = `/tmp/.X${display.replace(':', '')}-lock`;
+	// #24397 stale-display hardening: after a container replacement the Xvfb
+	// that created the lock/socket died, but BOTH files can linger. Only a
+	// socket that ACCEPTS a connection proves a live X server. Anything else
+	// is stale state: remove it and start a fresh display.
+	const socketPath = `/tmp/.X11-unix/X${display.replace(':', '')}`;
+	const socketAlive = await new Promise(resolve => {
+		const socket = connect(socketPath);
+		const finish = ok => { socket.destroy(); resolve(ok); };
+		socket.setTimeout(400, () => finish(false));
+		socket.on('connect', () => finish(true));
+		socket.on('error', () => finish(false));
+	});
+	// A live socket or a live lock PID both prove a usable display.
+	if (socketAlive || displayAlive(lockPath)) {
+		xvfb = { proc: null, display, ready: true };
+		return xvfb;
+	}
+	for (const stale of [lockPath, socketPath]) {
+		try { rmSync(stale, { force: true }); } catch { /* best effort; spawn will fail honestly below */ }
 	}
 	return await new Promise(resolve => {
 		let settled = false;
@@ -75,8 +90,6 @@ export async function ensureXvfb(display = ':77', { restart = false } = {}) {
 			xvfb = ok ? { proc, display, ready: true } : null;
 			resolve(xvfb);
 		};
-		// If Xvfb dies later, the next WebKit launch starts a new one instead of trusting a dead display.
-		proc.on('exit', () => { if (xvfb?.proc === proc) xvfb = null; });
 		const timer = setTimeout(() => done(false), 4000);
 		proc.on('exit', () => done(false));
 		proc.on('error', () => done(false));
@@ -88,10 +101,20 @@ export async function ensureXvfb(display = ':77', { restart = false } = {}) {
  * Resolve an engine id to its playwright launcher. Returns
  * { id, type, launch: {...}, available, reason }.
  */
-export async function resolveEngine(engineId = 'chromium', { platform = process.platform, exists = existsSync, ensureDisplay = ensureXvfb } = {}) {
+export async function resolveEngine(engineId = 'chromium', { platform = process.platform, exists = existsSync, ensureDisplay = ensureXvfb, localEntry = null } = {}) {
 	const id = ENGINE_IDS.includes(engineId) ? engineId : 'chromium';
 	if (id === 'chromium') {
 		return { id, type: chromium, launch: {}, available: true, reason: null };
+	}
+	if (id === 'edge') {
+		// UCB-04: the branded Microsoft Edge binary. The local registry probe
+		// is the honest availability source; an injected localEntry (test or
+		// pre-probed cache) short-circuits the disk probe.
+		const entry = localEntry ?? await edgeRegistryEntry();
+		if (!entry || entry.status !== 'present' || !entry.executablePath) {
+			return { id, type: chromium, launch: {}, available: false, reason: 'The branded Microsoft Edge binary is not installed on this server.' };
+		}
+		return { id, type: chromium, launch: { executablePath: entry.executablePath }, available: true, reason: null, branded: true, browserCode: 'edge', detectedVersion: entry.version ?? null };
 	}
 	if (id === 'firefox') {
 		// Headless Firefox launches natively; the only unavailable case is a
@@ -169,4 +192,14 @@ export async function engineRegistryResolved() {
 
 export function isEngineId(engineId) {
 	return typeof engineId === 'string' && ENGINE_IDS.includes(engineId);
+}
+
+/** UCB-04: the local registry entry for the branded Edge binary (null when absent). */
+async function edgeRegistryEntry() {
+	try {
+		const { localBrowserEntry } = await import('./localBrowserRegistry.js');
+		return await localBrowserEntry('edge');
+	} catch {
+		return null;
+	}
 }

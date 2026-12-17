@@ -170,6 +170,15 @@ test('POST /api/matrix-runs rejects invalid input with 422', async () => {
 			json: { testCaseId: 'TC-1', targetUrl: 'javascript:alert(1)' }
 		});
 		assert.equal(badUrl.status, 422);
+		// UCB-10 (#24469): the bulk route carries the SAME admission gate as the
+		// single-run routes — expectations without the engine flag → 422.
+		const gated = await app.json('/api/matrix-runs', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			json: { targetUrl: 'https://example.com', scopeSelection: ['network-runtime'], apiExpectations: [{ url: '/api/users', expectedStatuses: [200] }], start: false }
+		});
+		assert.equal(gated.status, 422);
+		assert.match(gated.body.error, /Network & Runtime Validation to be enabled/);
 	} finally {
 		await app.close();
 	}

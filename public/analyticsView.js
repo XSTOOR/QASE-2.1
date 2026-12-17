@@ -5,11 +5,14 @@
  *   GET /api/sessions              → per-run rows (status, mode, engine, tokens,
  *                                    findingCount, startedAt/completedAt, feedback)
  *   GET /api/analytics/durations   → duration aggregates + per-target breakdown
+ *   GET /api/analytics/trends      → UCB-11 daily trends (unified statuses)
  *
  * All DOM text goes through textContent (XSS-safe). Pure helpers are exported
  * for unit tests; the view factory wires a <dialog> the same way
  * testCaseView / deviceMatrixView do.
  */
+
+import { renderTrendsSection } from './analyticsTrends.js';
 
 /** Reducer over run rows → the single dashboard model. Pure. */
 export function aggregateRunStats(runs = []) {
@@ -107,6 +110,52 @@ export function targetRows(byTarget = [], limit = 8) {
 		.slice(0, Math.max(1, limit));
 }
 
+/**
+ * DOM module analytics model (Phase 13.4): reduce the /api/analytics/dom/summary
+ * rows (already grouped moduleId × domStatus) into per-module rollups. Pure.
+ *
+ * Pass-rate denominator is DOCUMENTED and limited: passed / (passed + failed)
+ * — skipped and blocked rows are excluded (they never executed checks), and a
+ * module with no measurable checks stays null (never 0%, never invented).
+ * Element/scan counts are NEVER read as coverage proof.
+ */
+export function domModuleRows(rows = [], limit = 12) {
+	const byModule = new Map();
+	for (const row of rows ?? []) {
+		if (!row || typeof row.moduleId !== 'string') continue;
+		const entry = byModule.get(row.moduleId) ?? {
+			moduleId: row.moduleId,
+			runCount: 0,
+			completed: 0,
+			failed: 0,
+			skipped: 0,
+			other: 0,
+			checksPassed: 0,
+			checksFailed: 0,
+			findings: 0,
+			hasChecks: false
+		};
+		entry.runCount += Number(row.runCount ?? 0);
+		const status = String(row.domStatus ?? 'not run');
+		if (status === 'completed') entry.completed += Number(row.runCount ?? 0);
+		else if (status === 'failed') entry.failed += Number(row.runCount ?? 0);
+		else if (status === 'skipped' || status === 'not run') entry.skipped += Number(row.runCount ?? 0);
+		else entry.other += Number(row.runCount ?? 0);
+		entry.checksPassed += Number(row.checks?.passed ?? 0) || 0;
+		entry.checksFailed += Number(row.checks?.failed ?? 0) || 0;
+		if (row.checks?.passed !== null && row.checks?.passed !== undefined) entry.hasChecks = true;
+		entry.findings += Number(row.findings ?? 0);
+		byModule.set(row.moduleId, entry);
+	}
+	const measured = [...byModule.values()].map(entry => ({
+		...entry,
+		passRate: entry.checksPassed + entry.checksFailed > 0
+			? Math.round((entry.checksPassed / (entry.checksPassed + entry.checksFailed)) * 100)
+			: null
+	}));
+	return measured.sort((a, b) => b.runCount - a.runCount).slice(0, Math.max(1, limit));
+}
+
 function hostOf(url) {
 	try { return new URL(url).host; } catch { return url; }
 }
@@ -152,10 +201,14 @@ function sectionEl(title) {
 
 /**
  * Renders the whole dashboard body from a prepared model:
- *   { runs, durations }  — runs = /api/sessions rows, durations =
- *   /api/analytics/durations payload. No network here (unit-testable).
+ *   { runs, durations, domAnalytics, trends }  — runs = /api/sessions rows,
+ *   durations = /api/analytics/durations payload, domAnalytics =
+ *   /api/analytics/dom/summary payload, trends = /api/analytics/trends
+ *   payload (each optional — absent/unavailable renders no section for it,
+ *   never fake numbers).
+ * No network here (unit-testable).
  */
-export function renderAnalyticsBody(container, { runs = [], durations = undefined } = {}) {
+export function renderAnalyticsBody(container, { runs = [], durations = undefined, domAnalytics = undefined, trends = undefined } = {}) {
 	container.replaceChildren();
 
 	const counts = aggregateRunStats(runs);
@@ -204,6 +257,11 @@ export function renderAnalyticsBody(container, { runs = [], durations = undefine
 	thumbsRow.append(up, down, share);
 	thumbsSection.append(thumbsRow);
 	container.append(thumbsSection);
+
+	// UCB-11 (#24470): trends section — sparkline cards, daily status mix
+	// on the unified vocabulary, per-browser counts. Absent endpoint →
+	// honest "not available" note inside the section, never blocks.
+	renderTrendsSection(container, trends);
 
 	// Mix by mode / engine as horizontal bars.
 	const mixSection = sectionEl('Run mix');
@@ -271,6 +329,54 @@ export function renderAnalyticsBody(container, { runs = [], durations = undefine
 		targetSection.append(table);
 		container.append(targetSection);
 	}
+
+	// DOM Engine module analytics (Phase 13.4): only from stored
+	// qa_dom_analytics rows. Unavailable (local mode) → honest note; no
+	// rows → no section (never fabricated).
+	const domAvailable = domAnalytics?.available === true && Array.isArray(domAnalytics.rows);
+	if (domAvailable && domAnalytics.rows.length > 0) {
+		const domSection = sectionEl('DOM Engine modules');
+		const domTable = document.createElement('table');
+		domTable.className = 'analytics-table';
+		const dHeadRow = document.createElement('tr');
+		for (const label of ['Module', 'Runs', 'Completed', 'Checks pass rate', 'Findings']) {
+			const th = document.createElement('th');
+			th.scope = 'col';
+			th.textContent = label;
+			dHeadRow.append(th);
+		}
+		const dThead = document.createElement('thead');
+		dThead.append(dHeadRow);
+		const dTbody = document.createElement('tbody');
+		for (const entry of domModuleRows(domAnalytics.rows)) {
+			const tr = document.createElement('tr');
+			const tdModule = document.createElement('td');
+			tdModule.textContent = entry.moduleId;
+			const tdRuns = document.createElement('td');
+			tdRuns.textContent = String(entry.runCount);
+			const tdCompleted = document.createElement('td');
+			tdCompleted.textContent = `${entry.completed}/${entry.runCount}`;
+			const tdRate = document.createElement('td');
+			tdRate.textContent = entry.passRate === null ? 'not measured' : `${entry.passRate}%`;
+			const tdFindings = document.createElement('td');
+			tdFindings.textContent = String(entry.findings);
+			tr.append(tdModule, tdRuns, tdCompleted, tdRate, tdFindings);
+			dTbody.append(tr);
+		}
+		domTable.append(dThead, dTbody);
+		const note = document.createElement('p');
+		note.className = 'analytics-note';
+		note.textContent = 'From stored per-module records. Pass rate = passed / (passed + failed); skipped and blocked rows are excluded.';
+		domSection.append(domTable, note);
+		container.append(domSection);
+	} else if (domAnalytics && domAnalytics.available === false && domAnalytics.reason) {
+		const domSection = sectionEl('DOM Engine modules');
+		const note = document.createElement('p');
+		note.className = 'analytics-note';
+		note.textContent = domAnalytics.reason;
+		domSection.append(note);
+		container.append(domSection);
+	}
 }
 
 /**
@@ -280,11 +386,18 @@ export function renderAnalyticsBody(container, { runs = [], durations = undefine
 export function createAnalyticsView({ api, fail, elements, load }) {
 	const { dialog, navButton, closeButton, body, refreshButton } = elements;
 	const fetchModel = load ?? (async () => {
-		const [runs, durations] = await Promise.all([
+		const [runs, durations, domAnalytics, trends] = await Promise.all([
 			api('/sessions').catch(() => []),
-			api('/analytics/durations').catch(() => undefined)
+			api('/analytics/durations').catch(() => undefined),
+			// Phase 13.4: DOM module analytics — optional add-on; failure or
+			// local-mode unavailability degrades to no DOM section, never
+			// blocks the rest of the dashboard.
+			api('/analytics/dom/summary').catch(() => undefined),
+			// UCB-11 (#24470): trends — optional add-on; absence degrades to
+			// the honest "not available" note, never blocks the dashboard.
+			api('/analytics/trends').catch(() => undefined)
 		]);
-		return { runs, durations };
+		return { runs, durations, domAnalytics, trends };
 	});
 
 	async function refresh() {
