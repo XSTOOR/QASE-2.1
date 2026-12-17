@@ -381,6 +381,24 @@ async function body(response) {
 	return response.json();
 }
 
+test('dashboard requests optional services only for an eligible user and deployment', async t => {
+	const embedded = await startFixture();
+	t.after(() => embedded.close());
+	const config = async fixture => (await body(await fixture.request('/api/config'))).workspaceFeatures;
+	assert.deepEqual(await config(embedded), { edgeSessions: false, unifiedExecutions: false });
+	const memory = createMemoryServices();
+	memory.services.unifiedExecutionRepository = { async list() { return []; } };
+	const access = { mount(app) {
+		app.use('/api', (request, response, next) => {
+			request.auth = { userId: TEST_TENANT.actorUserId, role: 'viewer' };
+			next();
+		});
+	} };
+	const signedIn = await startFixture({ memory, access });
+	t.after(() => signedIn.close());
+	assert.deepEqual(await config(signedIn), { edgeSessions: true, unifiedExecutions: true });
+});
+
 test('application construction has no startup side effects and validates its service contract', () => {
 	const memory = createMemoryServices();
 	const application = createApplication({

@@ -63,7 +63,7 @@ import { createSafariConnectionRoutes } from './safari/api.js';
 // components (adapter, session manager, health, CDP, diagnostics, retry)
 // behind role-gated /api/edge routes. Default-off (QASE_EDGE_ENABLED),
 // completely independent of the Chrome/Safari pipelines.
-import { createEdgeConnectionRoutes } from './edge/api.js';
+import { canReadEdgeSessions, createEdgeConnectionRoutes } from './edge/api.js';
 import { createEdgePhase4Routes } from './edge/phase4Api.js';
 import { createEdgePhase5Routes } from './edge/phase5Api.js';
 import { createEdgePhase6Routes } from './edge/phase6Api.js';
@@ -1028,8 +1028,15 @@ export function createApplication(options = {}) {
 		return tracked;
 	}
 
-	app.get('/api/config', async (_request, response) => {
-		response.json(await services.configuration.getPublic());
+	app.get('/api/config', async (request, response) => {
+		response.set('Cache-Control', 'private, no-store');
+		response.json({
+			...await services.configuration.getPublic(),
+			workspaceFeatures: {
+				edgeSessions: Boolean(services.edgeLayer && canReadEdgeSessions(request.auth)),
+				unifiedExecutions: Boolean(services.unifiedExecutionRepository)
+			}
+		});
 	});
 
 	app.get('/api/qa/catalog', (_request, response) => {

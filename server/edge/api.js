@@ -31,6 +31,10 @@
 const ACTION_ROLES = ['owner', 'admin', 'developer'];
 const READ_ROLES = ['owner', 'admin', 'developer', 'viewer'];
 
+export function canReadEdgeSessions(auth) {
+	return Boolean(auth?.userId && READ_ROLES.includes(auth.role));
+}
+
 // Shared browser-safety policy (#24458): the Edge session target passes the
 // SAME evaluateNavigation contract the QA runs use — no bespoke rule set.
 // Injectable for tests (real routes use the real policy).
@@ -94,13 +98,12 @@ export function createEdgeConnectionRoutes({ edgeLayer = null, auditLog = null, 
 	}
 
 	function authorizeRead(request, response) {
-		const role = request?.auth?.role;
 		const userId = request?.auth?.userId;
 		if (!userId) {
 			response.status(401).json({ error: 'Authentication required.' });
 			return false;
 		}
-		if (!READ_ROLES.includes(role)) {
+		if (!canReadEdgeSessions(request.auth)) {
 			response.status(403).json({ code: 'EDGE_FORBIDDEN', error: `Read access is limited to ${READ_ROLES.join('/')} roles.` });
 			return false;
 		}

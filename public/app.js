@@ -680,98 +680,100 @@ domPhasesView.bind();
 
 /* ── Edge DOM Inspection viewer (Phase 03 · #24450) ───────────────── */
 
-const edgeDomInspectionView = createEdgeDomInspectionView({
-	elements: {
-		root: $('edge-dom-inspection-view'),
-		sessionSelect: $('edi-session-select'),
-		refresh: $('edi-refresh'),
-		run: $('edi-run'),
-		urlInput: $('edi-url-input'),
-		notice: $('edi-notice'),
-		listBody: $('edi-list-tbody'),
-		listEmpty: $('edi-list-empty'),
-		detail: $('edi-detail'),
-		detailTitle: $('edi-detail-title'),
-		detailMeta: $('edi-detail-meta'),
-		detailBody: $('edi-detail-body'),
-		elementsTable: $('edi-elements-table'),
-		elementsTbody: $('edi-elements-tbody'),
-		elementsEmpty: $('edi-elements-empty'),
-		pager: document.querySelector('.edi-pager'),
-		pagerPrev: $('edi-pager-prev'),
-		pagerNext: $('edi-pager-next'),
-		pagerInfo: $('edi-pager-info'),
-		evidence: $('edi-evidence'),
-		evidenceNote: $('edi-evidence-note')
-	},
-	api,
-	toast,
-	role: () => state.user?.role
-});
-edgeDomInspectionView.bind();
+function initializeEdgeViews() {
+	const edgeDomInspectionView = createEdgeDomInspectionView({
+		elements: {
+			root: $('edge-dom-inspection-view'),
+			sessionSelect: $('edi-session-select'),
+			refresh: $('edi-refresh'),
+			run: $('edi-run'),
+			urlInput: $('edi-url-input'),
+			notice: $('edi-notice'),
+			listBody: $('edi-list-tbody'),
+			listEmpty: $('edi-list-empty'),
+			detail: $('edi-detail'),
+			detailTitle: $('edi-detail-title'),
+			detailMeta: $('edi-detail-meta'),
+			detailBody: $('edi-detail-body'),
+			elementsTable: $('edi-elements-table'),
+			elementsTbody: $('edi-elements-tbody'),
+			elementsEmpty: $('edi-elements-empty'),
+			pager: document.querySelector('.edi-pager'),
+			pagerPrev: $('edi-pager-prev'),
+			pagerNext: $('edi-pager-next'),
+			pagerInfo: $('edi-pager-info'),
+			evidence: $('edi-evidence'),
+			evidenceNote: $('edi-evidence-note')
+		},
+		api,
+		toast,
+		role: () => state.user?.role
+	});
+	edgeDomInspectionView.bind();
 
-/* ── Edge CSS & Layout view (Phase 06 · #24484) ────────────────────── */
+	/* ── Edge CSS & Layout view (Phase 06 · #24484) ────────────────────── */
 
-const edgeLayoutView = createEdgeLayoutView({
-	elements: {
-		root: $('edge-layout-view'),
-		sessionSelect: $('elv-session-select'),
-		refresh: $('elv-refresh'),
-		run: $('elv-run'),
-		notice: $('elv-notice'),
-		listBody: $('elv-list-tbody'),
-		listEmpty: $('elv-list-empty'),
-		detail: $('elv-detail'),
-		detailTitle: $('elv-detail-title'),
-		detailMeta: $('elv-detail-meta'),
-		detailBody: $('elv-detail-body'),
-		findingsBody: $('elv-findings-body'),
-		findingsEmpty: $('elv-findings-empty'),
-		filterCategory: $('elv-filter-category'),
-		filterStatus: $('elv-filter-status'),
-		pager: document.querySelector('.elv-pager'),
-		pagerPrev: $('elv-pager-prev'),
-		pagerNext: $('elv-pager-next'),
-		pagerInfo: $('elv-pager-info')
-	},
-	api,
-	toast,
-	role: () => state.user?.role
-});
+	const edgeLayoutView = createEdgeLayoutView({
+		elements: {
+			root: $('edge-layout-view'),
+			sessionSelect: $('elv-session-select'),
+			refresh: $('elv-refresh'),
+			run: $('elv-run'),
+			notice: $('elv-notice'),
+			listBody: $('elv-list-tbody'),
+			listEmpty: $('elv-list-empty'),
+			detail: $('elv-detail'),
+			detailTitle: $('elv-detail-title'),
+			detailMeta: $('elv-detail-meta'),
+			detailBody: $('elv-detail-body'),
+			findingsBody: $('elv-findings-body'),
+			findingsEmpty: $('elv-findings-empty'),
+			filterCategory: $('elv-filter-category'),
+			filterStatus: $('elv-filter-status'),
+			pager: document.querySelector('.elv-pager'),
+			pagerPrev: $('elv-pager-prev'),
+			pagerNext: $('elv-pager-next'),
+			pagerInfo: $('elv-pager-info')
+		},
+		api,
+		toast,
+		role: () => state.user?.role
+	});
 
-/* ── Edge Accessibility view (Phase 07 · #24487) ───────────────────── */
+	/* ── Edge Accessibility view (Phase 07 · #24487) ───────────────────── */
 
-const edgeA11yView = createEdgeA11yView({
-	elements: {
-		root: $('edge-a11y-view'),
-		sessionSelect: $('eav-session-select'),
-		refresh: $('eav-refresh'),
-		scan: $('eav-scan'),
-		notice: $('eav-notice'),
-		listBody: $('eav-list-tbody'),
-		listEmpty: $('eav-list-empty'),
-		detail: $('eav-detail'),
-		detailTitle: $('eav-detail-title'),
-		detailMeta: $('eav-detail-meta'),
-		detailBody: $('eav-detail-body'),
-		findingsBody: $('eav-findings-body'),
-		findingsEmpty: $('eav-findings-empty'),
-		filterSeverity: $('eav-filter-severity'),
-		filterWcagVersion: $('eav-filter-wcag-version'),
-		filterWcagLevel: $('eav-filter-wcag-level'),
-		filterCategory: $('eav-filter-category'),
-		filterStatus: $('eav-filter-status'),
-		filterUrl: null,
-		filterMethod: $('eav-filter-method'),
-		pager: document.querySelector('.eav-pager'),
-		pagerPrev: $('eav-pager-prev'),
-		pagerNext: $('eav-pager-next'),
-		pagerInfo: $('eav-pager-info')
-	},
-	api,
-	toast,
-	role: () => state.user?.role
-});
+	const edgeA11yView = createEdgeA11yView({
+		elements: {
+			root: $('edge-a11y-view'),
+			sessionSelect: $('eav-session-select'),
+			refresh: $('eav-refresh'),
+			scan: $('eav-scan'),
+			notice: $('eav-notice'),
+			listBody: $('eav-list-tbody'),
+			listEmpty: $('eav-list-empty'),
+			detail: $('eav-detail'),
+			detailTitle: $('eav-detail-title'),
+			detailMeta: $('eav-detail-meta'),
+			detailBody: $('eav-detail-body'),
+			findingsBody: $('eav-findings-body'),
+			findingsEmpty: $('eav-findings-empty'),
+			filterSeverity: $('eav-filter-severity'),
+			filterWcagVersion: $('eav-filter-wcag-version'),
+			filterWcagLevel: $('eav-filter-wcag-level'),
+			filterCategory: $('eav-filter-category'),
+			filterStatus: $('eav-filter-status'),
+			filterUrl: null,
+			filterMethod: $('eav-filter-method'),
+			pager: document.querySelector('.eav-pager'),
+			pagerPrev: $('eav-pager-prev'),
+			pagerNext: $('eav-pager-next'),
+			pagerInfo: $('eav-pager-info')
+		},
+		api,
+		toast,
+		role: () => state.user?.role
+	});
+}
 
 // Orchestration executions (Prompt A §15, O6 #23626): execution history of
 // the central orchestrator's runtime module runs, inside the DOM Phases
@@ -1062,11 +1064,13 @@ function renderRunsEmptyState() {
 	el.runList.append(empty);
 }
 
+let unifiedExecutionsAvailable = false;
+
 async function refreshRuns() {
 	const [runs, matrices, executions] = await Promise.all([
 		api('/sessions').catch(() => []),
 		api('/matrix-runs').catch(() => ({ runs: [] })),
-		api('/executions').catch(() => null)
+		unifiedExecutionsAvailable ? api('/executions').catch(() => null) : null
 	]);
 	// DAE F14 (#24694): unified parent executions join the Recent list —
 	// an empty array renders nothing extra (rows), null (501 local mode /
@@ -9511,6 +9515,8 @@ async function bootWorkspace() {
 
 	const config = await api('/config').catch(() => undefined);
 	if (config) {
+		unifiedExecutionsAvailable = config.workspaceFeatures?.unifiedExecutions === true;
+		if (config.workspaceFeatures?.edgeSessions) initializeEdgeViews();
 		paintConfig(config);
 	}
 
