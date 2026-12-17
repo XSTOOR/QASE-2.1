@@ -206,7 +206,20 @@ async function settleText(target) {
 	});
 	const animations = pending();
 	if (!animations.length) return;
-	await Promise.race([Promise.allSettled(animations.map(a => a.finished)), new Promise(resolve => setTimeout(resolve, 1200))]);
+	// A late scroll reveal may be longer than the usual 1.2s. Wait for
+	// its actual finish, bounded even if a transition restarts or stalls.
+	let budget = 1200;
+	for (const a of animations) {
+		const end = a.effect.getComputedTiming().endTime;
+		const left = a.playbackRate < 0 ? a.currentTime : end - a.currentTime;
+		const remaining = left / Math.abs(a.playbackRate);
+		if (Number.isFinite(remaining) && remaining > 0 && remaining <= 2400)
+			budget = Math.max(budget, remaining + 100);
+	}
+	let timer;
+	try {
+		await Promise.race([Promise.allSettled(animations.map(a => a.finished)), new Promise(resolve => { timer = setTimeout(resolve, budget); })]);
+	} finally { clearTimeout(timer); }
 	return { count: animations.length, unsettled: pending().length > 0 };
 }
 

@@ -154,7 +154,14 @@ export function scenariosFromGraph({ graph: model, start, signedInUrl, signedIn,
 			if (graph.pages[url].features?.forms && !historyPages.includes(url)) add('history', [url], { pairHistory: true });
 		}
 	}
-	add('persistence', [signedIn && signedInUrl ? signedInUrl : ranked[0]]);
+	// The graph can reorder pages when late controls appear. Keep the first
+	// two public pages stable across replans instead of relying on a rank change
+	// to create the second reload check. Never expand a signed-in workflow.
+	if (options.publicStandard && !signedIn && !signedInUrl) {
+		const eligible = ranked.filter(url => !graph.pages[url]?.login && (graph.pages[url]?.status ?? 200) < 400);
+		const ordered = [...new Set([...(options.plannedPages ?? []).filter(url => eligible.includes(url)), ...eligible])];
+		for (const url of ordered.slice(0, Math.min(2, options.maxPages ?? 2))) add('persistence', [url]);
+	} else add('persistence', [signedIn && signedInUrl ? signedInUrl : ranked[0]]);
 	add('hover', [ranked[0]]);
 	add('reduced_motion', [signedInUrl ?? ranked[0]]);
 	add('dom_idle', [...new Set([signedInUrl, ...key].filter(Boolean))].slice(0, 3));

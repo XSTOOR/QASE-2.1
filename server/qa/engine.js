@@ -1155,8 +1155,8 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	}
 
 	/** Opens a page, re-authenticating once when a signed-in page bounces to sign-in. */
-	async function openPageRaw(url, { profile = primary, anonymous, colorScheme, reducedMotion, isolated, noReauth, quietMs, onLogClose, dialogCheckId } = {}) {
-		let { page, log } = await browser.openPage(profile, { anonymous, colorScheme, reducedMotion, isolated, onLogClose });
+	async function openPageRaw(url, { profile = primary, anonymous, colorScheme, reducedMotion, isolated, interaction, noReauth, quietMs, onLogClose, dialogCheckId } = {}) {
+		let { page, log } = await browser.openPage(profile, { anonymous, colorScheme, reducedMotion, isolated, interaction, onLogClose });
 		if (url && url !== 'about:blank') await browser.goto(page, url, log, quietMs ? { quietMs } : undefined);
 		if (state.signedIn && !anonymous && !noReauth && url && url !== 'about:blank' && !isLoginUrl(url) && await isSignInPage(page)) {
 			await page.close().catch(() => {});
@@ -1642,6 +1642,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 		return [...views, ...screens].slice(0, 30);
 	};
 	const executorContext = deadline => ({
+		publicBatch: Boolean(publicBatch() && !state.allowWrites),
 		browser, profile: primary, open: (url, opts) => openPage(url, opts), fetchImpl, deadline, save, model, signedIn: Boolean(state.signedIn),
 		isSignInPage, isLoginUrl, origin, start: session.targetUrl, signedInUrl: state.signedInUrl,
 		reauthenticate: url => reauthenticate(url),
@@ -1907,7 +1908,8 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					await progress(`Clicking menus and toggles on ${pathOf(url)} (${profile.label})`);
 					// A toggle may persist a colour scheme or other preference.
 					// Keep public probes out of later page audits and sibling tabs.
-					const { page, log } = await openPage(url, { profile, isolated: Boolean(publicBatch()) });
+					const { page, log } = await openPage(url, { profile, isolated: Boolean(publicBatch()),
+						interaction: browser.engine === 'firefox' && publicBatch() && !state.allowWrites });
 					browser.setActivePage(page);
 					try {
 						const reload = async () => { await browser.goto(page, url, log, { quietMs: 800 }).catch(() => {}); };
@@ -3503,7 +3505,9 @@ onStep: step => {
 		// Stage E. Execute with continuous replanning.
 		await stage('execute', async deadline => {
 			let processed = 0;
-			const freeLinkSlots = () => publicBatch() && !state.allowWrites ? Math.min(browser.engine === 'firefox' ? 3 : 5, publicSlots) : 0;
+			// A fourth Firefox worker can use an idle slot when checks finish.
+			// The page scheduler, load semaphore and slow-host backoff still apply.
+			const freeLinkSlots = () => publicBatch() && !state.allowWrites ? Math.min(browser.engine === 'firefox' ? 4 : 5, publicSlots) : 0;
 			const drainLinks = async (parallel, takeMore, capacity) => {
 				const total = processed + navigationJobs.reduce((n, job) => n + job.pending.length, 0);
 				if (total === processed) return;

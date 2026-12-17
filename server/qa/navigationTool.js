@@ -76,7 +76,7 @@ async function stableDestination(page, href) {
 		if (!before) return false;
 		await page.waitForTimeout(550);
 		const after = page.url() === href && await sample();
-		return after?.identity === before.identity && { heading: before.heading && after.heading };
+		return after?.identity === before.identity && { heading: before.heading && after.heading, identity: before.identity };
 	} catch { return false; }
 }
 
@@ -210,7 +210,8 @@ export function navigationAdapter({ browser, save, request, isSignInPage, dialog
 			phase?.('destination load');
 			// Firefox may return from the press while its main request is
 			// still pending. Observe only that request; never issue a new one.
-			if (!recovered && browser.engine === 'firefox' && page.url() === sourceUrl && pending.request && !pending.ambiguous)
+			if (!recovered && browser.engine === 'firefox' && pending.request && !pending.ambiguous
+				&& (page.url() === sourceUrl || (page.url() === first.href && !pending.responded)))
 				recovered = await waitForArrival(page, pending, first.href, { deadline, signal, current });
 			if (deferNavigation && responses.has(first.href)) stable = await stableDestination(page, first.href);
 			if (!stable) await browser.settle(page, { quietMs: 600 });
@@ -337,6 +338,11 @@ export function navigationAdapter({ browser, save, request, isSignInPage, dialog
 		} else verdict = 'passed';
 		return {
 			...observed, verdict, artifactId, reason,
+			// Ephemeral, never copied into the saved controls. Only a witnessed
+			// GET with no redirect may serve as the next worker's fresh source.
+			sourceIdentity: firefox && measured && artifactId && status === 200 && pending.responded
+				&& !pending.ambiguous && responses.size === 1 && !destination.search && !destination.hash
+				? stable.identity : undefined,
 			discoveredUrls: reached && !destination.search ? [destination.href] : []
 		};
 	}
@@ -471,7 +477,13 @@ export async function finishNavigation({ jobs, session, browser, signal, paralle
 				await new Promise(resolve => setTimeout(resolve, 200));
 				continue;
 			}
-			const [job, link] = pending.shift();
+			// A previous click may already have loaded the next source. Only
+			// reuse the document once, in this worker, for another authorized
+			// job with the same profile. Its links still require a fresh match.
+			const idle = workerTab.idle;
+			const next = idle?.identity ? pending.findIndex(([job]) =>
+				job.profile === idle.profile && job.selection.sourceUrl === idle.page.url()) : -1;
+			const [job, link] = pending.splice(Math.max(0, next), 1)[0];
 			const retrying = job.restoreRetries?.has(link);
 			const { selection, check, profile } = job;
 			const { sourceUrl, runId, checkId } = selection;
@@ -495,14 +507,21 @@ export async function finishNavigation({ jobs, session, browser, signal, paralle
 					page = tab.page;
 				} else {
 					await tab?.page.close().catch(() => {});
-					({ page } = await browser.openPage(profile));
+					({ page } = await browser.openPage(profile, reuseTabs ? { background: true } : undefined));
 				}
 				stop.addEventListener('abort', close, { once: true });
 				if (!current()) continue;
 				const restore = () => browser.goto(page, sourceUrl, undefined, { restoringLinks: true, timeoutMs: Math.max(1, Math.min(reuseTabs ? 15000 : 10000, deadline - Date.now())) });
-				let response;
-				try { response = await restore(); }
-				catch (error) {
+				let response, fresh;
+				try {
+					fresh = next >= 0 && page === idle.page && page.url() === sourceUrl
+						&& await page.evaluate(identity => {
+							const h = document.querySelector('h1,[role=heading]');
+							return !window.name && !sessionStorage.length && !window.opener && h?.getClientRects().length
+								&& JSON.stringify([location.href, performance.timeOrigin, document.title, h.innerText]) === identity;
+						}, idle.identity).catch(() => false);
+					if (!fresh) response = await restore();
+				} catch (error) {
 					if (retrying || !current() || !/timeout|timed out|navigation deadline|net::ERR_(?:CONNECTION_RESET|NETWORK_CHANGED|CONNECTION_CLOSED)/i.test(error.name + ' ' + error.message)
 						|| deadline - Date.now() < 4000) throw error;
 					slowUntil = Date.now() + 5000;
@@ -514,7 +533,7 @@ export async function finishNavigation({ jobs, session, browser, signal, paralle
 					continue;
 				}
 				if (Date.now() - started > 4000) pressureUntil = Date.now() + 2500;
-				if (!response?.ok() || page.url() !== sourceUrl || await job.isSignInPage(page) || await job.dialogProof?.(page, checkId)) {
+				if ((!fresh && !response?.ok()) || page.url() !== sourceUrl || await job.isSignInPage(page) || await job.dialogProof?.(page, checkId)) {
 					result = { verdict: 'inconclusive', reason: 'The original page was unavailable, redirected or blocked.' };
 				} else {
 					const restoreAnchor = async () => restoredAnchor(link, job.inventory, await page.evaluate(navigationSections, { inventory: true }));
@@ -541,7 +560,7 @@ export async function finishNavigation({ jobs, session, browser, signal, paralle
 				stop.removeEventListener('abort', close);
 				if (reuseTabs && result?.actual && current() && pending.length && takeMore()
 					&& await page.evaluate(() => !window.name && !sessionStorage.length && !window.opener).catch(() => false)) {
-					workerTab.idle = { page, profile, origin: new URL(sourceUrl).origin };
+					workerTab.idle = { page, profile, origin: new URL(sourceUrl).origin, identity: result.sourceIdentity };
 				} else await close();
 			}
 			if (!current()) continue;

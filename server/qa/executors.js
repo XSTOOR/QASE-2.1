@@ -18,11 +18,48 @@ const heading = page => page.evaluate(() => (document.querySelector('h1')?.inner
 async function withPage(ctx, url, options, work) {
 	const { page, log } = await ctx.open(url, options);
 	try { return await work(page, log); }
-	finally { await page.close().catch(() => {}); }
+	finally {
+		if (ctx.releaseKeyboardPage) await ctx.releaseKeyboardPage(page);
+		else await page.close().catch(() => {});
+	}
+}
+
+// Keyboard input and browser protocol reads can stay pending after the
+// page budget expires. A stalled Firefox tab must not hold the entire
+// public page queue open. It owns an isolated context and is never retried.
+async function keyboard(ctx, scenario) {
+	if (!ctx.publicBatch || ctx.browser.engine !== 'firefox') return walkKeyboard(ctx, scenario);
+	const timeout = { candidates: [], tested: 0, evidence: [],
+		inconclusive: 'Firefox did not finish the keyboard check before the page deadline. Incomplete focus observations were discarded.' };
+	if (!timeLeft(ctx)) return timeout;
+	let current, expired = false, timer;
+	const releaseKeyboardPage = page => {
+		if (current !== page) return;
+		current = undefined;
+		return page.close().catch(() => {});
+	};
+	const guarded = { ...ctx,
+		async open(url, opts) {
+			const opened = await ctx.open(url, { ...opts, isolated: true });
+			current = opened.page;
+			if (expired) { void releaseKeyboardPage(current); throw Error(timeout.inconclusive); }
+			return opened;
+		},
+		releaseKeyboardPage, expired: () => expired
+	};
+	const limit = new Promise(resolve => {
+		timer = setTimeout(() => {
+			expired = true;
+			if (current) void releaseKeyboardPage(current);
+			resolve(timeout);
+		}, Math.max(1, ctx.deadline - Date.now()));
+	});
+	try { return await Promise.race([walkKeyboard(guarded, scenario), limit]); }
+	finally { clearTimeout(timer); }
 }
 
 /** Keyboard: Tab order, visible focus, traps, headings, landmarks, skip link. */
-async function keyboard(ctx, scenario) {
+async function walkKeyboard(ctx, scenario) {
 	const candidates = [];
 	const evidence = [];
 	let inconclusive;
@@ -39,10 +76,13 @@ async function keyboard(ctx, scenario) {
 				const focusables = [...document.querySelectorAll('a[href], button, input:not([type=hidden]), select, textarea, [tabindex]:not([tabindex="-1"])')].filter(el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }).length;
 				return { h1: levels.filter(level => level === 1).length, skip, documentId: performance.timeOrigin, focusables };
 			});
+			if (ctx.expired?.()) return;
 			await page.mouse.click(1, 1).catch(() => {});
 			const stops = [];
 			for (let i = 0; i < Math.min(30, structure.focusables + 2); i++) {
+				if (ctx.expired?.()) return;
 				await page.keyboard.press(tabKey(ctx.browser.engine));
+				if (ctx.expired?.()) return;
 				stops.push(await page.evaluate(() => {
 					const el = document.activeElement;
 					if (!el || el === document.body) return { tag: 'body' };

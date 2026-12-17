@@ -1,7 +1,7 @@
 /**
  * Browser layer for the QA engine.
  *
- * One Playwright browser per run, one context per viewport profile. The layer
+ * One primary browser per run, with optional isolated Firefox rendering for public checks. The layer
  * owns three safety properties:
  *   1. Scope: top-level navigation stays on the target origin (plus any
  *      operator-allowed origins); off-site navigations are aborted and noted.
@@ -15,6 +15,7 @@
  * It also streams JPEG frames to the dashboard's live view.
  */
 import { chromium } from 'playwright';
+import { availableParallelism, freemem, totalmem } from 'node:os';
 import { classifyNavigationError } from './navigationDiagnostics.js';
 import { createRuntimeDiagnostics } from './runtimeDiagnostics.js';
 import { createAnimationTiming } from './animationTiming.js';
@@ -237,7 +238,12 @@ export function blockedTelemetryCounter(event, request) {
 	const frame = request.frame(), owner = frame.page();
 	const host = new URL(owner.url()).hostname.replace(/\.$/, '');
 	const main = frame === owner.mainFrame();
-	if (event.navigation && !main && !/(^|\.)facebook\.com$/i.test(host)
+	// Firefox uses sendBeacon in the top frame for the same tracking
+	// endpoint that other engines submit through a child frame. Never exempt
+	// form submissions, arbitrary fetches, or writes to the tested app.
+	const pixel = (event.navigation && !main)
+		|| (!event.navigation && main && request.resourceType() === 'beacon');
+	if (pixel && !/(^|\.)facebook\.com$/i.test(host)
 		&& target.origin === 'https://www.facebook.com' && target.pathname === '/tr/') return 'blockedPixelPosts';
 	if (!event.navigation && main && request.resourceType() === 'fetch'
 		&& !/(^|\.)(google|google-analytics)\.com$/i.test(host) && target.pathname === '/g/collect'
@@ -346,6 +352,8 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	let frameTimer;
 	let framePending = false;
 	const measuring = new WeakSet();
+	let measuringAnimation = false;
+	const localFirefox = () => engine.id === 'firefox' && limitPageLoads?.() && !allowWrites;
 	let lastFrameKey;
 	let lastFrame;
 	// Every refusal is counted so detectors and the explorer can tell harness
@@ -371,17 +379,41 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	};
 
 	// anonymous: never carries the signed-in state (authorization checks).
+	// Animation filmstrips compete with navigation screenshots for the same
+	// Firefox compositor. On capable local hosts put only isolated, unsigned
+	// interaction documents on a second compositor. Context setup, scope,
+	// diagnostics, write guards and the timing gate below remain shared.
+	let interactionHost;
+	async function renderHost() {
+		if (closing || !headless || !localFirefox() || plan.remote || plan.brandedExecutablePath
+			|| session.qaAuth?.authorized || storageState || sessionSnapshot || session.hybrid?.signedIn) return browser;
+		if (!interactionHost) {
+			if (availableParallelism() < 8 || totalmem() < 12 * 2 ** 30 || freemem() < 2 * 2 ** 30) return browser;
+			interactionHost = launchEngine(engine, headless).then(async host => {
+				if (closing || host.version() !== browser.version()) {
+					await host.close().catch(() => {});
+					return browser;
+				}
+				host.once('disconnected', () => { if (!closing) diagnostics.issue('Interaction browser disconnected'); });
+				return host;
+			}).catch(() => browser);
+		}
+		const host = await interactionHost;
+		return host.isConnected() ? host : browser;
+	}
+
 	// isolated: a private context the caller owns (offline/network emulation).
-	async function context(profile, { reducedMotion, colorScheme, anonymous = false, isolated = false } = {}) {
+	async function context(profile, { reducedMotion, colorScheme, anonymous = false, isolated = false, interaction = false } = {}) {
 		const key = `${profile.name}:${reducedMotion ?? 'no-preference'}:${colorScheme ?? 'light'}:${anonymous ? 'anon' : 'user'}`;
 		if (!isolated && contexts.has(key)) return contexts.get(key);
+		const host = isolated && interaction ? await renderHost() : browser;
 		// A device-farm browser is the real device: no emulation on top of it.
 		const created = plan.remote ? await browser.newContext({
 			...(storageState && !anonymous ? { storageState } : {}),
 			reducedMotion: reducedMotion ?? 'no-preference',
 			colorScheme: colorScheme ?? 'light',
 			acceptDownloads: false
-		}) : await browser.newContext({
+		}) : await host.newContext({
 			viewport: profile.viewport,
 			// Firefox otherwise exposes the host screen to screen.width and
 			// device-width media queries, even with a phone-sized viewport.
@@ -499,7 +531,9 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 			socket.on('socketerror', error => { if (entry.errors.length < 5) entry.errors.push(diagnostics.policy.message(error)); });
 			socket.on('close', () => { entry.closedAt = Date.now(); });
 		});
-		activePage = page;
+		// Background link workers capture their own destination evidence.
+		// Do not redirect the live preview timer to each short-lived worker.
+		if (!options.background || !activePage || activePage.isClosed()) activePage = page;
 		// Isolated pages own their context: closing the page closes it.
 		if (options.isolated) page.once('close', () => { ctx.close().catch(() => {}); });
 		return { page, log };
@@ -685,8 +719,10 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		const url = page.url().split('#')[0];
 		if (load || settledUrls.get(page) !== url) {
 			const grace = limitPageLoads?.() ? page.waitForTimeout(300).catch(() => {}) : undefined;
+			const fonts = localFirefox() ? waitForFonts(page) : undefined;
 			await page.waitForLoadState('networkidle', { timeout: quietMs + 1000 }).catch(() => {});
-			await waitForFonts(page);
+			await (fonts ?? waitForFonts(page));
+			if (fonts && await page.evaluate(() => document.fonts?.status === 'loading').catch(() => false)) await waitForFonts(page);
 			await (grace ?? page.waitForTimeout(300).catch(() => {}));
 			await scrollStill(page, 2000);
 			settledUrls.set(page, page.url().split('#')[0]);
@@ -731,6 +767,9 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	async function pointAt(page, target, label, { click = true } = {}) {
 		if (target && typeof target.evaluate === 'function') await revealInLayout(target);
 		if (!showCursor || !page || page.isClosed()) return;
+		// Neither a background page nor a filmstrip displays the preview cursor.
+		// activate() still scrolls and hit-tests the target immediately before the press.
+		if (localFirefox() && (page !== activePage || measuring.has(page))) return;
 		try {
 			// The cursor shows the exact point the press will use (aimPoint), not a guess.
 			const aim = target && typeof target.boundingBox === 'function' ? await aimPoint(target) : undefined;
@@ -828,7 +867,16 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 
 	async function measureAim(locator) {
 		try {
-			await locator.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
+			// Scroll off-screen controls into the middle of the viewport before
+			// sampling the hit target. Firefox can otherwise align the control
+			// behind a sticky header or footer and wait for a click that cannot land.
+			if (localFirefox()) {
+				await locator.evaluate(el => {
+					const r = el.getBoundingClientRect();
+					if (r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth)
+						el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+				}, undefined, { timeout: 2000 });
+			} else await locator.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
 			return await locator.evaluate(element => {
 				const interactive = 'a[href],button,input,select,textarea,summary,label,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=checkbox],[role=switch],[contenteditable=true],[onclick]';
 				const r = element.getBoundingClientRect();
@@ -859,7 +907,11 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	}
 
 	async function interact(work, { measureAnimation = false } = {}) {
-		if (measureAnimation) return timing.measure(() => interact(work));
+		if (measureAnimation) return timing.measure(async () => {
+			measuringAnimation = true;
+			try { return await interact(work); }
+			finally { measuringAnimation = false; }
+		});
 		interacting++;
 		try { return await work(); }
 		finally { setTimeout(() => { interacting = Math.max(0, interacting - 1); }, 1500); }
@@ -905,7 +957,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		stopFrames();
 		frameTimer = setInterval(async () => {
 			const page = activePage;
-			if (!page || page.isClosed() || marking || framePending || measuring.has(page)) return;
+			if (!page || page.isClosed() || marking || framePending || measuring.has(page) || measuringAnimation) return;
 			framePending = true;
 			try {
 				const bytes = await page.screenshot({ type: 'jpeg', quality: Number(env.QASE_FRAME_QUALITY) || 55, timeout: 1500, animations: 'allow' });
@@ -932,6 +984,8 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		await diagnostics.flush().catch(() => {});
 		for (const ctx of contexts.values()) await ctx.close().catch(() => {});
 		contexts.clear();
+		const secondary = await interactionHost;
+		if (secondary && secondary !== browser) await secondary.close().catch(() => {});
 		await browser.close().catch(() => {});
 	}
 

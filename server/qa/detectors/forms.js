@@ -54,14 +54,14 @@ async function inventory(page) {
 					required: field.required || field.getAttribute('aria-required') === 'true' || /\*\s*$/.test(field.labels?.[0]?.innerText ?? ''),
 					emailLike: field.type === 'email' || /e-?mail/i.test(`${field.name} ${label} ${field.id}`), autocomplete: field.getAttribute('autocomplete') };
 			}),
-			hasSubmit: Boolean(form.querySelector('button:not([type=button]):not([type=reset]),input[type=submit],input[type=image]'))
+			hasSubmit: [...document.querySelectorAll('button,input[type=submit],input[type=image]')].some(el => el.form === form && ['submit', 'image'].includes(el.type))
 		};
 	})).catch(() => []);
 }
 
 // Runs in the page. Keep field values and DOM references inside the browser.
 function watchRequiredFields(form, required) {
-	const fields = required.map(({ id, label }) => ({ field: form.querySelector('[data-qase-field="' + id + '"]'), label }))
+	const fields = required.map(({ id, label }) => ({ field: [...form.elements].find(el => el.dataset.qaseField === id), label }))
 		.filter(({ field }) => field && !field.matches(':disabled, [readonly]') && field.value === '');
 	const errorSelector = '.field-error,.invalid-feedback,.error,[data-field-error]';
 	const visibleText = node => node?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && node.getClientRects().length ? (node.innerText || '').trim().slice(0, 160) : '';
@@ -100,14 +100,14 @@ function watchRequiredFields(form, required) {
 		submit = e;
 		missingAtSubmit = fields.some(({ field }) => field.isConnected && field.value === '');
 	};
-	const onClick = e => { if (e.isTrusted && e.target.closest?.('button:not([type]),button[type=submit],input[type=submit],input[type=image]')) click = e; };
+	const onClick = e => { if (e.isTrusted && e.target.closest?.('button:not([type]),button[type=submit],input[type=submit],input[type=image]')?.form === form) click = e; };
 	form.addEventListener('invalid', onInvalid, true);
 	form.addEventListener('submit', onSubmit, true);
-	form.addEventListener('click', onClick, true);
+	document.addEventListener('click', onClick, true);
 	return () => {
 		form.removeEventListener('invalid', onInvalid, true);
 		form.removeEventListener('submit', onSubmit, true);
-		form.removeEventListener('click', onClick, true);
+		document.removeEventListener('click', onClick, true);
 		const nativeField = invalid?.target;
 		const nativeMessage = nativeField && nativeField === document.activeElement && !invalid.defaultPrevented && nativeField.validationMessage;
 		const field = nativeMessage ? fields.find(entry => entry.field === nativeField)?.label : undefined;
@@ -139,6 +139,33 @@ function requiredVerdict(observed, empty) {
 		return { status: 'passed', field: first.field, detail: 'The form blocked the action and showed “' + first.message + '”' };
 	}
 	return { status: 'inconclusive', detail: 'Could not verify both a blocked submission and visible feedback for the empty required field.' };
+}
+
+// A submitter can live outside its form, or inside a different one. Bind
+// the eligible control by its actual owner. Never fall back to Enter when
+// the only submitter is unavailable or would override the planned action.
+async function submitControl(page, form) {
+	const owner = page.locator('[data-qase-form="' + form.index + '"]');
+	const state = await owner.evaluate((node, expected) => {
+		if (node.action !== expected.action || node.method !== expected.method) return 'changed';
+		const buttons = [...document.querySelectorAll('button,input[type=submit],input[type=image]')]
+			.filter(el => el.form === node && ['submit', 'image'].includes(el.type));
+		if (!buttons.length) return expected.hasSubmit ? 'changed' : 'implicit';
+		const visible = buttons.filter(el => !el.matches(':disabled,[aria-disabled=true]') && !el.closest('[inert]')
+			&& el.getClientRects().length && el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }));
+		if (visible.length !== 1) return 'unavailable';
+		const [button] = visible;
+		if (button.matches('[formtarget],[formaction],[formmethod]')) return 'override';
+		button.setAttribute('data-qase-submit', String(expected.index));
+		return 'ready';
+	}, form, { timeout: 2500 });
+	if (state === 'implicit') return;
+	if (state !== 'ready') throw Error('Submit control ' + state);
+	const control = page.locator('[data-qase-submit="' + form.index + '"]');
+	if (!await control.evaluate((el, index) => el.form === document.querySelector('[data-qase-form="' + index + '"]')
+		&& ['submit', 'image'].includes(el.type) && !el.matches(':disabled,[aria-disabled=true],[formtarget],[formaction],[formmethod]'),
+		form.index, { timeout: 2000 })) throw Error('Submit control changed');
+	return control;
 }
 
 async function feedback(page, formIndex) {
@@ -187,9 +214,9 @@ export async function testForms(page, { url, viewport, browser, blocked, reload,
 			};
 			page.on('request', track);
 			const activated = await browser.interact(async () => {
-				const button = page.locator(`[data-qase-form="${form.index}"] button:not([type=button]):not([type=reset]), [data-qase-form="${form.index}"] input[type=submit]`).first();
-				if (form.hasSubmit && await button.count()) {
-					if (browser.activate) await browser.activate(button, { timeout: 8000 });
+				const button = await submitControl(page, form);
+				if (button) {
+					if (browser.activate) await browser.activate(button, { timeout: browser.engine === 'firefox' ? 12000 : 8000 }, page);
 					else {
 						await revealInLayout(button);
 						await button.click({ timeout: 8000 });

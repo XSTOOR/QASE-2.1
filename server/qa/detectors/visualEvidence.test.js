@@ -152,3 +152,10 @@ test('unsettled text is left for review when a finite animation exceeds the wait
 	assert.match(result.visualGap ?? '', /animation/i);
 	assert.ok(result.kinds.includes('page.text_clipped'));
 });
+
+test('text settling follows a finite 1.75s reveal through its last frame', async () => {
+	const result = await audit('<style>@keyframes reveal{from{transform:translateY(20px)}to{transform:translateY(0)}}</style>' +
+		'<p style="animation:reveal 1.75s linear">Visible headline</p>');
+	assert.equal(result.visualGap, undefined);
+	assert.match(result.visualEvidence.join(' '), /finite animation/);
+});

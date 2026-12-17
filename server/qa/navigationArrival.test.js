@@ -172,3 +172,52 @@ for (const mode of ['redirect', 'login', 'abort', 'stale', 'failed request']) {
 		assert.deepEqual(shots, [0]);
 	});
 }
+
+test('Firefox can use a fresh public destination as the next source only while it is still the same document', async t => {
+	const instance = await firefox.launch();
+	t.after(() => instance.close());
+	for (const change of ['none', 'reload', 'storage']) {
+		const origin = 'https://fixture.test';
+		const session = { id: 'chain', mode: 'qa', selectedTests: ['navigation'] };
+		const jobs = [], profile = {}, clicks = [], loads = [], saved = [];
+		const openPage = async () => {
+			const page = await instance.newPage();
+			await page.route('**/*', route => {
+				const path = new URL(route.request().url()).pathname;
+				const name = path.slice(1);
+				const links = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot', 'Golf']
+					.filter(label => label !== name).map(label => '<a href="/' + label + '">' + label + '</a>');
+				return route.fulfill({ contentType: 'text/html', body: '<title>' + name + '</title><h1>' + name + '</h1><header>' + links.join(' ') + '</header>' });
+			});
+			return { page };
+		};
+		let current;
+		const browser = { engine: 'firefox', openPage, interact: work => work(), inScope: url => new URL(url).origin === origin,
+			activate: async link => { current = link.page(); clicks.push(await link.innerText()); await link.click(); },
+			goto: (page, url) => { loads.push(url); return page.goto(url); }, settle: page => page.waitForLoadState('load') };
+		const adapter = navigationAdapter({ browser, request: {}, parallelLinks: true,
+			isSignInPage: async () => false, save: async (bytes, label, meta) => { saved.push(meta.checkId); return 'shot-' + saved.length; },
+			deferNavigation: job => {
+				const { selection } = job;
+				const check = { id: selection.checkId, page: selection.sourceUrl, unit: 'navigation', state: 'inconclusive', navigation: selection };
+				jobs.push({ ...job, profile, check });
+			} });
+		for (const name of ['Alpha', 'Bravo']) {
+			const sourceUrl = origin + '/' + name;
+			const { page } = await openPage();
+			await page.goto(sourceUrl);
+			await adapter({ runId: session.id, checkId: 'navigation:/' + name, sourceUrl, section: 'header' },
+				{ page, deadline: Date.now() + 10000, signal: new AbortController().signal });
+			await page.close();
+		}
+		await finishNavigation({ jobs, session, browser, parallel: 1, capacity: () => 1, deadline: Date.now() + 30000,
+			takeMore: () => clicks.length < 2, update: async (_, snapshot) => {
+				assert.ok(snapshot.artifactId);
+				if (clicks.length === 1 && change === 'reload') await current.reload();
+				if (clicks.length === 1 && change === 'storage') await current.evaluate(() => sessionStorage.setItem('id', 'test'));
+			} });
+		assert.deepEqual(loads, change === 'none' ? [origin + '/Alpha'] : [origin + '/Alpha', origin + '/Bravo']);
+		assert.deepEqual(clicks, ['Bravo', 'Alpha']);
+		assert.deepEqual(saved, ['navigation:/Alpha', 'navigation:/Bravo']);
+	}
+});

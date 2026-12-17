@@ -468,3 +468,14 @@ test('paired browser history visits both routes and refuses login redirects', as
 	assert.match(result.evidence[0], /forward ×1: \/, \/about\//);
 	await assert.rejects(EXECUTORS.history(ctx, check('/protected')), /History setup/);
 });
+
+test('the first two public reload checks survive ranking changes within the page cap', () => {
+	const graph = createAppGraph(), start = 'https://fixture.test/';
+	const plannedPages = [start, start + 'second/'];
+	for (const url of [...plannedPages, start + 'other/']) graph.addPage(url, { status: 200, features: { forms: url.endsWith('other/') ? 3 : 0 } });
+	const reloads = (maxPages, auth) => scenariosByPage({ graph, start, ...auth, options: { ...OPTIONS, publicStandard: true, maxPages, plannedPages } })
+		.filter(s => s.unit === 'persistence').flatMap(s => s.targets);
+	assert.deepEqual(reloads(3), plannedPages);
+	assert.deepEqual(reloads(1), [start]);
+	assert.deepEqual(reloads(3, { signedIn: true, signedInUrl: plannedPages[1] }), [plannedPages[1]]);
+});

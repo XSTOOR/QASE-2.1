@@ -226,6 +226,15 @@ async function arm(page, id, readOnlyPublic = false, following = false) {
 				&& items.every(el => el.parentElement === items[0].parentElement && categories.has(el.dataset.cat))) {
 				const category = trigger.dataset.cat;
 				const expected = items.filter(el => /^all$/i.test(category) || el.dataset.cat === category);
+				// Replaying a filter is safe only for the same labelled group, the
+				// same starting selection and the same ordered set of local cards.
+				if (expected.length && buttons.filter(el => el.getAttribute('aria-pressed') === 'true').length === 1
+					&& items.every(el => el.origin === location.origin)
+					&& !trigger.matches('[aria-haspopup],[popovertarget],[aria-controls],[onclick]')) {
+					record.filterKey = JSON.stringify([group.getAttribute('aria-label'), category,
+						buttons.map(el => [el.dataset.cat, el.getAttribute('aria-pressed')]),
+						items.map(el => [el.dataset.cat, el.href])]);
+				}
 				record.filter = () => {
 					if (trigger.dataset.cat !== category || !trigger.isConnected || !expected.length
 						|| !buttons.every(el => el.isConnected && el.getAttribute('aria-pressed') === String(el === trigger))
@@ -394,6 +403,7 @@ async function inspect(page, id, moreControls = false) {
 			disclosureKey: record.disclosureOpen?.() ? record.disclosureKey : undefined,
 			copied: record.copied === true,
 			theme: record.theme?.(),
+			filterKey: record.filterKey,
 			filter: record.filter ? ((!record.wasActive || record.cardsUpdated) && record.filter()) || false : undefined,
 			expandedAfter: trigger?.getAttribute('aria-expanded'), triggerPresent: Boolean(trigger),
 			region: region ? { x: Math.round(region.left + scrollX), y: Math.round(region.top + scrollY), width: Math.round(region.width), height: Math.round(region.height), left: region.left, right: region.right, top: region.top, bottom: region.bottom } : null,
@@ -488,12 +498,12 @@ function canMeasureToggle(before, after, localChange) {
 	return Boolean(localChange) && pixels + analytics > 0 && after.write_blocked - before.write_blocked === pixels + analytics;
 }
 
-// Repeat only a known disclosure from its original state. A public FAQ
+// Repeat only a known disclosure or verified filter from its original state. A public FAQ
 // must already have demonstrated a real change in its paired answer.
-async function remeasure(page, { trigger, faqToggle, disclosureKey, signature }, browser, reload, url, limit, deadline, adjacentFaq) {
+async function remeasure(page, { trigger, faqToggle, disclosureKey, filterKey, filter, signature }, browser, reload, url, limit, deadline, adjacentFaq) {
 	const closedDisclosure = trigger.expanded === 'false' && trigger.selector.startsWith('#');
 	const expired = { gap: 'had insufficient time for a safe animation recheck.' };
-	if (trigger.tag !== 'button' || !(closedDisclosure || faqToggle)) return { gap: 'was not a repeatable disclosure.' };
+	if (trigger.tag !== 'button' || !(closedDisclosure || faqToggle || filterKey)) return { gap: 'was not a repeatable disclosure.' };
 	if (Date.now() + 5000 >= deadline) return expired;
 	// Replay an adjacent FAQ pair in its original order only when the first
 	// repeat succeeded and the second answer is still the same closed sibling.
@@ -510,7 +520,7 @@ async function remeasure(page, { trigger, faqToggle, disclosureKey, signature },
 	let matches = await findTriggers(page, limit, trigger);
 	// The opener may mount before its panel. Check identity again in arm()
 	// and immediately before dispatch, even after a successful wait.
-	while (disclosureKey && page.url() === url && Date.now() < until) {
+	while ((disclosureKey || !matches.length) && page.url() === url && Date.now() < until) {
 		if (matches.length && await page.evaluate(id => Boolean(document.getElementById(id)), trigger.controls)) break;
 		await page.waitForTimeout(Math.max(0, Math.min(120, until - Date.now())));
 		matches = await findTriggers(page, limit, trigger);
@@ -528,16 +538,21 @@ async function remeasure(page, { trigger, faqToggle, disclosureKey, signature },
 		&& el.getAttribute('aria-expanded') === 'false' && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1)) return { gap: 'was no longer a unique, closed disclosure outside a form.' };
 	const before = browser.blocked?.(page) ?? {};
 	const result = await browser.interact(async () => {
-		if (page.url() !== url || Date.now() + 1500 >= deadline || !await arm(page, id, Boolean(faqToggle || disclosureKey), Boolean(following))) return;
+		if (page.url() !== url || Date.now() + 1500 >= deadline || !await arm(page, id, Boolean(faqToggle || disclosureKey || filterKey), Boolean(following))) return;
 		if (!(await findTriggers(page, limit, trigger, true)).length || page.url() !== url || Date.now() + 1500 >= deadline) return inspect(page, id);
 		if (disclosureKey && !await sameClosedDisclosure(control, disclosureKey)) return inspect(page, id);
+		if (filterKey && !await control.evaluate((el, key) => {
+			const record = window.__qaseInteraction;
+			return record?.trigger === el && record.filterKey === key && !el.form && !el.closest('form,a,[contenteditable]')
+				&& !el.matches('[form],[formaction],[data-action],[command],[onclick],[aria-controls],[aria-haspopup],[popovertarget]');
+		}, filterKey, { timeout: 1500 })) return inspect(page, id);
 		if (faqToggle && !await control.evaluate((el, { expected, following }) => {
 			const record = window.__qaseInteraction;
 			const current = record?.faqState?.();
 			return record?.trigger === el && (!following || record.canFollow?.(el))
 				&& current?.identity === expected.identity && current.open === expected.open;
 		}, { expected: faqToggle, following }, { timeout: 1000 })) return inspect(page, id);
-		if (browser.activate) await browser.activate(control, { timeout: 2000 });
+		if (browser.activate) await browser.activate(control, { timeout: browser.engine === 'firefox' ? Math.max(1, Math.min(6000, deadline - Date.now() - 1500)) : 2000 }, page);
 		else await control.click({ timeout: 2000 });
 		await page.waitForTimeout(1500);
 		return inspect(page, id, Boolean(faqToggle));
@@ -546,12 +561,14 @@ async function remeasure(page, { trigger, faqToggle, disclosureKey, signature },
 	if (page.url() !== url || result?.navigated) return { gap: 'changed pages during the animation recheck.' };
 	if (!result?.clicked) return { gap: 'had no confirmed repeat click in the original control state.' };
 	if (result.interrupted) return { gap: 'lost page visibility during the animation recheck.' };
-	if (!canMeasureToggle(before, after, faqToggle || disclosureKey)) return { gap: 'could not be timed safely because a request was blocked during the recheck.' };
+	if (!canMeasureToggle(before, after, faqToggle || disclosureKey || filterKey)) return { gap: 'could not be timed safely because a request was blocked during the recheck.' };
 	if (disclosureKey && result.disclosureKey !== disclosureKey) return { gap: 'did not open the same panel on the animation recheck.' };
 	if (!result.frames.length) return { gap: 'produced no measurable animation intervals on the recheck.' };
 	if (animationSignature(animationStarts(result.events)) !== signature) return { gap: 'showed different animation events on the recheck.' };
 	if (faqToggle) {
 		if (result.faqToggle?.identity !== faqToggle.identity || result.faqToggle.open !== faqToggle.open) return;
+	} else if (filterKey) {
+		if (result.filterKey !== filterKey || result.filter !== filter) return { gap: 'did not reproduce the same filtered results.' };
 	} else if (result.expandedAfter !== 'true') return;
 	return frameTiming(result.frames);
 }
@@ -719,6 +736,26 @@ async function exerciseControls(page, { url, originalUrl, viewport, browser, rel
 				continue;
 			}
 		}
+		// Scrolling a lazy or sticky page can replace a control. Finish the
+		// scroll before arming the listener, then recheck the full identity
+		// both here and at dispatch. Never replay an unconfirmed click.
+		if (readOnlyPublic && browser.engine === 'firefox') {
+			const aligned = await page.evaluate(id => {
+				const el = document.querySelector('[data-qase-trigger="' + id + '"]');
+				if (!el) return false;
+				const r = el.getBoundingClientRect();
+				if (r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth) {
+					el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+					return 'moved';
+				}
+				return true;
+			}, trigger.id).catch(() => false);
+			if (aligned === 'moved') await page.waitForTimeout(150);
+			if (!aligned || !await matches(trigger)) {
+				gap(trigger, 'changed while scrolling before clicking.');
+				continue;
+			}
+		}
 		const healthBefore = await domHealth(page);
 		const armed = await arm(page, trigger.id, readOnlyPublic, following);
 		if (!armed) {
@@ -802,6 +839,7 @@ async function exerciseControls(page, { url, originalUrl, viewport, browser, rel
 			continue;
 		}
 		const disclosureKey = samePage && result.disclosureKey;
+		const filterKey = samePage && result.filter && result.filterKey;
 		if (disclosureKey) testedKeys.push(disclosureKey, disclosureMarker(trigger), disclosureMarker(trigger, url));
 		if (result.filter === false) gap(trigger, 'could not verify the selected filter and its visible results.');
 		const base = { url, viewport, selector: trigger.selector, steps: [`Open ${url} at the ${viewport} viewport`, `Click "${trigger.label}" (${trigger.selector})`] };
@@ -828,9 +866,9 @@ async function exerciseControls(page, { url, originalUrl, viewport, browser, rel
 			const timing = frameTiming(result.frames);
 			const name = viewport + ' · ' + trigger.label;
 			timings.push(name + ': ' + timing.count + ' animation intervals, ' + timing.slow + ' over 50 ms, worst ' + timing.worst + ' ms.');
-			if (timing.suspect && blockedAction && !localFaq && !disclosureKey && localChange) {
+			if (timing.suspect && blockedAction && !localFaq && !disclosureKey && !filterKey && localChange) {
 				gap(trigger, 'had a delay but could not be safely repeated after a blocked request.');
-			} else if (timing.suspect && (!blockedAction || localFaq || disclosureKey)) suspects.push({ trigger, timing, name, add, disclosureKey, signature: animationSignature(starts),
+			} else if (timing.suspect && (!blockedAction || localFaq || disclosureKey || filterKey)) suspects.push({ trigger, timing, name, add, disclosureKey, filterKey, filter: result.filter, signature: animationSignature(starts),
 				faqToggle: localFaq || undefined, predecessor: following ? planned[index - stride] : undefined });
 		} else timings.push(`${viewport} · “${trigger.label}” clicked. No animation intervals measured.`);
 		if (result.inlineExpanded) timings[timings.length - 1] += ' The selected step expanded its visible description.';
@@ -838,7 +876,7 @@ async function exerciseControls(page, { url, originalUrl, viewport, browser, rel
 		if (result.theme) timings[timings.length - 1] += ' Theme switched from ' + result.theme + ' with new text and background colors.';
 		if (result.filter) timings[timings.length - 1] += ' Filter matched ' + result.filter + ' category-tagged links.';
 		if (blockedAction) {
-			// Only a proven FAQ or disclosure may be remeasured after telemetry.
+			// Only a proven FAQ, filter or disclosure may be remeasured after telemetry.
 			if (!localChange) gap(trigger, 'showed a page change that could not be linked to this control while tracking was blocked.');
 			else timings[timings.length - 1] += ' Third-party tracking blocked. Only the local change was observed.';
 			if (frames.length) filmstrips.push({ label: `${viewport} · ${trigger.label}`, url, frames });
@@ -1021,7 +1059,7 @@ async function exerciseControls(page, { url, originalUrl, viewport, browser, rel
 			gap(trigger, repeat?.gap ?? 'had an animation delay that could not be safely rechecked without screenshots.');
 			continue;
 		}
-		const action = faqToggle?.open ? 'closing' : 'opening';
+		const action = suspect.filterKey ? 'filtering' : faqToggle?.open ? 'closing' : 'opening';
 		timings.push(name + ': ' + action + ' repeat without screenshots, worst ' + repeat.worst + ' ms. ' + (repeat.suspect ? 'Delay reproduced.' : 'Delay did not reproduce.'));
 		if (repeat.suspect) add('janky_animation', { severity: 'medium', confidence: 0.85, title: '“' + trigger.label + '” animation stutters',
 			actual: 'Slow animation frames reproduced on two ' + action + 's. Worst interval ' + timing.worst + ' ms with captures and ' + repeat.worst + ' ms without captures.',

@@ -6324,7 +6324,7 @@
     },
     {
       "path": "server/qa/browser.js",
-      "sha256": "9ba607936d6d08ebe74c30fcf1c2f234c4988a9a1a461e9532bc6f3b0760949b"
+      "sha256": "60968431385abb9ead9fb6b099ee9645d9708ec403086c0a1421af81c11154ac"
     },
     {
       "path": "server/qa/browser.test.js",
@@ -6655,8 +6655,12 @@
       "sha256": "36403114762483cbc661300c70eada15b6d10816ac69c00d07f0135c0e6d56f8"
     },
     {
+      "path": "server/qa/detectors/firefoxInteraction.test.js",
+      "sha256": "b0900e2e47202c755c20ee1de379e922ce1e3368d292e223cbc38cd6dcee474d"
+    },
+    {
       "path": "server/qa/detectors/forms.js",
-      "sha256": "c0df06e4f1aaeb8c58f10285115a29e1ef10a529efe2f461f41a162cc28a7b1a"
+      "sha256": "6d34e1add8c45dc4a2b459f6e9f926aa1a2044d0f151f814c01e2400534f274c"
     },
     {
       "path": "server/qa/detectors/frameTiming.test.js",
@@ -6664,7 +6668,7 @@
     },
     {
       "path": "server/qa/detectors/interactions.js",
-      "sha256": "329ab15b2e84c38567cfdc5e68c2e144dce25c38339a3773e213db9cfb1f7424"
+      "sha256": "3fa41db3cc978eb71db7fe3238aea3dc849d1a184e7dd2d8e929293df169de4c"
     },
     {
       "path": "server/qa/detectors/mobileMenu.js",
@@ -6672,7 +6676,7 @@
     },
     {
       "path": "server/qa/detectors/page.js",
-      "sha256": "351079d3458d69b3efa32eb7e317dba44cdc94cb53197b3248c47fe7e474bd65"
+      "sha256": "e5b35e4a493501bdf2f66669e239a8550eb9ac2e8b926c2de1e993d30d46bb05"
     },
     {
       "path": "server/qa/detectors/pageAudit.js",
@@ -6700,7 +6704,7 @@
     },
     {
       "path": "server/qa/detectors/visualEvidence.test.js",
-      "sha256": "4cb2157f3ed8eee53f84afd5c3b2051d58e216d53b9110f048256b19ecbe1dd1"
+      "sha256": "aa300565e23aa6cfde7478e1abd88060cd30a80b9d2d3eb855476a81fcb08a19"
     },
     {
       "path": "server/qa/deviceControls.browser.test.js",
@@ -7100,7 +7104,7 @@
     },
     {
       "path": "server/qa/engine.js",
-      "sha256": "9883fa69c2fe694f29a99c39e0cfdf835ec354f02d89113c6bc7991544dd59f0"
+      "sha256": "6aa597625024053b83e908dd2382db65de19a877c076f896d48f71f5f73f7197"
     },
     {
       "path": "server/qa/engine.networkRuntimeEdge.browser.test.js",
@@ -7124,7 +7128,7 @@
     },
     {
       "path": "server/qa/executors.js",
-      "sha256": "b894937d3942a32485d1f98b76e922efb7981ebd01e5300217f7c93d3a7bd497"
+      "sha256": "ca99312bbe62b26035b4ecf03d40c93b0a61b07b0de04771aebec121cc8eec4a"
     },
     {
       "path": "server/qa/explorer.js",
@@ -7149,6 +7153,10 @@
     {
       "path": "server/qa/findings.js",
       "sha256": "22c7270573d5dbef88af55fd518f7817314e52925867fa136369ed12a8ae490d"
+    },
+    {
+      "path": "server/qa/firefoxTelemetry.test.js",
+      "sha256": "6b7197955a089dbd27d5f90318ee2558e9caf032c6b274a979d3118e83eb84be"
     },
     {
       "path": "server/qa/fixtureSite.js",
@@ -7203,6 +7211,10 @@
       "sha256": "18130c02154e93b53d8b1d2bf366539c5b213ca58cd15ec2838784149ad12e22"
     },
     {
+      "path": "server/qa/keyboardDeadline.test.js",
+      "sha256": "dc23772f6345f28f4fcc8cd75a1c62e9dd18249a32775e5aa6237933968dfc52"
+    },
+    {
       "path": "server/qa/lateDialog.js",
       "sha256": "680b6436ac86cb81fc70d093db57c702291351e0cbe17403903b143ed2755125"
     },
@@ -7244,7 +7256,7 @@
     },
     {
       "path": "server/qa/navigationArrival.test.js",
-      "sha256": "901fd5abdd9155d709122d568c68c36cb8eae07d3c19db72fb99365540d572c0"
+      "sha256": "62ceb6326d49be2c55791157cba30c84d93e4a31def8b450bb35cb262c313c4f"
     },
     {
       "path": "server/qa/navigationDiagnostics.js",
@@ -7296,7 +7308,7 @@
     },
     {
       "path": "server/qa/navigationTool.js",
-      "sha256": "029ae36fe9b4437f9ec7fe41a72a8d7458dd6492ba7030fb6abfb7082feb3175"
+      "sha256": "653b1fbb85e90415fd13e4537d7b61aba11145628cf75d3385cd1bb4064a305f"
     },
     {
       "path": "server/qa/navigationWiring.test.js",
@@ -7320,7 +7332,7 @@
     },
     {
       "path": "server/qa/pageOrder.test.js",
-      "sha256": "09ccc4131ccb5e5504085b100be84cb6557ce054d3b3b05255341b5c55d68116"
+      "sha256": "4d890f49996c60165b7aca56edb582fc042af4c788bec5e27ea3b61b75515b05"
     },
     {
       "path": "server/qa/pageReview.integration.test.js",
@@ -7404,7 +7416,7 @@
     },
     {
       "path": "server/qa/planner.js",
-      "sha256": "2eeb233520a84e6f1e17897d50694b9570c33eeddb612651d42c8203bfea03a7"
+      "sha256": "e5d1e02d2b478320da9f2577798b0e0366fb2cd21033f2a9f63a314144626e46"
     },
     {
       "path": "server/qa/planVersionStore.test.js",
@@ -7848,7 +7860,7 @@
     },
     {
       "path": "server/qa/uiCrawl.js",
-      "sha256": "6b98fafaf6e72fbd7d0b071d0a5742f2bdd9be2d271f828b5b35c296e7346b78"
+      "sha256": "32e1349daa121cb6534a03c3169cfbe336ab26a5e5e372b783196bcbea7d7c6e"
     },
     {
       "path": "server/qa/viewportAlign.js",

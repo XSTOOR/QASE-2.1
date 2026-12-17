@@ -177,7 +177,8 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 	// unknown outcome. Never replay an uncertain click just to get a count.
 	const activate = async target => {
 		try {
-			await browser.interact(() => browser.activate ? browser.activate(target, { timeout: 4000 }) : target.click({ timeout: 4000 }));
+			const timeout = readOnlyPublic && browser.engine === 'firefox' ? Math.max(1, Math.min(8000, (deadline ?? Infinity) - Date.now())) : 4000;
+			await browser.interact(() => browser.activate ? browser.activate(target, { timeout }) : target.click({ timeout }));
 			stats.clicks++;
 			return true;
 		} catch {
