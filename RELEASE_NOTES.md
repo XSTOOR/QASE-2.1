@@ -1,5 +1,26 @@
 # QASE release notes
 
+## qase-2026-12-18-qa-player-r43 (UI 20261217-3)
+
+The QA player engine is the default for QA runs (`docs/QA-PLAYER-ENGINE.md`).
+
+- One loop tests every page in every chosen browser and screen; JEV chooses the tools per page,
+  the reasoning model plans and checks journeys, the vision model reviews layouts. Our checks
+  measure; no AI claim becomes a finding without a measurement.
+- Journeys are verified from their steps, not trusted; planned journeys never sign in and never
+  leave the site.
+- Every check, page, journey, suite and site step has a time limit; anything stopped is noted.
+- Revalidated by hand on drytis.com, gov.uk, MDN, automationexercise.com, saucedemo.com,
+  example.com, TodoMVC and Hacker News; each false positive became a rule and a test
+  (Hacker News 113 findings to 8, drytis.com 20 to 10).
+- A site that refuses the test browser (HTTP 403/429) is a blocked run with the reason, not a pass.
+- Ads, analytics and telemetry failures, the tester's own network drops and sandboxed frames are
+  not reported as site bugs; ad-caused layout problems are labelled low.
+- Contrast is measured from screenshots decoded on the server, so a strict CSP never blocks it.
+- Report brief: verdict, headline, severity bar, "Fix these first", coverage gaps versus scope notes.
+
+No database migration.
+
 ## qase-2026-11-21-field-manual-r6 (UI 20261121-4)
 
 Right panel, the same in all three modes:

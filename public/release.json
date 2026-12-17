@@ -1,6 +1,6 @@
 {
-  "releaseId": "qase-2026-12-09-full-review-r42",
+  "releaseId": "qase-2026-12-18-qa-player-r43",
   "uiVersion": "20261217-3",
   "productionOrigin": "https://qase.drytis.com",
-  "source": "Push-SQA: JEV-driven QA, revalidated on a real run: no review after #anchor jumps or of an action the brain just judged, shared header controls tested once, settle waits for smooth scrolling, same-defect reports merged before verification, verification judges truth separately from severity."
+  "source": "qa-engine-2026-12-14: QA player engine (page loop, JEV-chosen tools, verified journeys, suites, site checks) revalidated on seven live sites; false positives fixed with tests; refused/blocked sites, ads, network drops and CSP-safe contrast handled."
 }
