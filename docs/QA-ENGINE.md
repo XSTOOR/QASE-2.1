@@ -271,7 +271,7 @@ readable; continuing one starts the engine.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `QASE_QA_MAX_MINUTES` | 25 | Run budget (phases share the remaining time; waiting for the owner is not counted) |
+| `QASE_QA_MAX_MINUTES` | 15 | Run budget (phases share the remaining time; waiting for the owner is not counted) |
 | `QASE_EXECUTION_BUDGET_MS` | 420000 | Unified-execution target wall-clock (DAE F13, #24691): split across children by the budget scheduler, complexity-weighted by the page inventory. Clamp 60000–3600000 |
 | `QASE_EXECUTION_ASYNC_CONTINUATION` | true | `false`/`0`/`off` disables the bounded resumption of budget-truncated children in unified executions (DAE F13, #24691) |
 | `QASE_QA_ASK_CREDENTIALS` | true | `false`: never ask for a test account |

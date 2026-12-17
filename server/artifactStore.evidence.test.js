@@ -1,6 +1,7 @@
 import assert from 'node:assert';
 import test from 'node:test';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { createArtifactStore, saveEvidencePair } from './artifactStore.js';
@@ -19,10 +20,11 @@ const LEGACY_KEYS = [
 	'executionProvider', 'evidenceHeader'
 ];
 
-test('save without Phase 3 fields keeps the exact legacy sidecar key set', () => {
+test('new saves preserve all legacy keys and add only the required integrity digest without optional Phase 3 fields', () => {
 	const store = createArtifactStore({ root: tempRoot() });
 	const meta = store.save({ id: 'p3-legacy' }, { fileName: 'shot.png', bytes: PNG });
-	assert.deepEqual(Object.keys(meta).sort(), [...LEGACY_KEYS].sort());
+	assert.deepStrictEqual(Object.keys(meta).sort(), [...LEGACY_KEYS, 'integrity'].sort());
+	assert.deepStrictEqual(meta.integrity, { algorithm: 'sha256', sha256: createHash('sha256').update(PNG).digest('hex') });
 	assert.equal(meta.checkId, undefined);
 	assert.equal(meta.projectId, undefined);
 	assert.equal(meta.executionId, undefined);

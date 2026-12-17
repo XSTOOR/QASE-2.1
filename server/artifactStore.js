@@ -202,7 +202,7 @@ function integrityOf(bytes, meta) {
 		 * Phase 3 (#24591): optional provenance fields — checkId, projectId,
 		 * executionId, scrollPosition, deviceProfile, url. Each is stamped onto
 		 * the sidecar ONLY when provided; absent fields are never emitted, so
-		 * legacy callers keep the exact pre-Phase-3 sidecar shape.
+		 * all new saves carry the integrity digest even without optional fields.
 		 */
 		save(session, { type, fileName, bytes, environment = null, bridgeExecution = null, label = null,
 			checkId = null, projectId = null, executionId = null, scrollPosition = null, deviceProfile = null, url = null,

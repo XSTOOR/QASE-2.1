@@ -9,6 +9,8 @@ import {
 	lastBrowserCapabilityRegistry
 } from './registry.js';
 
+const expectedHost = ({ linux: 'Linux', win32: 'Windows', darwin: 'macOS' })[process.platform] ?? process.platform;
+
 test('REGISTRY_BROWSER_IDS covers the four master-prompt browser families', () => {
 	assert.deepEqual([...REGISTRY_BROWSER_IDS], ['chrome', 'edge', 'firefox', 'safari']);
 });
@@ -42,7 +44,7 @@ test('chrome record is the real branded binary when present', async () => {
 	const record = await browserCapabilityRecord('chrome');
 	assert.ok(record);
 	assert.equal(record.engine, 'chromium');
-	assert.equal(record.os, 'Linux');
+	assert.equal(record.os, expectedHost);
 	assert.equal(record.features.cdp, true);
 	assert.equal(record.features.performanceObserver, true);
 	if (record.branded) {
@@ -126,13 +128,14 @@ test('viewport and DPR are execution-scoped, honestly noted, never defaulted', a
 
 test('OS is real host detection, not a guess', async () => {
 	const registry = await browserCapabilityRegistry({ force: true });
-	assert.equal(registry.host.os, 'Linux');
+	assert.equal(registry.host.platform, process.platform);
+	assert.equal(registry.host.os, expectedHost);
 	for (const record of registry.browsers) {
 		if (record.realSafari) {
 			assert.equal(record.os, 'macOS (remote)');
 			assert.equal(record.osSource, 'remote endpoint');
 		} else {
-			assert.equal(record.os, 'Linux');
+			assert.equal(record.os, expectedHost);
 			assert.equal(record.osSource, 'host platform');
 		}
 	}

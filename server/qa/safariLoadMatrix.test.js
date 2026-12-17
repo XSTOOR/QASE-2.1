@@ -47,7 +47,7 @@ test('SAF-LOAD-002: invalid URL rejected before any browser launch + engine URL 
 	const bad = ['not a url', 'ftp://x', 'javascript:alert(1)', ''];
 	const reject = u => !/^https?:\/\//i.test(u);
 	for (const u of bad) assert.ok(reject(u), `should reject: ${JSON.stringify(u)}`);
-	const src = fs.readFileSync('/workspace/server/qa/engine.js', 'utf8');
+	const src = fs.readFileSync(new URL('./engine.js', import.meta.url), 'utf8');
 	assert.match(src, /if \(!session\.targetUrl\) \{[\s\S]{0,200}awaiting_input/);
 });
 
@@ -67,7 +67,7 @@ test('SAF-LOAD-005: SSL certificate failure classifies ssl_certificate — no by
 	// record is written with the real original error — never bypassed.
 	await assert.rejects(openTargetPage('https://self-signed.badssl.com/', { timeoutMs: 20_000 }));
 	// Certificate validation is EXPLICITLY never bypassed in the launch path.
-	const src = fs.readFileSync('/workspace/server/qa/browser.js', 'utf8');
+	const src = fs.readFileSync(new URL('./browser.js', import.meta.url), 'utf8');
 	assert.match(src, /ignoreHTTPSErrors:\s*false/);
 });
 
@@ -103,7 +103,7 @@ test('SAF-LOAD-007: redirecting site — final URL recorded, navigation result r
 });
 
 test('SAF-LOAD-008: JS-heavy SPA loads via domcontentloaded without waiting for network idle', async () => {
-	const src = fs.readFileSync('/workspace/server/qa/browser.js', 'utf8');
+	const src = fs.readFileSync(new URL('./browser.js', import.meta.url), 'utf8');
 	assert.match(src, /waitUntil:\s*'domcontentloaded'/);
 	assert.doesNotMatch(src, /waitUntil:\s*'networkidle'/);
 	const server = http.createServer((req, res) => {

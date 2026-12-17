@@ -15,6 +15,7 @@
  * It also streams JPEG frames to the dashboard's live view.
  */
 import { chromium } from 'playwright';
+import { classifyNavigationError } from './navigationDiagnostics.js';
 import { createRuntimeDiagnostics } from './runtimeDiagnostics.js';
 import { createAnimationTiming } from './animationTiming.js';
 import { resolveEngine, ensureXvfb } from '../browserEngines.js';
@@ -595,8 +596,32 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		}
 	}
 
+	async function domAccessibility(page, timeoutMs) {
+		const start = Date.now();
+		let readiness;
+		do {
+			const state = await page.evaluate(() => ({
+				readiness: document.readyState,
+				hasBody: Boolean(document.documentElement && document.body)
+			})).catch(() => null);
+			readiness = state?.readiness;
+			if (state?.hasBody && (readiness === 'interactive' || readiness === 'complete')) {
+				return { accessible: true, readiness, waitedMs: Date.now() - start };
+			}
+			if (page.isClosed() || Date.now() - start >= timeoutMs) break;
+			await page.waitForTimeout(100).catch(() => {});
+		} while (!page.isClosed());
+		return { accessible: false, readiness };
+	}
+
 	async function goto(page, url, log, { timeoutMs = 30000, quietMs, restoringLinks = false } = {}) {
 		let response;
+		if (log) {
+			delete log.navigationError;
+			delete log.navigationFailure;
+			delete log.domAccessibility;
+			log.mainResponse = undefined;
+		}
 		try {
 			const requested = new URL(url);
 			if (entry.protocol === 'https:' && !entry.port && (requested.href === entry.href || secureEntryRedirect(entry, url))) {
@@ -613,12 +638,16 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 				throw new Error('Navigation ended outside the selected site at ' + new URL(page.url()).origin);
 			}
 		} catch (error) {
-			if (log) log.navigationError = String(error.message).split('\n')[0].slice(0, 300);
+			if (log) {
+				log.navigationError = String(error.message).split('\n')[0].slice(0, 300);
+				log.navigationFailure = { category: classifyNavigationError(error), originalError: String(error.message).slice(0, 2000), attempt: 0, ts: Date.now() };
+			}
 			throw error;
 		}
+		if (log) log.domAccessibility = await domAccessibility(page, Math.min(5000, timeoutMs));
 		// A navigation worker waits for the original anchor to be actionable.
 		// Analytics and font requests on the source needn't delay that check.
-		if (!restoringLinks) await settle(page, { ...(quietMs ? { quietMs } : {}), load: true });
+		if (!restoringLinks) await settle(page, { ...(quietMs ? { quietMs } : {}), load: true, loadCapMs: 5000 });
 		await inspectScreen(page);
 		if (log && response) {
 			let headers = {};
@@ -652,8 +681,8 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		}
 	}
 
-	async function settle(page, { quietMs = 2500, load = false } = {}) {
-		await page.waitForLoadState('load', { timeout: 15000 }).catch(() => {});
+	async function settle(page, { quietMs = 2500, load = false, loadCapMs = 15000 } = {}) {
+		await page.waitForLoadState('load', { timeout: loadCapMs }).catch(() => {});
 		// A fresh document (a navigation, or an action that changed the URL) keeps the
 		// careful wait: scripts often finish wiring the page after the load event.
 		// A #fragment change is the same document (an anchor jump), not a new page.

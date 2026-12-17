@@ -3152,7 +3152,7 @@ onStep: step => {
 					const artifactId = await save(shot, `First look at ${pathOf(finalUrl)}`);
 					state.loadMs = await page.evaluate(() => Math.round(performance.getEntriesByType('navigation')[0]?.loadEventEnd || 0)).catch(() => 0);
 					state.loginWall = passwordWall || auth.identifierStep;
-					await page.close().catch(() => {});
+					// reviewFirstPages closes the entry page after inspecting its links.
 					// A "Log in" link is only a sign-in when it leads to a real sign-in form on this site:
 					// follow it before asking for an account (a link to another product's login is not this site's).
 					const signIn = state.loginWall ? { url: finalUrl, form: true } : (!scoped || scoped.standard) && auth.loginLinks.length ? await confirmSignIn(auth.loginLinks, finalUrl) : undefined;
@@ -3227,13 +3227,14 @@ onStep: step => {
 				state.navigationFailure.attempts = navigationAttempts;
 				throw Object.assign(new Error(lastError ? `The site could not be loaded (${state.navigationFailure.category}): ${String(lastError.message).split('\n')[0]}` : `The site responded with HTTP ${mainResponse?.status}.`), { expected: true });
 			}
+			if (!mainResponse) return 'DOM accessible, HTTP response unavailable';
 			state.mainResponse = { status: mainResponse.status, headers: mainResponse.headers };
 			return `HTTP ${mainResponse.status}`;
 		}, () => {
 			const obs = state.observation ?? {};
 			const seen = Object.keys(obs.features ?? {}).filter(key => !['external_links', 'third_party', 'navigation'].includes(key));
 			const auth = obs.auth ?? {};
-			return `It's up (HTTP ${obs.status}${state.loadMs ? `, ${(state.loadMs / 1000).toFixed(1)} s` : ''}): "${obs.heading || obs.title || pathOf(obs.url)}" with ${plural(obs.controls ?? 0, 'control')}${seen.length ? ` and ${seen.join(', ')}` : ''}. ${auth.passwordForm ? 'The start page is a sign-in screen.' : auth.identifierStep ? 'The start page asks for a username first (two-step sign-in).' : signInSentence(state.signInCheck, auth)}`;
+			return `It's up (${obs.status == null ? 'HTTP status unavailable' : 'HTTP ' + obs.status}${state.loadMs ? `, ${(state.loadMs / 1000).toFixed(1)} s` : ''}): "${obs.heading || obs.title || pathOf(obs.url)}" with ${plural(obs.controls ?? 0, 'control')}${seen.length ? ` and ${seen.join(', ')}` : ''}. ${auth.passwordForm ? 'The start page is a sign-in screen.' : auth.identifierStep ? 'The start page asks for a username first (two-step sign-in).' : signInSentence(state.signInCheck, auth)}`;
 		});
 		mainResponse ??= state.mainResponse;
 		if (!loaded) throw Object.assign(new Error('target_unreachable'), { expected: true });

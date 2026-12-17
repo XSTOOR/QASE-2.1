@@ -218,7 +218,7 @@ test('#24441 E2E matrix on REAL Edge: CORS browser-observable only, second origi
 		// invented response headers/fields for a request the browser refused.
 		// (The browser's own console text legitimately quotes the CORS policy
 		// message — that IS browser-observable evidence, not a server header.)
-		assert.ok(!flat.includes('"access-control') && !flat.includes('accessControlAllowOrigin') && !/headers\s*:\s*{[^}]*(?i:access-control)/.test(flat), 'no fabricated CORS server headers in the report');
+		assert.ok(!flat.includes('"access-control') && !flat.includes('accessControlAllowOrigin') && !/headers\s*:\s*{[^}]*access-control/i.test(flat), 'no fabricated CORS server headers in the report');
 		// And the honest outcome: a possible-CORS issue (never 'confirmed'
 		// — the browser hides the reason), low severity, informational.
 		const corsIssue = (report.issues ?? []).find(i => /cors/i.test(String(i.category ?? '')));

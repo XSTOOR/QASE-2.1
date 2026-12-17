@@ -85,7 +85,8 @@ test('EDGE-SES-003 session record carries full metadata and unique edge- id', as
 	assert.equal(record.browserName, 'Microsoft Edge');
 	assert.equal(record.browserVersion, '124.0.2478.67');
 	assert.equal(record.edgeStrategy, 'executable-path');
-	assert.equal(record.os, 'Linux');
+	assert.equal(record.platform, process.platform);
+	assert.equal(record.os, process.platform === 'linux' ? 'Linux' : process.platform);
 	assert.equal(record.headless, true);
 	assert.equal(record.processInfo.pid, null); // honest — never invented
 	assert.equal(record.executionId, 'exec-1');

@@ -100,8 +100,8 @@ const FLOOR_MS = 60_000;
 
 // --- clamp reduction (env-only path) ----------------------------------------
 
-test('qa: default budget stays 25 min', () => {
-	assert.equal(qaOptions({}).budgetMs, 25 * 60_000);
+test('qa: default budget is 15 min', () => {
+	assert.equal(qaOptions({}).budgetMs, 15 * 60_000);
 });
 
 test('qa: QASE_QA_MAX_MINUTES=5 now honored (was clamped to 25)', () => {
