@@ -190,7 +190,7 @@ export function createPostgresPhaseExecutionRepository(pool, { catalog, track = 
 			next.retryCount ?? 0, next.lastError ?? null,
 			tsOrNull(next.lastSuccessfulValidation),
 			jsonOrNull(boundedArray(next.executionHistory, 200)),
-				tsOrNull(next.lastUpdated), track, number,
+			tsOrNull(next.lastUpdated), track, number,
 			];
 			try {
 				const result = await query(`
@@ -206,7 +206,7 @@ export function createPostgresPhaseExecutionRepository(pool, { catalog, track = 
 						last_successful_validation = $17,
 						execution_history = COALESCE($18::jsonb, execution_history),
 						last_updated = $19
-					WHERE track = $21 AND phase_number = $20
+					WHERE track = $20 AND phase_number = $21
 					RETURNING ${STATE_COLUMNS.join(', ')}
 				`, params);
 			return rowToState(result.rows[0]);

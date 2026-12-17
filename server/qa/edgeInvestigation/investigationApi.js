@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 /**
  * PROMPT C · C2 (#25047) — Investigation REST routes.
  *
@@ -62,11 +63,11 @@ export function createEdgeInvestigationRoutes({ store = null, auditLog = null, c
 
 	// C5 §12: the regression engine composes store revalidations with REAL
 	// test runners: suiteRunner re-executes named .test.js files under
-	// /workspace as subprocesses (original/related/dependency tests), and the
+	// this checkout as subprocesses (original/related/dependency tests), and the
 	// real-Edge browser-behavior gate is ALWAYS constructed per request so
 	// callers cannot skip it — a revalidation without a browser check is
 	// recorded as Blocked, never Passed. No auto-resolve: the engine proposes.
-	const suiteRunner = createSuiteRunner({ rootDir: '/workspace' });
+	const suiteRunner = createSuiteRunner({ rootDir: fileURLToPath(new URL('../../../', import.meta.url)), nodeBin: process.execPath });
 	const regressionEngine = store ? createRegressionEngine({ store, suiteRunner }) : null;
 	// C6 Reports A–E: built ONLY from real store records; cross-browser suite
 	// numbers come from a caller-supplied provider that reads REAL sweep

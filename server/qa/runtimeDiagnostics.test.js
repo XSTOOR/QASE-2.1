@@ -111,7 +111,8 @@ test('real browser correlates authorized form actions, failed resources, excepti
 	const snapshot = diagnostics.snapshot();
 	const { events } = snapshot;
 	const matches = cls => events.filter(e => e.classification === cls);
-	assert.ok(!JSON.stringify({ snapshot, found, log: { errors: log.pageErrors, console: log.console } }).includes('private-value'));
+	assert.ok(!JSON.stringify({ snapshot, found, log: { errors: log.pageErrors, console: log.console, responses: log.responses, failed: log.failedRequests } }).includes('private-value'));
+	assert.equal(log.responses.filter(r => r.url === origin + '/api/save').length, 1, 'exactly one masked response for the save');
 	assert.equal(snapshot.runId, 'test-run');
 	assert.equal(snapshot.projectId, 'test-project');
 	assert.equal(snapshot.testCaseId, 'test-case');

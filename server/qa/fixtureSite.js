@@ -351,9 +351,12 @@ this.setAttribute('aria-expanded', String(open));
  * ±15px tolerance) is observable, not a font-rendering accident.
  */
 const VISUAL_COMPARE_HEAD = `<style>
-.vc-hero{height:160px;background:#2a4d8f;color:#fff;display:flex;align-items:center;padding:0 24px;font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}
+/* Pin metrics for the control fixture across host font stacks. */
+body{font:16px/24px Arial,sans-serif}
+.vc-hero h1{font-size:32px;line-height:40px;margin:0}
+.vc-hero{height:160px;background:#2a4d8f;color:#fff;display:flex;align-items:center;padding:0 24px;font-family:Arial,sans-serif}
 .vc-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;padding:16px;max-width:900px}
-.vc-card{border:1px solid #ccc;padding:16px;min-height:120px;font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}
+.vc-card{border:1px solid #ccc;padding:16px;min-height:120px;font-family:Arial,sans-serif}
 .vc-card h2{margin:0 0 8px;font-size:18px}
 </style>`;
 

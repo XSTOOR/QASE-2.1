@@ -484,23 +484,8 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 			try { await log.runtime.useCDP(await chromeSession(page)); }
 			catch { diagnostics.issue('Chrome session unavailable; Playwright monitoring continued'); }
 		}
-		page.on('request', request => { if (inflight.size < 500) inflight.set(request, Date.now()); });
-		page.on('requestfinished', request => inflight.delete(request));
-		page.on('requestfailed', request => inflight.delete(request));
+		// diagnostics.attach owns the in-flight map and writes only masked events to the log.
 		const push = (list, item) => { if (list.length < MAX_EVENTS) list.push(item); };
-		page.on('console', message => {
-			if (['error', 'warning'].includes(message.type())) push(log.console, { type: message.type(), text: message.text().slice(0, 1000), location: message.location()?.url, ts: Date.now() });
-		});
-		page.on('pageerror', error => push(log.pageErrors, { message: String(error?.message ?? error).slice(0, 1000), stack: String(error?.stack ?? '').slice(0, 2000), ts: Date.now() }));
-		page.on('requestfailed', request => {
-			const failure = request.failure()?.errorText ?? 'failed';
-			if (cancelledRequest(failure)) return;
-			push(log.failedRequests, { url: request.url(), method: request.method(), resourceType: request.resourceType(), failure, ts: Date.now() });
-		});
-		page.on('response', response => {
-			const request = response.request();
-			push(log.responses, { url: response.url(), status: response.status(), method: request.method(), resourceType: request.resourceType(), contentType: response.headers()['content-type'], ts: Date.now() });
-		});
 		page.on('dialog', dialog => {
 			push(log.dialogs, { type: dialog.type(), message: diagnostics.policy.message(dialog.message()), ts: Date.now() });
 			dialog.dismiss().catch(() => {});

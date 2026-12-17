@@ -55,12 +55,12 @@ async function edgeChannelPath(channel) {
 		// Channel-pinned and not found by path: honest miss for THAT channel
 		// (the registry only tracks stable, so beta/dev/canary with no
 		// filesystem evidence are NOT_INSTALLED).
-		if (channel) return { path: null, version: null, channel: name, channelId };
+		if (channel && name !== 'stable') return { path: null, version: null, channel: name, channelId };
 	}
 	// Unpinned (env default) or stable: registry evidence counts — the exact
 	// pre-P13-2 behavior.
 	const registry = await edgeRegistryPath();
-	return { path: registry.path, version: registry.version, channel: registry.path ? 'stable' : null, channelId: registry.path ? EDGE_CHANNEL_IDS.stable : null };
+	return { path: registry.path, version: registry.version, channel: registry.path || channel === 'stable' ? 'stable' : null, channelId: registry.path || channel === 'stable' ? EDGE_CHANNEL_IDS.stable : null };
 }
 
 /** The engine a selected environment really runs on, or null without one. */

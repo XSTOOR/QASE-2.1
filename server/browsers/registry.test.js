@@ -60,7 +60,7 @@ test('edge record resolves to the branded Edge binary path with the Chromium fea
 	assert.equal(record.engine, 'chromium');
 	assert.equal(record.engineLabel, 'Blink (Chromium)');
 	if (record.branded) {
-		assert.ok(record.executablePath.includes('msedge'), 'branded Edge points at the Microsoft Edge binary');
+		assert.match(record.executablePath, /(?:^|[\\/])(?:msedge(?:\.exe)?|microsoft-edge(?:-stable)?|Microsoft Edge)$/i, 'branded Edge points at the Microsoft Edge binary');
 	}
 	assert.ok(record.limitations.some(note => note.includes('CDP feature set')));
 });

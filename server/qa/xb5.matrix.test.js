@@ -54,6 +54,11 @@ function record(id, title, verdict, evidence) {
 // Group A — real-browser engine scenarios (Chromium fixture pages).
 // ---------------------------------------------------------------------------
 
+if (!RUN_BROWSER) {
+	for (let i = 1; i <= 12; i++) {
+		record('BUG-' + String(i).padStart(3, '0'), 'Chromium browser matrix', 'skipped-browser-gate', 'Requires NODE_ENV=test and QASE_RUN_BROWSER_TESTS=1');
+	}
+}
 const A = RUN_BROWSER ? test : test.skip;
 
 A('BUG-001/002/008/009: functional engine detects dead button, dead link, dead dropdown, broken form (real Chromium)', { timeout: 120_000 }, async () => {
@@ -230,14 +235,14 @@ test('BUG-015/016/018: fan-out (chromium+firefox) + honest blocked engine — re
 	// real-execution outcome (it launches real Chromium AND real Firefox).
 	const { execFile } = await import('node:child_process');
 	const outcome = await new Promise(resolve => {
-		execFile(process.execPath, ['--test', 'server/qa/xb2.fanout.browser.test.js'], {
+		execFile(process.execPath, ['--test', '--test-reporter=tap', 'server/qa/xb2.fanout.browser.test.js'], {
 			cwd: process.cwd(),
 			env: { ...process.env, QASE_RUN_BROWSER_TESTS: '1', QASE_FIREFOX_TESTS: '1', NODE_ENV: 'test', QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1', NODE_TEST_CONTEXT: undefined },
 			timeout: 300_000
 		}, (error, stdout) => resolve({ error, stdout: String(stdout) }));
 	});
 	const pass = /# pass 2|ℹ pass 2/.test(outcome.stdout) && !outcome.error;
-	assert.ok(pass, `fan-out suite failed: ${(outcome.stdout.match(/✖.*/g) ?? []).join(' | ')}`);
+	assert.ok(pass, `fan-out suite failed: ${(outcome.stdout.match(/^not ok .*/gm) ?? []).join(' | ')}`);
 	record('BUG-015', 'cross-browser fan-out executes per-engine legs', 'verified', 'xb2.fanout.browser.test.js 2/2 (real chromium + firefox)');
 	record('BUG-016', 'unlaunchable engine reports blocked with reason', 'verified', 'covered by the same suite (registry path)');
 	record('BUG-018', 'real per-engine inspections with real runtime facts', 'verified', 'covered by the same suite');
@@ -246,14 +251,14 @@ test('BUG-015/016/018: fan-out (chromium+firefox) + honest blocked engine — re
 test('BUG-019/020: module evidence isolation + per-finding screenshots — re-verify via the owning E2E', async () => {
 	const { execFile } = await import('node:child_process');
 	const outcome = await new Promise(resolve => {
-		execFile(process.execPath, ['--test', 'server/phaseB5.recovery.e2e.test.js', 'server/inlineScreenshot.e2e.test.js'], {
+		execFile(process.execPath, ['--test', '--test-reporter=tap', 'server/phaseB5.recovery.e2e.test.js', 'server/inlineScreenshot.e2e.test.js'], {
 			cwd: process.cwd(),
 			env: { ...process.env, QASE_RUN_BROWSER_TESTS: '1', NODE_ENV: 'test', QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1', NODE_TEST_CONTEXT: undefined },
 			timeout: 300_000
 		}, (error, stdout) => resolve({ error, stdout: String(stdout) }));
 	});
-	const pass = /ℹ fail 0/.test(outcome.stdout) && !outcome.error;
-	assert.ok(pass, `e2e suites failed: ${(outcome.stdout.match(/✖.*/g) ?? []).join(' | ')}`);
+	const pass = /^# pass [1-9]\d*$/m.test(outcome.stdout) && /^# fail 0$/m.test(outcome.stdout) && !outcome.error;
+	assert.ok(pass, `e2e suites failed: ${(outcome.stdout.match(/^not ok .*/gm) ?? []).join(' | ')}`);
 	record('BUG-019', 'module failure isolation + recovery', 'verified', 'phaseB5.recovery e2e re-run green');
 	record('BUG-020', 'per-finding screenshot evidence', 'verified', 'inlineScreenshot e2e re-run green');
 });
@@ -261,14 +266,14 @@ test('BUG-019/020: module evidence isolation + per-finding screenshots — re-ve
 test('BUG-023: QASE bug-management integration — re-verify via the XB4 E2E', async () => {
 	const { execFile } = await import('node:child_process');
 	const outcome = await new Promise(resolve => {
-		execFile(process.execPath, ['--test', 'server/qa/xb4.e2e.test.js', 'server/findingReview.api.test.js'], {
+		execFile(process.execPath, ['--test', '--test-reporter=tap', 'server/qa/xb4.e2e.test.js', 'server/findingReview.api.test.js'], {
 			cwd: process.cwd(),
 			env: { ...process.env, NODE_TEST_CONTEXT: undefined },
 			timeout: 180_000
 		}, (error, stdout) => resolve({ error, stdout: String(stdout) }));
 	});
-	const pass = /ℹ fail 0/.test(outcome.stdout) && !outcome.error;
-	assert.ok(pass, `bug integration suites failed: ${(outcome.stdout.match(/✖.*/g) ?? []).join(' | ')}`);
+	const pass = /^# pass [1-9]\d*$/m.test(outcome.stdout) && /^# fail 0$/m.test(outcome.stdout) && !outcome.error;
+	assert.ok(pass, `bug integration suites failed: ${(outcome.stdout.match(/^not ok .*/gm) ?? []).join(' | ')}`);
 	record('BUG-023', 'QASE bug management integration (filters, review, engine projection)', 'verified', 'xb4.e2e + findingReview.api re-run green');
 });
 

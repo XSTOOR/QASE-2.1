@@ -19,7 +19,7 @@ import { runRcaWorkflow, storeRcaRecord, rcaFinding, RETEST_RESULTS } from './rc
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ENV = { ...process.env, NODE_ENV: 'test', QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1' };
 const SESSION = { id: 'rca-browser-test', targetUrl: 'http://127.0.0.1/', engine: 'chromium', projectId: '3542' };
-const STORE_ROOT = join(ROOT, '.qase-test-artifacts-rca');
+const STORE_ROOT = join(ROOT, '..', 'test-results', '.qase-test-artifacts-rca');
 
 async function withLab(fn) {
 	const lab = await startQaLab();

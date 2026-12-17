@@ -81,7 +81,7 @@ test('edge: REAL branded Microsoft Edge binary launch (skipped honestly when abs
 	assert.equal(record.browserName, 'Microsoft Edge');
 	// The executable must be the branded binary, never bundled chromium.
 	assert.equal(record.executable, entry.executablePath);
-	assert.match(record.executable, /msedge/i);
+	assert.match(record.executable, /(?:^|[\\/])(?:msedge(?:\.exe)?|microsoft-edge(?:-stable)?|Microsoft Edge)$/i);
 	assert.equal(record.channel, 'branded-binary');
 	assert.ok(record.browserVersion, 'branded Edge version captured from the real launch');
 });

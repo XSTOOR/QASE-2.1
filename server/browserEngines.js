@@ -50,27 +50,37 @@ export function displayAlive(lockPath, proc) {
  */
 export async function ensureXvfb(display = ':77', { restart = false } = {}) {
 	if (process.platform !== 'linux') return null;
+	if (!/^:\d+$/.test(display)) return null;
 	if (process.env.QASE_DISABLE_XVFB === 'true') return null;
 	if (restart) {
 		try { xvfb?.proc?.kill(); } catch { /* already gone */ }
 		xvfb = null;
 	}
-	if (xvfb?.ready) return xvfb;
 	const lockPath = `/tmp/.X${display.replace(':', '')}-lock`;
 	// #24397 stale-display hardening: after a container replacement the Xvfb
 	// that created the lock/socket died, but BOTH files can linger. Only a
 	// socket that ACCEPTS a connection proves a live X server. Anything else
 	// is stale state: remove it and start a fresh display.
 	const socketPath = `/tmp/.X11-unix/X${display.replace(':', '')}`;
-	const socketAlive = await new Promise(resolve => {
+	const probe = () => new Promise(resolve => {
 		const socket = connect(socketPath);
 		const finish = ok => { socket.destroy(); resolve(ok); };
-		socket.setTimeout(400, () => finish(false));
+		socket.setTimeout(400, () => finish(null));
 		socket.on('connect', () => finish(true));
-		socket.on('error', () => finish(false));
+		socket.on('error', error => finish(['ENOENT', 'ECONNREFUSED'].includes(error.code) ? false : null));
 	});
-	// A live socket or a live lock PID both prove a usable display.
-	if (socketAlive || displayAlive(lockPath)) {
+	// A PID can be recycled after a container restart. Give a starting server
+	// time to bind, but only reuse a display that actually accepts connections.
+	let socketAlive = await probe();
+	if (socketAlive === false && displayAlive(lockPath)) {
+		for (let i = 0; i < 10 && socketAlive === false; i++) {
+			await new Promise(resolve => setTimeout(resolve, 100));
+			socketAlive = await probe();
+		}
+	}
+	if (socketAlive === null) return null; // Unknown ownership or a busy server. Leave its files alone.
+	if (socketAlive) {
+		if (xvfb?.display === display && xvfb.ready) return xvfb;
 		xvfb = { proc: null, display, ready: true };
 		return xvfb;
 	}
@@ -93,7 +103,9 @@ export async function ensureXvfb(display = ':77', { restart = false } = {}) {
 		const timer = setTimeout(() => done(false), 4000);
 		proc.on('exit', () => done(false));
 		proc.on('error', () => done(false));
-		setTimeout(() => done(existsSync(lockPath)), 1500);
+		setTimeout(async () => {
+			if (!settled) done(await probe() === true && displayAlive(lockPath, proc));
+		}, 1500);
 	});
 }
 

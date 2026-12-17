@@ -7,6 +7,8 @@
  * set (same skip convention as integration.test.js).
  */
 
+import { randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createPostgresPhaseExecutionRepository } from './phaseExecutionRepository.js';
@@ -116,7 +118,7 @@ test('update writes every state column and returns the updated row', async () =>
 	assert.ok(updateCall, 'UPDATE missing');
 	assert.match(updateCall.text, /implementation_status = \$1/);
 	assert.match(updateCall.text, /execution_history = COALESCE\(\$18::jsonb, execution_history\)/);
-	assert.match(updateCall.text, /WHERE track = \$21 AND phase_number = \$20/);
+	assert.match(updateCall.text, /WHERE track = \$20 AND phase_number = \$21/);
 	assert.equal(updateCall.values.at(-2), 'safari');
 	assert.equal(updateCall.values.at(-1), 5);
 });
@@ -260,8 +262,13 @@ test('real PostgreSQL repository seeds, updates and reads executions end-to-end'
 	{ skip: !DATABASE_URL },
 	async () => {
 		const { Pool } = await import('pg');
-		const pool = new Pool({ connectionString: DATABASE_URL, max: 2, application_name: 'qase-phase-execution-test' });
+		const schema = 'qase_phase_' + randomBytes(12).toString('hex');
+		const pool = new Pool({ connectionString: DATABASE_URL, max: 2, application_name: 'qase-phase-execution-test', options: '-c search_path=' + schema });
+		await pool.query('CREATE SCHEMA ' + schema);
 		try {
+			for (const file of ['062_dom_phase_execution.sql', '066_edge_dom_phase_track.sql']) {
+				await pool.query(await readFile(new URL('./migrations/' + file, import.meta.url), 'utf8'));
+			}
 			const repository = createPostgresPhaseExecutionRepository(pool, { catalog: PHASE_CATALOG });
 			await repository.seedFromCatalog();
 			await repository.seedFromCatalog(); // idempotent
@@ -270,6 +277,7 @@ test('real PostgreSQL repository seeds, updates and reads executions end-to-end'
 			const updated = await repository.update(5, { testingStatus: 'In Progress', retryCount: 2 });
 			assert.equal(updated.testingStatus, 'In Progress');
 			assert.equal(updated.retryCount, 2);
+			assert.equal((await repository.get(5)).retryCount, 2);
 			const execution = await repository.insertExecution({ phaseNumber: 5, requestedAction: 'execute', status: 'Completed', requestedBy: 'test', tests: { total: 3, pass: 3, fail: 0, skipped: 0 } });
 			assert.equal(execution.phaseNumber, 5);
 			const readBack = await repository.getExecution(execution.executionId);
@@ -277,6 +285,7 @@ test('real PostgreSQL repository seeds, updates and reads executions end-to-end'
 			const history = await repository.listExecutions(5, { limit: 10 });
 			assert.ok(history.some(record => record.executionId === execution.executionId));
 		} finally {
-			await pool.end();
+			try { await pool.query('DROP SCHEMA ' + schema + ' CASCADE'); }
+			finally { await pool.end(); }
 		}
 	});

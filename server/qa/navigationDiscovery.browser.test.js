@@ -38,7 +38,7 @@ async function withLab(fn) {
 	}
 }
 
-const STORE_ROOT = join(ROOT, '.qase-test-artifacts-navfull');
+const STORE_ROOT = join(ROOT, '..', 'test-results', '.qase-test-artifacts-navfull');
 
 function check(checkId, extra) {
 	return { checkId, engine: 'chromium', viewport: VIEWPORTS.desktop.name, ...extra };

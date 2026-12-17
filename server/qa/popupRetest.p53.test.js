@@ -79,7 +79,7 @@ test('5.3 popup retest: engine dialog guard detects + attempts dismissal on the 
 
 			// CRITERIA 3+5: the covered CTA is inaccessible → blocked status,
 			// exactly one blocked outcome, never a control defect.
-			const storeRoot = join(ROOT, '.qase-test-artifacts-p53-popup');
+			const storeRoot = join(ROOT, '..', 'test-results', '.qase-test-artifacts-p53-popup');
 			rmSync(storeRoot, { recursive: true, force: true });
 			const artifactStore = createArtifactStore({ root: storeRoot });
 			const record = await runNavigationCheck(

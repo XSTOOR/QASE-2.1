@@ -19,7 +19,7 @@ import { runNavigationCheck } from './navigationEngine.js';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ENV = { ...process.env, NODE_ENV: 'test', QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1' };
 const SESSION = { id: 'evidence-meta-browser-test', targetUrl: 'http://127.0.0.1/', engine: 'chromium', projectId: '3542' };
-const STORE_ROOT = join(ROOT, '.qase-test-artifacts-evidence');
+const STORE_ROOT = join(ROOT, '..', 'test-results', '.qase-test-artifacts-evidence');
 
 async function withLab(fn) {
 	const lab = await startQaLab();

@@ -17,7 +17,7 @@ import { runScrollingCheck, SCROLL_TYPES } from './scrollingEngine.js';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ENV = { ...process.env, NODE_ENV: 'test', QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1' };
 const SESSION = { id: 'scroll-browser-test', targetUrl: 'http://127.0.0.1/', engine: 'chromium' };
-const STORE_ROOT = join(ROOT, '.qase-test-artifacts-scroll');
+const STORE_ROOT = join(ROOT, '..', 'test-results', '.qase-test-artifacts-scroll');
 
 async function withLab(fn) {
 	const lab = await startQaLab();

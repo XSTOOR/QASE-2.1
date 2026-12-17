@@ -177,6 +177,15 @@ export async function testForms(page, { url, viewport, browser, blocked, reload,
 			const startUrl = page.url();
 			const dialog = await guard();
 			if (dialog) return { dialog };
+			let actionRequested = false, writeRequested = false;
+			const action = new URL(form.action || startUrl, url);
+			const track = request => {
+				const target = new URL(request.url());
+				if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method())) writeRequested = true;
+				if (target.origin === action.origin && target.pathname === action.pathname && request.method().toLowerCase() === form.method
+					&& (request.isNavigationRequest() || form.method !== 'get' && ['xhr', 'fetch'].includes(request.resourceType()))) actionRequested = true;
+			};
+			page.on('request', track);
 			const activated = await browser.interact(async () => {
 				const button = page.locator(`[data-qase-form="${form.index}"] button:not([type=button]):not([type=reset]), [data-qase-form="${form.index}"] input[type=submit]`).first();
 				if (form.hasSubmit && await button.count()) {
@@ -190,9 +199,9 @@ export async function testForms(page, { url, viewport, browser, blocked, reload,
 				for (let waited = 0; waited < 3000 && blocked() === before && page.url() === startUrl; waited += 150) await page.waitForTimeout(150);
 				await page.waitForTimeout(300);
 				return true;
-			}).catch(() => false);
+			}).catch(() => false).finally(() => page.off('request', track));
 			if (!activated) return { dialog: await guard(), unavailable: true };
-			return { attempted: blocked() > before || page.url() !== startUrl && form.method === 'get', state: await feedback(page, form.index) };
+			return { actionRequested, writeRequested, attempted: blocked() > before || page.url() !== startUrl && form.method === 'get', state: await feedback(page, form.index) };
 		};
 		const hasRequired = form.fields.some(field => field.required);
 
@@ -214,8 +223,9 @@ export async function testForms(page, { url, viewport, browser, blocked, reload,
 			inconclusive = 'Could not activate the form with empty fields.';
 			continue;
 		}
+		let requiredCheck;
 		if (hasRequired) {
-			const requiredCheck = { path: new URL(url).pathname, form: form.index + 1, ...requiredVerdict(observed, { ...empty, attempted: empty.attempted }) };
+			requiredCheck = { path: new URL(url).pathname, form: form.index + 1, ...requiredVerdict(observed, empty) };
 			if (requiredCheck.field || requiredCheck.status === 'failed') {
 				const bytes = await page.screenshot({ type: 'jpeg', quality: 60, timeout: 2000 }).catch(() => undefined);
 				if (bytes) requiredCheck.artifactId = await save(bytes, viewport + ': required-field validation');
@@ -227,8 +237,13 @@ export async function testForms(page, { url, viewport, browser, blocked, reload,
 		const email = recover && page.locator(`[data-qase-field="${emailField.id}"]`);
 		const emptyRejected = recover && !empty.attempted && await email.evaluate(el =>
 			el.validity.valueMissing && Boolean(el.validationMessage), undefined, { timeout: 1500 }).catch(() => false);
-		const emptyFeedback = (empty.state.nativeInvalid ?? 0) + (empty.state.ariaInvalid ?? 0) + (empty.state.messages?.length ?? 0) > 0;
-		if (empty.attempted && !emptyFeedback && (hasRequired || form.role === 'login' || form.fields.length >= 2)) {
+		const emptyFeedback = requiredCheck?.status === 'passed' || (empty.state.nativeInvalid ?? 0) + (empty.state.ariaInvalid ?? 0) + (empty.state.messages?.length ?? 0) > 0;
+		if (requiredCheck?.detector === 'forms.no_validation') {
+			out.push(candidate({ ...base, detector: 'forms.no_validation', severity: 'medium', confidence: 0.9,
+				title: 'Form attempts submission with an empty required field', actual: requiredCheck.detail, expected: 'Empty required fields block submission.',
+				steps: [`Open ${url}`, 'Submit the form with the required field empty'], fix: FORM_FIX.no_validation,
+				artifactId: requiredCheck.artifactId, data: { key: `no_validation:${form.action}` } }));
+		} else if (empty.attempted && !emptyFeedback && (!hasRequired || empty.actionRequested) && (hasRequired || form.role === 'login' || form.fields.length >= 2)) {
 			const bytes = await page.screenshot({ type: 'jpeg', quality: 60 }).catch(() => undefined);
 			out.push(candidate({ ...base, detector: 'forms.no_validation', severity: form.role === 'login' ? 'medium' : 'medium', confidence: hasRequired ? 0.85 : 0.6,
 				title: `Form sends empty ${form.role === 'login' ? 'sign-in' : 'data'} without any validation`,
@@ -236,7 +251,13 @@ export async function testForms(page, { url, viewport, browser, blocked, reload,
 				expected: 'Empty required fields are rejected in the browser with a visible message, before anything is sent.',
 				steps: [`Open ${url}`, 'Leave every field empty', 'Submit the form'], fix: FORM_FIX.no_validation,
 				artifactId: bytes ? await save(bytes, `${viewport}: empty form submitted`) : undefined, data: { key: `no_validation:${form.action}` } }));
-		} else if (!empty.attempted && !emptyFeedback && hasRequired) {
+		} else if (requiredCheck?.detector === 'forms.silent_rejection') {
+			out.push(candidate({ ...base, detector: 'forms.silent_rejection', severity: 'medium', confidence: 0.9,
+				title: 'Required field has no visible linked error message', actual: requiredCheck.detail,
+				expected: 'An empty required field displays its associated error after submission.', artifactId: requiredCheck.artifactId,
+				steps: [`Open ${url}`, 'Submit with the required field empty', 'Inspect the field and its linked error message'],
+				fix: FORM_FIX.silent_rejection, data: { key: 'missing-linked-error:' + form.index } }));
+		} else if (!empty.attempted && !emptyFeedback && observed?.emptyRequired && observed.cancelled) {
 			out.push(candidate({ ...base, detector: 'forms.silent_rejection', severity: 'low', confidence: 0.55,
 				title: 'Submitting an incomplete form gives no feedback',
 				actual: 'The form did not submit with empty required fields, but it showed no message explaining why.', expected: 'Users see which fields need attention.',

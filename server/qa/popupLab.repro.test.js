@@ -43,7 +43,7 @@ export const reproRecord = { url: null, sha: SHA, runtime: null, steps: [], expe
 test('popup-lab: covered CTA is genuinely unreachable through the real click path (blocked, not failed)', { timeout: 120_000 }, async () => {
 	const lab = await startQaLab();
 	const browser = await createQaBrowser({ session: { ...SESSION, targetUrl: lab.url }, env: ENV });
-	const storeRoot = join(ROOT, '.qase-test-artifacts-popup-lab');
+	const storeRoot = join(ROOT, '..', 'test-results', '.qase-test-artifacts-popup-lab');
 	rmSync(storeRoot, { recursive: true, force: true });
 	const artifactStore = createArtifactStore({ root: storeRoot });
 	try {

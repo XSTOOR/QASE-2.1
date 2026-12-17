@@ -6022,12 +6022,12 @@ function syncQaEdgeChannelSelect() {
 	const engine = qaRunEngine();
 	const visible = edgeChannelSelectVisible({ engine, options: qaEdgeChannelState.options, fetchFailed: qaEdgeChannelState.fetchFailed });
 	field.hidden = !visible;
-	if (!visible) { select.innerHTML = ''; return; }
+	if (!visible) { select.replaceChildren(); return; }
 	// Rebuild options only when the set changed (cheap either way).
 	const names = qaEdgeChannelState.options.options;
 	const current = [...select.options].map(option => option.value);
 	if (current.join(',') !== names.join(',')) {
-		select.innerHTML = '';
+		select.replaceChildren();
 		for (const name of names) {
 			const option = document.createElement('option');
 			option.value = name;

@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, browser]
+        shard: [1, 2, 3, 4, browser, journeys]
     env:
       # Disposable CI services only; production secrets are never supplied here.
       QASE_TEST_DATABASE_URL: postgresql://qase_test:qase_test_only@127.0.0.1:15432/qase_test
@@ -57,14 +57,14 @@ jobs:
         run: |
           set -o pipefail
           npx playwright install --with-deps chromium firefox webkit 2>&1 | tee "$RUNNER_TEMP/qase-browser-installation.log"
-      - if: matrix.shard != 'browser'
+      - if: matrix.shard != 'browser' && matrix.shard != 'journeys'
         name: Verify source and regression suite
         shell: bash
         run: |
           set -o pipefail
           npm run verify -- --test-shard=${{ matrix.shard }}/4 2>&1 | tee "$RUNNER_TEMP/qase-verification.log"
       - name: Retain verification diagnostics
-        if: ${{ always() && matrix.shard != 'browser' }}
+        if: ${{ always() && matrix.shard != 'browser' && matrix.shard != 'journeys' }}
         uses: actions/upload-artifact@v4
         with:
           name: qase-verification-${{ github.sha }}-${{ matrix.shard }}
@@ -73,12 +73,20 @@ jobs:
             ${{ runner.temp }}/qase-verification.log
           if-no-files-found: warn
           retention-days: 7
-      - if: matrix.shard == 'browser'
+      - if: matrix.shard == 'journeys'
         name: Verify the QA engine end to end against the seeded-defect QA Lab
         run: node --test server/qa/engine.integration.test.js
-      - if: matrix.shard == 'browser'
+      - if: matrix.shard == 'journeys'
         name: Verify the adaptive QA engine (sign-in, UI walk, vision check, generalization)
         run: node --test --test-concurrency=1 server/qa/adaptive.integration.test.js
+      - if: matrix.shard == 'journeys'
+        name: Run all XB5 scenarios with browser gates enabled
+        env:
+          NODE_ENV: test
+          QASE_RUN_BROWSER_TESTS: '1'
+          QASE_FIREFOX_TESTS: '1'
+          QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: 127.0.0.1
+        run: node --test server/qa/xb5.matrix.test.js
       - if: matrix.shard == 'browser'
         name: Verify cross-user isolation of runs and device sessions
         run: node scripts/test-run-isolation.mjs

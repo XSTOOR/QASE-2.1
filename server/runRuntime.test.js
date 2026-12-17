@@ -121,8 +121,13 @@ test('P13-2: junk browserChannel on an Edge run is ignored as an engine id (admi
 });
 
 test('P13-2: stable-pinned Edge run behaves like the unpinned default (same probe path)', async () => {
-	const pinned = await resolveRunRuntime({ engine: 'edge', browserChannel: 'stable' }, { engineResolver: resolver(installed) });
 	const unpinned = await resolveRunRuntime({ engine: 'edge' }, { engineResolver: resolver(installed) });
+	const pin = () => resolveRunRuntime({ engine: 'edge', browserChannel: 'stable' }, { engineResolver: resolver(installed) });
+	if (!unpinned.brandedExecutablePath) {
+		await assert.rejects(pin, { code: 'CHANNEL_UNAVAILABLE' });
+		return;
+	}
+	const pinned = await pin();
 	assert.equal(pinned.brandedExecutablePath, unpinned.brandedExecutablePath);
 	if (pinned.brandedExecutablePath) {
 		assert.equal(pinned.browserChannel, 'stable');

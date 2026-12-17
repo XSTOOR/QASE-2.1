@@ -378,12 +378,12 @@ test('NATIVE SAFARI (real macOS required): all native checks honestly BLOCKED on
 	const manifest = {
 		host: `node ${process.version} on ${process.platform}`,
 		missing: [
-			'Real macOS execution host (this container is Linux — Safari cannot run here).',
+			'Real macOS execution host (this host is not configured for native Safari — Safari cannot run here).',
 			'Remote W3C WebDriver endpoint (QASE_SAFARI_WEBDRIVER_URL) with a live safaridriver.',
 			'Safari "Allow Remote Automation" enabled on the macOS host.'
 		],
 		tests: NATIVE_SAFARI_TESTS.map(name => ({ name, status: 'blocked' })),
-		summary: 'Native Safari execution tests are BLOCKED on this Linux container. They are NOT skipped silently and NOT reported as passing — a real macOS host with safaridriver is required to run them.'
+		summary: 'Native Safari execution tests are BLOCKED on this test host. They are NOT skipped silently and NOT reported as passing — a real macOS host with safaridriver is required to run them.'
 	};
 	// Write the manifest next to the other Phase 02 reports.
 	const { writeFileSync, mkdirSync } = await import('node:fs');
@@ -392,7 +392,7 @@ test('NATIVE SAFARI (real macOS required): all native checks honestly BLOCKED on
 	const reportsDir = join(dirname(dirname(dirname(fileURLToPath(import.meta.url)))), '.drytis', 'reports');
 	mkdirSync(reportsDir, { recursive: true });
 	writeFileSync(join(reportsDir, 'safari-02-native-blocked-manifest.json'), JSON.stringify(manifest, null, 2));
-	assert.equal(manifest.host.includes('linux'), true);
+	assert.equal(manifest.host.endsWith(process.platform), true);
 	assert.equal(manifest.tests.length, 9);
 	assert.ok(manifest.tests.every(t => t.status === 'blocked'));
 });
