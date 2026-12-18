@@ -83,3 +83,20 @@ test('run WITHOUT navigationFailure renders no diagnostics card (legacy shape un
 	assert.ok(!rendered.includes('Navigation diagnostics'), 'no diagnostics card for normal runs');
 	assert.ok(!rendered.includes('Error category'), 'no error-category field for normal runs');
 });
+
+test('Chrome Results identify the browser environment without a Safari heading', () => {
+	const session = {
+		id: 's-chrome', mode: 'qa', status: 'done', engine: 'chromium', hybrid: { version: 2 },
+		environmentSnapshot: { browser: 'Chrome', browserCode: 'chrome' },
+		runtimeFacts: { launchedEngineId: 'chromium', browserVersion: '159.0.8154.107' },
+		report: { verdict: 'pass', summary: 'Completed browser checks' }
+	};
+	const reportEl = new El('div');
+	const ws = createQaEvidenceWorkspace({ api: async () => ({}), plan: new El('div'), report: reportEl });
+	ws.update(session, true);
+	const rendered = collectText(reportEl).join(' ');
+	assert.match(rendered, /Browser execution environment/);
+	assert.match(rendered, /Chrome/);
+	assert.match(rendered, /159\.0\.8154\.107/);
+	assert.doesNotMatch(rendered, /Safari execution environment/);
+});

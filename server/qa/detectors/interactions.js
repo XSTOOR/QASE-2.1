@@ -17,7 +17,7 @@ import { checkStuckLoaders, findClickBlockers, clickBlockerCandidates } from './
 import { snapshotPage, diffSnapshots, openChangeCandidates, closeChangeCandidates } from './domChange.js';
 import { candidate } from '../findings.js';
 import { domHealth, DOM_FIX } from './dom.js';
-import { waitForLateDialog } from '../lateDialog.js';
+import { dialogOpener, waitForLateDialog } from '../lateDialog.js';
 import { revealInLayout } from '../viewportAlign.js';
 
 // Sign-in-with buttons hand off to another site; QASE blocks that navigation, so
@@ -279,10 +279,30 @@ async function arm(page, id, readOnlyPublic = false, following = false) {
 					};
 					// Sample during this click's bubble phase. A timer-driven
 					// rotation, even one frame later, cannot grant credit.
+					const progress = button => button.getAnimations({ subtree: true }).find(animation => {
+						const bar = animation.effect?.target;
+						const timing = animation.effect?.getTiming();
+						return bar && bar !== button && bar.offsetHeight > 0 && bar.offsetHeight <= 12 && animation.animationName
+							&& animation.playState === 'running' && timing.iterations === 1 && timing.duration > 1500
+							&& animation.effect.getKeyframes().some(frame => frame.transform);
+					});
+					const previous = progress(trigger);
 					const afterClick = dispatched => {
 						if (dispatched !== event) return;
 						const response = expanded();
 						if (response) record.inlineExpanded = () => expanded() === response;
+						// Reselecting a step can restart its progress indicator while
+						// keeping the same description. Require the new animation to
+						// start in this click and advance on the same visible button.
+						const node = row.children[slot];
+						if (!previous || trigger.isConnected || !node?.matches('button') || node.form
+							|| row.children.length !== group.length || text(node) !== original || !displayed(node)) return;
+						const next = progress(node);
+						if (!next || next.animationName !== previous.animationName || next.currentTime > 100
+							|| next.effect.getTiming().duration !== previous.effect.getTiming().duration) return;
+						record.reselected = () => row.children[slot] === node && text(node) === original
+							&& displayed(node) && progress(node) === next && next.currentTime > 100
+							&& displayed(next.effect.target);
 					};
 					window.addEventListener('click', afterClick, { once: true });
 					setTimeout(() => window.removeEventListener('click', afterClick), 0);
@@ -400,6 +420,7 @@ async function inspect(page, id, moreControls = false) {
 		const result = {
 			url: location.href, navigated: location.href !== record.url, mutations: record.mutations, clicked: record.clickedAt != null,
 			localResponse: record.localResponse?.() === true, inlineExpanded: record.inlineExpanded?.() === true,
+			reselected: record.reselected?.() === true,
 			disclosureKey: record.disclosureOpen?.() ? record.disclosureKey : undefined,
 			copied: record.copied === true,
 			theme: record.theme?.(),
@@ -600,15 +621,23 @@ async function regionVisible(page, selector) {
 export async function testInteractions(page, options) {
 	const { url, viewport, seen, loaders = true, limit = 8, openPeer } = options;
 	const skip = new Set(seen ?? []);
+	const reserve = Boolean(options.reserveDialog && options.readOnlyPublic);
+	const matchesDialog = (t, dialog) => dialog && t.selector === '#' + dialog.id && t.controls === dialog.controls
+		&& t.expanded === 'false' && t.tag === 'button' && t.fullName === dialog.label;
 	// Preserve every slot for untested controls first. A known disclosure may
 	// fill a spare slot on another route only if the same panel is present.
 	const inventory = async tab => {
-		const all = await findTriggers(tab, limit + Math.min(skip.size, 12));
+		const all = await findTriggers(tab, limit + Number(reserve) + Math.min(skip.size, 12));
 		const fresh = all.filter(t => !skip.has(triggerKey(t)));
 		const shared = options.readOnlyPublic ? all.filter(t => skip.has(triggerKey(t)) && (
 			(skip.has(disclosureMarker(t)) && !skip.has(disclosureMarker(t, url)))
 			|| (themeButton(t) && !skip.has(themeMarker(t, url))))) : [];
-		return [...fresh, ...shared].slice(0, limit);
+		const ranked = [...fresh, ...shared];
+		if (reserve && ranked.length > limit) {
+			const dialog = await tab.evaluate(dialogOpener, { url }).catch(() => false);
+			if (ranked.slice(0, limit + 1).some(t => matchesDialog(t, dialog))) return ranked.slice(0, limit + 1);
+		}
+		return ranked.slice(0, limit);
 	};
 	const initial = loaders ? await checkStuckLoaders(page, { url, viewport }).catch(() => []) : [];
 	const blockers = await findClickBlockers(page);
@@ -616,16 +645,29 @@ export async function testInteractions(page, options) {
 	const originalUrl = page.url();
 	const scanStarted = Date.now();
 	let triggers = await inventory(page);
-	if (options.readOnlyPublic && triggers.length < limit && originalUrl === url) {
-		// Keep every original target. Only admit the specific disclosure that
-		// woke the scan, even if unrelated controls also appeared.
+	if (options.readOnlyPublic && triggers.length < limit + Number(reserve) && originalUrl === url) {
 		const late = await waitForLateDialog(page, url, options.deadline ?? Infinity, scanStarted);
-		if (late) {
+		if (reserve && late && triggers.length <= limit) {
+			// Dialog discovery can finish before idle-rendered controls mount.
+			// Finish the same bounded discovery window before taking inventory.
+			const remaining = Math.min(scanStarted + 1500, (options.deadline ?? Infinity) - 3000) - Date.now();
+			if (remaining > 0) await page.waitForTimeout(remaining);
+		}
+		if (page.url() === originalUrl && (late || options.browser.engine === 'chromium')) {
 			const current = await inventory(page);
-			const extra = current.find(t => t.selector === '#' + late.id && t.controls === late.controls
-				&& t.expanded === 'false' && t.tag === 'button' && t.fullName === late.label);
-			if (extra && !triggers.some(t => t.selector === extra.selector)) {
+			const extra = current.find(t => matchesDialog(t, late));
+			const added = extra && !triggers.some(t => t.selector === extra.selector);
+			const original = added ? current.filter(t => t !== extra) : current;
+			if (reserve && current.length > triggers.length && triggers.every((t, i) =>
+				original[i] && JSON.stringify(t) === JSON.stringify({ ...original[i], id: t.id }))) {
+				triggers = current;
+			} else if (added) {
 				triggers = [extra, ...triggers].map((t, i) => ({ ...t, id: 't' + i }));
+			} else if (!late && current.length > triggers.length && triggers.every((t, i) =>
+				JSON.stringify(t) === JSON.stringify(current[i]))) {
+				// Idle callbacks can populate a step list after the initial scan.
+				// Preserve the entire original prefix, including its priority order.
+				triggers = current;
 			}
 		}
 	}
@@ -739,7 +781,7 @@ async function exerciseControls(page, { url, originalUrl, viewport, browser, rel
 		// Scrolling a lazy or sticky page can replace a control. Finish the
 		// scroll before arming the listener, then recheck the full identity
 		// both here and at dispatch. Never replay an unconfirmed click.
-		if (readOnlyPublic && browser.engine === 'firefox') {
+		if (readOnlyPublic && ['firefox', 'chromium'].includes(browser.engine)) {
 			const aligned = await page.evaluate(id => {
 				const el = document.querySelector('[data-qase-trigger="' + id + '"]');
 				if (!el) return false;
@@ -756,22 +798,21 @@ async function exerciseControls(page, { url, originalUrl, viewport, browser, rel
 				continue;
 			}
 		}
-		const healthBefore = await domHealth(page);
-		const armed = await arm(page, trigger.id, readOnlyPublic, following);
-		if (!armed) {
-			gap(trigger, 'was unavailable before clicking.');
-			if (following && !discardAfterControl) await restoreForNextControl();
-			continue;
-		}
-		// DOM before the action, for comparing after it opens and after it closes.
 		const triggerSelector = `[data-qase-trigger="${trigger.id}"]`;
-		const domBefore = await snapshotPage(page, { exclude: [triggerSelector] });
+		let healthBefore, domBefore, armed = false;
 		const frames = [];
 		let dispatched = false;
 		let clicked = false;
 		const blockedBefore = browser.blocked?.(page) ?? {};
 		const capture = async () => {
 			try {
+				// A timing recheck can hold the capture queue while a carousel
+				// re-renders. Bind the exact original control after that wait.
+				if (Date.now() >= deadline || !await matches(trigger)) return;
+				healthBefore = await domHealth(page);
+				armed = await arm(page, trigger.id, readOnlyPublic, following);
+				if (!armed) return;
+				domBefore = await snapshotPage(page, { exclude: [triggerSelector] });
 				const control = page.locator(triggerSelector);
 				await browser.pointAt?.(page, control, `Click "${String(trigger.label ?? '').slice(0, 30)}"`);
 				await browser.hideCursor?.(page); // filmstrip frames must show the app, not the cursor
@@ -809,7 +850,7 @@ async function exerciseControls(page, { url, originalUrl, viewport, browser, rel
 			const until = await (browser.captureFilmstrip ? browser.captureFilmstrip(page, capture) : capture());
 			if (until) await page.waitForTimeout(Math.max(0, until - performance.now()));
 		});
-		const result = await inspect(page, trigger.id, !discardAfterControl);
+		const result = armed && await inspect(page, trigger.id, !discardAfterControl);
 		if (!dispatched) {
 			gap(trigger, 'could not be uniquely verified before clicking.');
 			if (following && !discardAfterControl) await restoreForNextControl();
@@ -831,7 +872,7 @@ async function exerciseControls(page, { url, originalUrl, viewport, browser, rel
 		const blockedAction = blockedAfter.write_blocked !== blockedBefore.write_blocked;
 		const samePage = readOnlyPublic && !result.navigated && page.url() === originalUrl;
 		const localFaq = samePage && result.faqToggle;
-		const localChange = samePage && (localFaq || result.localResponse || result.inlineExpanded || result.copied || result.filter || result.theme);
+		const localChange = samePage && (localFaq || result.localResponse || result.inlineExpanded || result.reselected || result.copied || result.filter || result.theme);
 		if (!canMeasureToggle(blockedBefore, blockedAfter, samePage && (localChange || result.region))) {
 			gap(trigger, 'could not be timed safely because a request was blocked.');
 			if (discardAfterControl) break;
@@ -872,6 +913,7 @@ async function exerciseControls(page, { url, originalUrl, viewport, browser, rel
 				faqToggle: localFaq || undefined, predecessor: following ? planned[index - stride] : undefined });
 		} else timings.push(`${viewport} · “${trigger.label}” clicked. No animation intervals measured.`);
 		if (result.inlineExpanded) timings[timings.length - 1] += ' The selected step expanded its visible description.';
+		if (result.reselected) timings[timings.length - 1] += ' The same step stayed selected and its progress animation restarted.';
 		if (result.copied) timings[timings.length - 1] += ' Button displayed “Copied”. Clipboard contents unverified.';
 		if (result.theme) timings[timings.length - 1] += ' Theme switched from ' + result.theme + ' with new text and background colors.';
 		if (result.filter) timings[timings.length - 1] += ' Filter matched ' + result.filter + ' category-tagged links.';
@@ -1060,9 +1102,11 @@ async function exerciseControls(page, { url, originalUrl, viewport, browser, rel
 			continue;
 		}
 		const action = suspect.filterKey ? 'filtering' : faqToggle?.open ? 'closing' : 'opening';
-		timings.push(name + ': ' + action + ' repeat without screenshots, worst ' + repeat.worst + ' ms. ' + (repeat.suspect ? 'Delay reproduced.' : 'Delay did not reproduce.'));
+		timings.push(name + ': ' + action + ' repeat without screenshots, worst ' + repeat.worst + ' ms. ' + (repeat.suspect ? 'Delay reproduced.' : 'Delay did not reproduce.')
+			+ ' ' + repeat.slow + ' of ' + repeat.count + ' intervals over 50 ms.');
 		if (repeat.suspect) add('janky_animation', { severity: 'medium', confidence: 0.85, title: '“' + trigger.label + '” animation stutters',
-			actual: 'Slow animation frames reproduced on two ' + action + 's. Worst interval ' + timing.worst + ' ms with captures and ' + repeat.worst + ' ms without captures.',
+			actual: 'Slow animation frames reproduced on two ' + action + 's. Worst interval ' + timing.worst + ' ms with captures and ' + repeat.worst + ' ms without captures.'
+				+ ' Intervals over 50 ms: ' + timing.slow + '/' + timing.count + ' with captures, ' + repeat.slow + '/' + repeat.count + ' without captures.',
 			expected: 'The control animates smoothly without repeated frame stalls.' });
 	}
 	return { candidates: out, tested, filmstrips, timings, timingGap };

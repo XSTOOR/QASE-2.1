@@ -181,6 +181,22 @@ export function executionQueue(group) {
 	return [...group].sort((a, b) => rank(a) - rank(b) || (a.order ?? 0) - (b.order ?? 0));
 }
 
+// Only the initial read-only document fetch may be retried. Both attempts
+// share the normal 30-second navigation budget and precede any interaction.
+export async function openInteractionPage(launch, deadline, stopped, evidence) {
+	const end = Math.min(deadline, Date.now() + 30000);
+	const budget = Math.max(1, Math.floor(end - Date.now()));
+	if (budget < 20000) return launch({ timeoutMs: budget });
+	try {
+		return await launch({ timeoutMs: budget, commitTimeoutMs: 15000 });
+	} catch (error) {
+		const left = Math.floor(end - Date.now());
+		if (stopped() || left < 5000 || error.name !== 'TimeoutError' || !error.message.startsWith('page.goto:')) throw error;
+		evidence.push('The initial page load timed out. Retried in a fresh tab before clicking any controls.');
+		return launch({ timeoutMs: left });
+	}
+}
+
 export function pageDeadline({ now, end, first, checks, share, remainingPages, parallel }) {
 	const base = first ? FIRST_PAGE_MIN_MS : PAGE_MIN_MS;
 	const inputs = checks.filter(item => ['forms', 'search'].includes(item.unit)).length;
@@ -226,7 +242,7 @@ const UNIT_LABEL = scenario => String(scenario.title ?? scenario.unit).replace(/
 // The standard public run has one decision stream. Keep it serial while
 // independent browser checks use other tabs on the SAME page. Finish all
 // active work before mapping another page or starting a timing measurement.
-export async function runPublicPage({ group, slots, deadline, stopped, run, select, drain, prepareDocument, queuedLinks, firefox = false, priorities = [] }) {
+export async function runPublicPage({ group, slots, deadline, stopped, run, select, drain, prepareDocument, queuedLinks, firefox = false, chromium = false, priorities = [] }) {
 	const active = () => !stopped() && Date.now() < deadline;
 	let count = 0;
 	for (const check of group.filter(item => TIMING_UNITS.has(item.unit))) {
@@ -323,7 +339,7 @@ export async function runPublicPage({ group, slots, deadline, stopped, run, sele
 					prepared = { check: next, ready: prepareDocument(next).catch(() => undefined) };
 				}
 			}
-			const handoff = firefox && !prepared && !first.sideEffects && first.profile === 'primary'
+			const handoff = (firefox || chromium) && !prepared && !first.sideEffects && first.profile === 'primary'
 				? (check, document) => {
 					if (prepared || !active() || pending()[0] !== check || check.profile !== first.profile
 						|| check.sideEffects || check.page !== first.page || check.unit !== 'forms') return false;
@@ -1155,9 +1171,16 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	}
 
 	/** Opens a page, re-authenticating once when a signed-in page bounces to sign-in. */
-	async function openPageRaw(url, { profile = primary, anonymous, colorScheme, reducedMotion, isolated, interaction, noReauth, quietMs, onLogClose, dialogCheckId } = {}) {
+	async function openPageRaw(url, { profile = primary, anonymous, colorScheme, reducedMotion, isolated, interaction, noReauth, quietMs, onLogClose, dialogCheckId, navigationOptions } = {}) {
 		let { page, log } = await browser.openPage(profile, { anonymous, colorScheme, reducedMotion, isolated, interaction, onLogClose });
-		if (url && url !== 'about:blank') await browser.goto(page, url, log, quietMs ? { quietMs } : undefined);
+		if (url && url !== 'about:blank') {
+			try {
+				await browser.goto(page, url, log, { quietMs, ...navigationOptions });
+			} catch (error) {
+				await page.close().catch(() => {});
+				throw error;
+			}
+		}
 		if (state.signedIn && !anonymous && !noReauth && url && url !== 'about:blank' && !isLoginUrl(url) && await isSignInPage(page)) {
 			await page.close().catch(() => {});
 			const again = await reauthenticate(url);
@@ -1738,6 +1761,10 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			devicePixelRatio, scrollX, scrollY, document.scrollingElement?.scrollHeight, document.scrollingElement?.scrollWidth]))
 			.catch(() => undefined);
 	}
+	function reserveEntryDialog(scenario) {
+		return scenario.unit === 'interactions' && scenario.pageRank === 0 && !env.QASE_QA_TRIGGERS_PER_PAGE
+			&& Boolean(publicBatch()) && !state.allowWrites && browser.engine === 'chromium';
+	}
 	async function prepareDocument(check) {
 		if (stopped() || state.allowWrites || !publicBatch() || primary.isMobile || !browser.inScope(check.page)) return;
 		const profile = check.profile === 'mobile' ? VIEWPORTS.mobile : primary;
@@ -1782,7 +1809,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 						onSelection: ({ tool, section, checkId }) => activityLog.note('JEV selected ' + tool, section + ' · ' + pathOf(first.page),
 							{ toolName: 'qa_' + tool, scenarioId: checkId }),
 						adapters: scopedAdapters({ browser, save, dialogProof, request: scoped.navigation, isSignInPage, visitedLinks,
-							parallelLinks: publicBatch() && browser.engine === 'firefox' && !state.allowWrites,
+							parallelLinks: publicBatch() && ['firefox', 'chromium'].includes(browser.engine) && !state.allowWrites,
 							deferNavigation: scoped.standard && !state.signedIn ? job => {
 								const check = pending.find(item => item.id === job.selection.checkId);
 								if (check) navigationJobs.push({ ...job, check, profile });
@@ -1908,8 +1935,12 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					await progress(`Clicking menus and toggles on ${pathOf(url)} (${profile.label})`);
 					// A toggle may persist a colour scheme or other preference.
 					// Keep public probes out of later page audits and sibling tabs.
-					const { page, log } = await openPage(url, { profile, isolated: Boolean(publicBatch()),
-						interaction: browser.engine === 'firefox' && publicBatch() && !state.allowWrites });
+					const isolated = Boolean(publicBatch());
+					const interaction = isolated && !state.allowWrites;
+					const launch = navigationOptions => openPage(url, { profile, isolated, interaction, navigationOptions });
+					const { page, log } = interaction && browser.engine === 'chromium'
+						? await openInteractionPage(launch, deadline, stopped, evidence)
+						: await launch();
 					browser.setActivePage(page);
 					try {
 						const reload = async () => { await browser.goto(page, url, log, { quietMs: 800 }).catch(() => {}); };
@@ -1918,14 +1949,17 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 						const loaders = !(state.loadersChecked ??= new Set()).has(url);
 						state.loadersChecked.add(url);
 						const openPeer = publicBatch() && publicSlots === 6 ? async () => {
-							const other = await openPage(url, { profile, isolated: true });
+							const other = await openPage(url, { profile, isolated: true, interaction: !state.allowWrites });
 							if (other.page.url() !== url || other.log.mainResponse?.status >= 400 || await isSignInPage(other.page).catch(() => true)) {
 								await other.page.close().catch(() => {});
 								return;
 							}
 							return { page: other.page, reload: () => browser.goto(other.page, url, other.log, { quietMs: 800 }) };
 						} : undefined;
-						const result = await testInteractions(page, { url, viewport: profile.name, browser, reload, save, limit: options.triggersPerPage, deadline, seen, loaders, openPeer, onInteraction: collectInteraction,
+						// A late dialog on the entry page must not displace a normal
+						// control. Respect any explicit operator cap.
+						const reserveDialog = reserveEntryDialog(scenario);
+						const result = await testInteractions(page, { url, viewport: profile.name, browser, reload, save, limit: options.triggersPerPage, reserveDialog, deadline, seen, loaders, openPeer, onInteraction: collectInteraction,
 							readOnlyPublic: Boolean(publicBatch()) && !state.allowWrites, touch: Boolean(profile.hasTouch || profile.isMobile) });
 						addCandidates(result.candidates);
 						state.coverage.interactions += result.tested;
@@ -2124,7 +2158,8 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			const result = await checkLinks({ links, origin, fetchImpl, deadline });
 			addCandidates(result.candidates);
 			state.coverage.linksChecked = result.checked;
-			return { tested: result.checked, evidence: [`${result.checked} distinct links requested.`] };
+			return { tested: result.checked, evidence: [`${result.checked} distinct links requested.`],
+				...(result.remaining ? { inconclusive: `${result.remaining} distinct links were not requested before the time limit.` } : {}) };
 		},
 		/**
 		 * Navigation Testing Engine (#24509): destination validation after a
@@ -2668,7 +2703,8 @@ onStep: step => {
 				return;
 			}
 			scenario.tested = result.tested ?? 0;
-			scenario.evidence = scenarioEvidence(scenario.unit, result.evidence, options.triggersPerPage, text => redact(session.id, text));
+			const extraDialog = reserveEntryDialog(scenario);
+			scenario.evidence = scenarioEvidence(scenario.unit, result.evidence, options.triggersPerPage + Number(extraDialog), text => redact(session.id, text));
 			const added = addedSoFar();
 			scenario.candidates = added;
 			scenario.evidenceGap = result.inconclusive || undefined;
@@ -3649,6 +3685,7 @@ onStep: step => {
 						&& item.page === scenario.page && (item.scoped || item.standardCheck));
 					ran += await runPublicPage({ group: checks, slots: publicSlots, deadline: Math.min(deadline, plan.pageDeadline),
 						firefox: browser.engine === 'firefox',
+						chromium: browser.engine === 'chromium' && !state.allowWrites,
 						priorities: plan.toolPriority?.source === 'reasoner' ? plan.toolPriority.order : undefined,
 						stopped, run: runScenario, select: runScopedCheck, prepareDocument,
 						queuedLinks: () => navigationJobs.some(job => job.pending.length),
@@ -4353,6 +4390,9 @@ onStep: step => {
 			state.coverage.navigationClicks = clicks;
 		}
 		const reportFailures = baseModels.state.reasoner.failures;
+		if (browser?.assetStats && publicBatch() && !state.allowWrites && browser.engine === 'chromium') {
+			state.coverage.staticAssets = browser.assetStats();
+		}
 		const reportSignal = AbortSignal.timeout(scoped?.standard && state.coverage.navigationClicks ? 30000 : 150000);
 		// Publishing status and model guidance depend on the same completed
 		// triage. Join both before persisting the final report.

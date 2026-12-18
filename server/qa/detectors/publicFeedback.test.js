@@ -173,6 +173,33 @@ for (const mode of ['refreshed', 'unchanged', 'wrong', 'unrelated']) test('activ
 	} else assert.ok(r.timingGap);
 });
 
+for (const mode of ['restart', 'timer', 'hidden', 'mixed', 'sibling']) test('reselected step progress: ' + mode, async t => {
+	const { run, actions } = await setup(t, () => `
+		<style>@keyframes progress { from { transform: scaleX(0) } to { transform: scaleX(1) } }
+		.bar { display:block; height: 3px; background: blue; animation: progress 6s linear both; }</style>
+		<section id="steps">
+			<button id="first"><span class="bar"></span>01 Show details</button>
+			<button id="second"><span class="bar"></span>02 Build</button>
+		</section>
+		<script>
+			first.onclick = () => {
+				const target = ${mode === 'sibling' ? 'second' : 'first'};
+				const refresh = () => {
+					const replacement = target.cloneNode(true);
+					if (${mode === 'hidden'}) replacement.firstElementChild.style.visibility = 'hidden';
+					target.replaceWith(replacement);
+				};
+				if (${mode === 'timer'}) setTimeout(refresh, 100); else refresh();
+			};
+		</script>`, { mixed: mode === 'mixed' });
+	const result = await run();
+	assert.deepEqual(actions, ['01 Show details']);
+	if (mode === 'restart') {
+		assert.equal(result.timingGap, undefined);
+		assert.match(result.timings.join(' '), /progress animation restarted/);
+	} else assert.ok(result.timingGap);
+});
+
 for (const mode of ['clicked', 'sibling', 'rotation', 'hidden', 'mixed']) test('inline step description: ' + mode, async t => {
 	const { run, actions } = await setup(t, () => `<section id="steps">
 		<button type="button" id="first">01 Describe it</button><button type="button" id="second">02 Review</button>

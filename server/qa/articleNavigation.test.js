@@ -19,9 +19,9 @@ async function exercise(t, cases) {
 	await page.route('**/*', route => {
 		const path = new URL(route.request().url()).pathname;
 		const item = cases.find(c => c.path === path);
-		const html = path === '/news/' ? '<main>' + cases.map(({ tag = 'h2', path, teaser = summary }, index) =>
-			`<a href="${path}"><span>Story ${index} · 3 min read</span> <${tag}>${card}</${tag}> <span>${teaser}</span></a>`
-		).join('') + '</main>' : `<title>${item.title ?? heading} | Journal</title><article><h1>${heading}</h1>${item.html ?? '<p>' + body + '</p>'}</article>`;
+		const html = path === '/news/' ? '<main>' + cases.map(({ tag = 'h2', path, teaser = summary, caption = card }, index) =>
+			`<a href="${path}"><span>Story ${index} · 3 min read</span> <${tag}>${caption}</${tag}> <span>${teaser}</span></a>`
+		).join('') + '</main>' : `<title>${item.title ?? heading} | Journal</title><article><h1>${item.headline ?? heading}</h1>${item.html ?? '<p>' + body + '</p>'}</article>`;
 		return route.fulfill({ contentType: 'text/html', body: html });
 	});
 	await page.goto(sourceUrl);
@@ -45,6 +45,26 @@ async function exercise(t, cases) {
 	};
 	return { navigation, review };
 }
+
+test('extended article headlines require independent arrival evidence and an affirmative review', async t => {
+	const list = 'AI code review: what it catches and what it misses';
+	const { navigation, review } = await exercise(t, [
+		{ path: '/news/is-coastal-habitat-safe/', caption: 'Is coastal habitat safe? The real risks',
+			headline: 'Is coastal habitat safe? The real risks of erosion', title: 'Is Coastal Habitat Safe? Real Risks of Erosion' },
+		{ path: '/news/ai-code-review-what-it-catches-and-what-it-misses/', caption: list, title: list,
+			headline: 'AI code review: what it catches, what it misses, and when you need an engineer' },
+		{ path: '/news/unrelated/', caption: list, title: list,
+			headline: 'AI code review: what it catches, what it misses, and when you need an engineer' },
+		{ path: '/news/is-coastal-habitat-safe/', caption: 'Is coastal habitat safe? The real dangers' }
+	]);
+	const batch = await review(() => false);
+	assert.equal(batch.length, 2);
+	assert.match(batch[0].proof, /visible article paragraph/);
+	assert.match(batch[1].proof, /expands the same list/);
+	assert.ok(navigation.controls.every(c => c.verdict === 'inconclusive'));
+	await review(() => true);
+	assert.deepEqual(navigation.controls.map(c => c.verdict), ['passed', 'passed', 'inconclusive', 'inconclusive']);
+});
 
 test('two differently formatted cards require their own topic proof and affirmative review', async t => {
 	const { navigation, review } = await exercise(t, [{ path: '/essay/' }, { path: '/essay/', tag: 'span' }]);

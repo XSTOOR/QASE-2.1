@@ -1,7 +1,7 @@
 /**
  * Browser layer for the QA engine.
  *
- * One primary browser per run, with optional isolated Firefox rendering for public checks. The layer
+ * One primary browser per run, with optional isolated rendering for public checks. The layer
  * owns three safety properties:
  *   1. Scope: top-level navigation stays on the target origin (plus any
  *      operator-allowed origins); off-site navigations are aborted and noted.
@@ -19,6 +19,7 @@ import { availableParallelism, freemem, totalmem } from 'node:os';
 import { classifyNavigationError } from './navigationDiagnostics.js';
 import { createRuntimeDiagnostics } from './runtimeDiagnostics.js';
 import { createAnimationTiming } from './animationTiming.js';
+import { createAssetValidation } from './assetValidation.js';
 import { resolveEngine, ensureXvfb } from '../browserEngines.js';
 import { revealInLayout } from './viewportAlign.js';
 import { contextOptionsFor } from '../deviceProfiles.js';
@@ -257,6 +258,16 @@ export function emulatedTouchDetected(facts) {
 		|| (facts.launchedEngineId === 'chromium' && facts.maxTouchPoints > 0);
 }
 
+export async function navigateDocument(page, url, timeout, commitTimeoutMs) {
+	if (!commitTimeoutMs || timeout <= commitTimeoutMs) return page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+	// A slow script or stylesheet must not cause a second download of a
+	// document that already committed. Only the first response gets a cap.
+	const end = Date.now() + timeout;
+	const response = await page.goto(url, { waitUntil: 'commit', timeout: commitTimeoutMs });
+	await page.waitForLoadState('domcontentloaded', { timeout: Math.max(1, end - Date.now()) });
+	return response;
+}
+
 export async function createQaBrowser({ session, localOnly = false, allowWrites = false, publishFrame, onBlocked, onScreenMismatch, limitPageLoads, diagnostics = createRuntimeDiagnostics({ session }), runId, logger, trustedOrigins = [], env = process.env, headless = env.QASE_HEADLESS !== 'false' } = {}) {
 	// One plan for every mode: the engine follows the selected browser, an
 	// unrunnable selection is refused, a branded binary or device farm is used
@@ -283,6 +294,9 @@ export async function createQaBrowser({ session, localOnly = false, allowWrites 
 	browser.once('disconnected', () => { if (!closing) diagnostics.issue('Browser disconnected'); });
 	const origins = allowedOrigins(session.targetUrl, env);
 	const entry = new URL(session.targetUrl);
+	const assets = createAssetValidation(entry.origin);
+	const publicAssets = () => engine.id === 'chromium' && !allowWrites && !plan.remote
+		&& !session.qaAuth?.authorized && !session.hybrid?.signedIn && !storageState && !sessionSnapshot && limitPageLoads?.();
 	let entryRedirect;
 	const showCursor = env.QASE_AGENT_CURSOR !== 'false';
 	// The existing browser policy keeps private-network (SSRF) protection and
@@ -381,12 +395,12 @@ export async function createQaBrowser({ session, localOnly = false, allowWrites 
 
 	// anonymous: never carries the signed-in state (authorization checks).
 	// Animation filmstrips compete with navigation screenshots for the same
-	// Firefox compositor. On capable local hosts put only isolated, unsigned
+	// compositor. On capable local hosts put only isolated, unsigned
 	// interaction documents on a second compositor. Context setup, scope,
 	// diagnostics, write guards and the timing gate below remain shared.
 	let interactionHost;
 	async function renderHost() {
-		if (closing || !headless || !localFirefox() || plan.remote || plan.brandedExecutablePath
+		if (closing || !headless || !['firefox', 'chromium'].includes(engine.id) || !limitPageLoads?.() || allowWrites || plan.remote || plan.brandedExecutablePath
 			|| session.qaAuth?.authorized || storageState || sessionSnapshot || session.hybrid?.signedIn) return browser;
 		if (!interactionHost) {
 			if (availableParallelism() < 8 || totalmem() < 12 * 2 ** 30 || freemem() < 2 * 2 ** 30) return browser;
@@ -438,6 +452,9 @@ export async function createQaBrowser({ session, localOnly = false, allowWrites 
 		await created.addInitScript(OBSERVER_SCRIPT);
 		if (showCursor) await created.addInitScript(CURSOR_SCRIPT);
 		if (sessionSnapshot && !anonymous) await created.addInitScript(RESTORE_SESSION_STORAGE, sessionSnapshot);
+		created.on('response', response => {
+			if (publicAssets()) void assets.remember(response).catch(() => {});
+		});
 		await created.route('**/*', async route => {
 			const request = route.request();
 			try {
@@ -458,6 +475,7 @@ export async function createQaBrowser({ session, localOnly = false, allowWrites 
 					noteBlocked({ kind: 'write_blocked', url: request.url(), method: request.method(), navigation: request.isNavigationRequest() }, request);
 					return await refuse();
 				}
+				if (publicAssets() && await assets.validate(route)) return;
 				return await route.continue();
 			} catch {
 				// Never leave a request unrouted. A write we could not classify is blocked.
@@ -578,25 +596,30 @@ export async function createQaBrowser({ session, localOnly = false, allowWrites 
 	const waiters = [];
 	let pressureUntil = 0;
 	const loadLimit = () => Date.now() < pressureUntil ? 2 : 3;
-	async function loadDocument(page, url, timeoutMs) {
-		const navigate = timeout => page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+	let foregroundTurns = 0;
+	async function loadDocument(page, url, timeoutMs, commitTimeoutMs, restoreDeadline) {
+		const navigate = timeout => navigateDocument(page, url, timeout, commitTimeoutMs);
 		if (!limitPageLoads?.()) return navigate(timeoutMs);
-		const end = Date.now() + timeoutMs;
+		const restore = Number.isFinite(restoreDeadline) && publicAssets();
+		// Background links share the stage deadline. Time in the load queue
+		// should not consume the individual GET timeout before it even starts.
+		const end = restore ? Math.min(restoreDeadline, Date.now() + timeoutMs + 15000) : Date.now() + timeoutMs;
 		if (loading >= loadLimit()) {
 			await new Promise((resolve, reject) => {
 				const start = () => { clearTimeout(timer); resolve(); };
+				const item = { start, restore };
 				const timer = setTimeout(() => {
-					waiters.splice(waiters.indexOf(start), 1);
+					waiters.splice(waiters.indexOf(item), 1);
 					reject(Error('Queued page reached its navigation deadline.'));
-				}, timeoutMs);
-				waiters.push(start);
+				}, Math.max(1, end - Date.now()));
+				waiters.push(item);
 			});
 		} else loading++;
 		try {
 			let started;
 			try {
 				const response = await timing.startLoad(() => {
-					const remaining = end - Date.now();
+					const remaining = Math.min(timeoutMs, end - Date.now());
 					if (page.isClosed() || remaining <= 0) throw Error('Page closed or navigation deadline reached before loading.');
 					started = Date.now();
 					return navigate(remaining);
@@ -611,7 +634,12 @@ export async function createQaBrowser({ session, localOnly = false, allowWrites 
 			loading--;
 			while (waiters.length && loading < loadLimit()) {
 				loading++;
-				waiters.shift()();
+				// Give active checks first use of freed slots, but let an older
+				// link through after at most two foreground admissions.
+				const index = waiters.findIndex(item => item.restore === (foregroundTurns >= 2));
+				const [item] = waiters.splice(Math.max(0, index), 1);
+				foregroundTurns = item.restore || !waiters.some(other => other.restore) ? 0 : foregroundTurns + 1;
+				item.start();
 			}
 		}
 	}
@@ -634,7 +662,7 @@ export async function createQaBrowser({ session, localOnly = false, allowWrites 
 		return { accessible: false, readiness };
 	}
 
-	async function goto(page, url, log, { timeoutMs = 30000, quietMs, restoringLinks = false, resolveEntryAlias = true } = {}) {
+	async function goto(page, url, log, { timeoutMs = 30000, commitTimeoutMs, quietMs, restoringLinks = false, restoreDeadline, resolveEntryAlias = true } = {}) {
 		let response;
 		if (log) {
 			delete log.navigationError;
@@ -653,7 +681,7 @@ export async function createQaBrowser({ session, localOnly = false, allowWrites 
 					url = requested.href;
 				}
 			}
-			response = await loadDocument(page, url, timeoutMs);
+			response = await loadDocument(page, url, timeoutMs, commitTimeoutMs, restoringLinks ? restoreDeadline : undefined);
 			if (!originAllowed(page.url(), origins) && !(await policy.evaluateNavigation(page.url())).allowed) {
 				throw new Error('Navigation ended outside the selected site at ' + new URL(page.url()).origin);
 			}
@@ -770,7 +798,7 @@ export async function createQaBrowser({ session, localOnly = false, allowWrites 
 		if (!showCursor || !page || page.isClosed()) return;
 		// Neither a background page nor a filmstrip displays the preview cursor.
 		// activate() still scrolls and hit-tests the target immediately before the press.
-		if (localFirefox() && (page !== activePage || measuring.has(page))) return;
+		if (measuring.has(page) || (localFirefox() && page !== activePage)) return;
 		try {
 			// The cursor shows the exact point the press will use (aimPoint), not a guess.
 			const aim = target && typeof target.boundingBox === 'function' ? await aimPoint(target) : undefined;
@@ -1037,6 +1065,7 @@ export async function createQaBrowser({ session, localOnly = false, allowWrites 
 
 	return {
 		pointAt,
+		assetStats: assets.stats,
 		hideCursor,
 		observeRuntime,
 		captureViewport: bytes => captureViewports.get(bytes),

@@ -5,8 +5,58 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAppGraph } from './appGraph.js';
+import { navigateDocument } from './browser.js';
 import { createPlan, scenariosByPage, revisePlan, nextScenario } from './planner.js';
-import { engineOptions, pageCheckSlice, runPublicPage, scenarioEvidence, selectFilmstrips } from './engine.js';
+import { engineOptions, openInteractionPage, pageCheckSlice, runPublicPage, scenarioEvidence, selectFilmstrips } from './engine.js';
+
+test('an initial public document timeout can recover once before any clicks', async () => {
+	const timeout = Object.assign(new Error('page.goto: Timeout 15000ms exceeded.'), { name: 'TimeoutError' });
+	const evidence = [], budgets = [];
+	const result = await openInteractionPage(async budget => {
+		budgets.push(budget);
+		if (budgets.length === 1) throw timeout;
+		return 'loaded';
+	}, Date.now() + 25000, () => false, evidence);
+	assert.equal(result, 'loaded');
+	assert.equal(budgets[0].commitTimeoutMs, 15000);
+	assert.ok(budgets[0].timeoutMs > 20000 && budgets[0].timeoutMs <= 25000);
+	assert.ok(budgets[1].timeoutMs <= 25000);
+	assert.equal(budgets[1].commitTimeoutMs, undefined);
+	assert.equal(evidence.length, 1);
+	for (const [error, stopped, attempts] of [[timeout, false, 2], [timeout, true, 1],
+		[new Error('scope blocked'), false, 1], [Object.assign(new Error('locator.click: timeout'), { name: 'TimeoutError' }), false, 1]]) {
+		let calls = 0;
+		await assert.rejects(openInteractionPage(async () => { calls++; throw error; }, Infinity, () => stopped, []), error);
+		assert.equal(calls, attempts);
+	}
+});
+
+test('a committed interaction document keeps its DOM readiness budget and is never retried for a slow script', async () => {
+	for (const slow of [false, true]) {
+		let calls = 0, waits = 0;
+		const response = {};
+		const error = Object.assign(new Error('page.waitForLoadState: Timeout exceeded.'), { name: 'TimeoutError' });
+		const page = {
+			async goto(url, options) {
+				calls++;
+				assert.deepEqual(options, { waitUntil: 'commit', timeout: 15000 });
+				return response;
+			},
+			async waitForLoadState(state, { timeout }) {
+				waits++;
+				assert.equal(state, 'domcontentloaded');
+				assert.ok(timeout > 20000 && timeout <= 30000);
+				if (slow) throw error;
+			}
+		};
+		const open = ({ timeoutMs, commitTimeoutMs }) => navigateDocument(page, '/', timeoutMs, commitTimeoutMs);
+		const result = openInteractionPage(open, Infinity, () => false, []);
+		if (slow) await assert.rejects(result, error);
+		else assert.equal(await result, response);
+		assert.equal(calls, 1);
+		assert.equal(waits, 1);
+	}
+});
 
 test('interaction evidence retains both viewports and repeat measurements without lifting unrelated limits', () => {
 	const lines = ['desktop', 'mobile'].flatMap(name => [name + ' summary',

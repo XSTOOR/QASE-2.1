@@ -294,8 +294,9 @@ export function navigationAdapter({ browser, save, request, isSignInPage, dialog
 				// Compare only a visible paragraph in the article containing the
 				// observed headline. Never export body text or the entire teaser.
 				const article = headline?.closest('article');
-				if (article && card && teaser && headline.innerText.trim() === observedHeading
-					&& [...headline.querySelectorAll('*')].every(visible) && normal(teaser).split(' ').length >= 8) {
+				if (article && card && headline.innerText.trim() === observedHeading
+					&& [...headline.querySelectorAll('*')].every(visible)) facts.articleHeading = true;
+				if (facts.articleHeading && teaser && normal(teaser).split(' ').length >= 8) {
 					const terms = normal(card).split(' ');
 					const title = ' ' + normal(headline.innerText) + ' ';
 					const pairs = terms.slice(1).map((word, i) => terms[i] + ' ' + word)
@@ -378,7 +379,7 @@ export function navigationAdapter({ browser, save, request, isSignInPage, dialog
 				...(result.currentIndex !== undefined ? { currentIndex: result.currentIndex } : {}),
 				actual: result.actual, heading: result.heading, title: result.title, status: result.status, verdict: result.verdict,
 				reviewable: result.reviewable, childLinks: result.childLinks, articleLinks: result.articleLinks,
-				card: result.card, articleMatch: result.articleMatch, topic: result.topic, price: result.price,
+				card: result.card, articleMatch: result.articleMatch, articleHeading: result.articleHeading, topic: result.topic, price: result.price,
 				reason: result.reason, artifactId: result.artifactId
 			});
 		};
@@ -515,7 +516,9 @@ export async function finishNavigation({ jobs, session, browser, signal, paralle
 				}
 				stop.addEventListener('abort', close, { once: true });
 				if (!current()) continue;
-				const restore = () => browser.goto(page, sourceUrl, undefined, { restoringLinks: true, timeoutMs: Math.max(1, Math.min(reuseTabs ? 15000 : 10000, deadline - Date.now())) });
+				const restore = () => browser.goto(page, sourceUrl, undefined, { restoringLinks: true,
+					restoreDeadline: capacity ? deadline : undefined,
+					timeoutMs: Math.max(1, Math.min(reuseTabs ? 15000 : 10000, deadline - Date.now())) });
 				let response, fresh;
 				try {
 					fresh = next >= 0 && page === idle.page && page.url() === sourceUrl

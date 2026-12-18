@@ -90,3 +90,48 @@ test('external error does not create a finding (isInternal=false), external 500 
 	assert.equal(candidates[0].data.link.href, 'https://external.test/dead');
 	assert.equal(candidates[0].data.link.status, 502);
 });
+
+test('a slow link does not delay the next request and the six-request cap is retained', async () => {
+	const urls = Array.from({ length: 13 }, (_, index) => 'https://site.test/' + index);
+	const links = new Map(urls.map(url => [url, { pages: ['https://site.test/'] }]));
+	let active = 0;
+	let maximum = 0;
+	const started = [];
+	const slow = Promise.withResolvers();
+	const seventh = Promise.withResolvers();
+	const fetchImpl = async url => {
+		started.push(url);
+		maximum = Math.max(maximum, ++active);
+		if (url === urls[0]) await slow.promise;
+		else await new Promise(resolve => setImmediate(resolve));
+		if (url === urls[6]) seventh.resolve();
+		active--;
+		return { status: 404, url };
+	};
+	const pending = checkLinks({ links, origin: 'https://site.test', fetchImpl });
+	let timer;
+	try {
+		await Promise.race([seventh.promise, new Promise((_, reject) => {
+			timer = setTimeout(() => reject(new Error('A free request slot remained idle')), 1000);
+		})]);
+	} finally {
+		clearTimeout(timer);
+		slow.resolve();
+	}
+	const result = await pending;
+	assert.equal(maximum, 6);
+	assert.deepEqual(started, urls);
+	assert.equal(result.checked, urls.length);
+	assert.equal(result.remaining, 0);
+	assert.deepEqual(result.candidates.map(item => item.data.link.href), urls);
+});
+
+test('an expired link deadline reports the unattempted requests', async () => {
+	const links = new Map([['https://site.test/', { pages: ['https://site.test/'] }]]);
+	const result = await checkLinks({
+		links, origin: 'https://site.test', deadline: Date.now() - 1,
+		fetchImpl: () => assert.fail('An expired check must not dispatch a request')
+	});
+	assert.equal(result.checked, 0);
+	assert.equal(result.remaining, 1);
+});

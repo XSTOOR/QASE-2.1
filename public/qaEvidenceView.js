@@ -336,15 +336,12 @@ function present(root, session, evidence, { api, live, error, retry, onFinding, 
 		workspace.append(navCard);
 	}
 
-	// Phase 13 S6 (#23585): §2.12 Safari browser metadata — browser name/
-	// version, WebDriver status, OS, viewport, DPR, session/execution ids,
-	// timestamps, provenance (REAL vs engine-equivalent). Only for Safari
-	// runs; every unavailable value is shown as unavailable, never invented;
-	// Chrome runs render nothing extra (metadata shape untouched).
+	// Show the observed browser environment for every QA run. Safari-specific
+	// WebDriver and provenance fields are present only when applicable.
 	const safariMeta = safariBrowserMetadata(session);
 	if (safariMeta) {
 		const metaCard = create('section', 'qe-card');
-		metaCard.append(create('h3', '', 'Safari execution environment'));
+		metaCard.append(create('h3', '', 'Browser execution environment'));
 		const grid = create('dl');
 		grid.className = 'review-detail-grid';
 		for (const [label, value] of [

@@ -71,6 +71,7 @@ test('two slow openings of the same FAQ still report a stutter', async t => {
 	assert.equal(run.timingGap, undefined);
 	assert.match(run.timings.join(' '), /Delay reproduced/);
 	assert.equal(run.stutters.length, 1);
+	assert.match(run.stutters[0].actual, /Intervals over 50 ms: \d+\/\d+ with captures, \d+\/\d+ without captures/);
 });
 
 for (const mode of ['pixel', 'analytics']) test('refused tracking alone keeps local FAQ timing for ' + mode, async t => {

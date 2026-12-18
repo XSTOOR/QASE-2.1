@@ -30,6 +30,30 @@ async function site() {
 
 const ENV = { ...process.env, NODE_ENV: 'test', QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1' };
 
+test('isolated Chrome interaction pages preserve the primary runtime and read-only policy', async t => {
+	const target = await site();
+	t.after(() => target.close());
+	const session = { targetUrl: target.url, engine: 'chromium', environmentSnapshot: {
+		envId: 'ENV-MAC-MACIMAC24-M1-VENTURA-CHR-151', platform: 'macos', browserCode: 'chrome',
+		device: 'iMac (24-inch M1)', osVersion: 'Ventura', browserVersion: '151'
+	} };
+	const qa = await createQaBrowser({ session, env: ENV, limitPageLoads: () => true });
+	t.after(() => qa.close());
+	const primary = await qa.openPage(VIEWPORTS.desktop);
+	const { page, log } = await qa.openPage(VIEWPORTS.desktop, { isolated: true, interaction: true });
+	const host = page.context().browser();
+	assert.notEqual(page.context(), primary.page.context());
+	assert.equal(host.version(), primary.page.context().browser().version());
+	assert.equal(host.browserType().name(), 'chromium');
+	await qa.goto(page, target.url, log);
+	await qa.interact(() => page.click('#xhr'));
+	await page.waitForTimeout(400);
+	assert.ok(qa.blocked(page).write_blocked >= 1);
+	assert.equal(target.received.some(item => item.method === 'POST'), false);
+	await qa.close();
+	assert.equal(host.isConnected(), false);
+});
+
 test('a verified menu transition survives blocked background writes on open and close', async () => {
 	const target = await site();
 	const browser = await createQaBrowser({ session: { targetUrl: target.url, engine: 'chromium' }, env: ENV });

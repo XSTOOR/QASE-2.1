@@ -59,6 +59,7 @@ export function createFrontier({ start, inScope, maxPages }) {
 /** HEAD/GET every distinct link once. Internal 404/5xx are defects; external ones are low severity. */
 export async function checkLinks({ links, origin, fetchImpl = fetch, deadline = Infinity, maxInternal = 80, maxExternal = 25 }) {
 	const out = [];
+	let checked = 0;
 	const internal = [...links.entries()].filter(([url]) => url.startsWith(origin)).slice(0, maxInternal);
 	const external = [...links.entries()].filter(([url]) => !url.startsWith(origin)).slice(0, maxExternal);
 	const check = async url => {
@@ -75,30 +76,37 @@ export async function checkLinks({ links, origin, fetchImpl = fetch, deadline = 
 		} catch (error) { return { status: `error: ${String(error.cause?.code ?? error.message).slice(0, 80)}`, finalUrl: url }; }
 	};
 	const run = async (entries, isInternal) => {
-		for (let index = 0; index < entries.length; index += 6) {
-			if (Date.now() >= deadline) return;
-			const batch = entries.slice(index, index + 6);
-			const statuses = await Promise.all(batch.map(([url]) => check(url)));
-			batch.forEach(([url, info], position) => {
-				const { status, finalUrl } = statuses[position];
-				const broken = typeof status === 'number' ? status === 404 || status === 410 || status >= 500 : isInternal;
-				if (!broken) return;
-				// Phase XB3 (Gap 5): the destination triple rides the finding
-				// data — source page, requested href, actual final URL after
-				// redirects — so the broken-link evidence says exactly where
-				// the click came from and where it actually landed.
-				const destination = finalUrl && finalUrl !== url ? finalUrl : null;
-				out.push(candidate({ detector: 'links.broken', category: 'navigation', severity: isInternal ? (typeof status === 'number' && status >= 500 ? 'high' : 'medium') : 'low', confidence: typeof status === 'number' ? 0.9 : 0.6,
-					title: `Broken link "${info.text || url.slice(0, 60)}" → ${status}`, url: info.pages[0],
-					actual: `${url} returns ${typeof status === 'number' ? `HTTP ${status}` : status}. Linked from ${info.pages.slice(0, 3).join(', ')}${info.pages.length > 3 ? ` and ${info.pages.length - 3} more pages` : ''}.${destination ? ` Resolved to ${destination} after redirect.` : ''}`,
-					expected: 'Every link leads to a working page.', steps: [`Open ${info.pages[0]}`, `Click "${info.text || url}"`],
-					fix: isInternal ? 'Fix the link target or restore the missing page (add a redirect if the URL moved).' : 'Update or remove the outdated external link.',
-					data: { key: url, siteWide: true,
-						link: { source: info.pages[0] ?? null, href: url, destination, status: typeof status === 'number' ? status : status } } }));
-			});
+		let next = 0;
+		const statuses = [];
+		async function worker() {
+			while (next < entries.length && Date.now() < deadline) {
+				const index = next++;
+				statuses[index] = await check(entries[index][0]);
+			}
 		}
+		// A slow response should occupy only its own request slot. Keep the
+		// existing concurrency cap and process results in inventory order.
+		await Promise.all(Array.from({ length: Math.min(6, entries.length) }, worker));
+		checked += next;
+		entries.slice(0, next).forEach(([url, info], position) => {
+			const { status, finalUrl } = statuses[position];
+			const broken = typeof status === 'number' ? status === 404 || status === 410 || status >= 500 : isInternal;
+			if (!broken) return;
+			// Phase XB3 (Gap 5): the destination triple rides the finding
+			// data — source page, requested href, actual final URL after
+			// redirects — so the broken-link evidence says exactly where
+			// the click came from and where it actually landed.
+			const destination = finalUrl && finalUrl !== url ? finalUrl : null;
+			out.push(candidate({ detector: 'links.broken', category: 'navigation', severity: isInternal ? (typeof status === 'number' && status >= 500 ? 'high' : 'medium') : 'low', confidence: typeof status === 'number' ? 0.9 : 0.6,
+				title: `Broken link "${info.text || url.slice(0, 60)}" → ${status}`, url: info.pages[0],
+				actual: `${url} returns ${typeof status === 'number' ? `HTTP ${status}` : status}. Linked from ${info.pages.slice(0, 3).join(', ')}${info.pages.length > 3 ? ` and ${info.pages.length - 3} more pages` : ''}.${destination ? ` Resolved to ${destination} after redirect.` : ''}`,
+				expected: 'Every link leads to a working page.', steps: [`Open ${info.pages[0]}`, `Click "${info.text || url}"`],
+				fix: isInternal ? 'Fix the link target or restore the missing page (add a redirect if the URL moved).' : 'Update or remove the outdated external link.',
+				data: { key: url, siteWide: true,
+					link: { source: info.pages[0] ?? null, href: url, destination, status: typeof status === 'number' ? status : status } } }));
+		});
 	};
 	await run(internal, true);
 	await run(external, false);
-	return { candidates: out, checked: internal.length + external.length };
+	return { candidates: out, checked, remaining: internal.length + external.length - checked };
 }

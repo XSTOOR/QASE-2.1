@@ -3,6 +3,56 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { testInteractions } from './interactions.js';
 
+test('an entry dialog and deferred buttons share the discovery window without displacing a step', async t => {
+	const instance = await chromium.launch();
+	t.after(() => instance.close());
+	const page = await instance.newPage();
+	const events = [];
+	await page.exposeFunction('recordControl', label => events.push(label));
+	const dialog = '<button type="button" id="news" aria-controls="panel" aria-expanded="false">News</button><div role="dialog" id="panel" hidden>Today</div>';
+	const steps = '<button>01 Describe</button><button>02 Build</button>';
+	const load = async (delayed = false) => {
+		await page.setContent('<main><button>Menu</button></main>');
+		await page.evaluate(({ dialog, steps, delayed }) => {
+			document.onclick = e => window.recordControl(e.target.innerText);
+			setTimeout(() => document.querySelector('main').insertAdjacentHTML('beforeend', dialog), delayed ? 100 : 0);
+			setTimeout(() => document.querySelector('main').insertAdjacentHTML('beforeend', steps), delayed ? 400 : 0);
+		}, { dialog, steps, delayed });
+	};
+	await load(true);
+	const result = await testInteractions(page, { url: page.url(), viewport: 'desktop', limit: 3,
+		readOnlyPublic: true, reserveDialog: true, loaders: false, reload: () => load(), save: async () => 'shot',
+		browser: { engine: 'chromium', interact: work => work() } });
+	assert.deepEqual(events.sort(), ['01 Describe', '02 Build', 'Menu', 'News']);
+	assert.equal(result.tested, 4);
+});
+
+test('public Chromium discovers deferred steps and binds their current nodes after the filmstrip queue', async t => {
+	const instance = await chromium.launch();
+	t.after(() => instance.close());
+	const page = await instance.newPage();
+	const events = [];
+	await page.exposeFunction('recordStep', text => events.push(text));
+	const steps = '<button>01 Describe it</button><button>02 Build it</button>';
+	const load = async () => {
+		await page.setContent('<button>Open details</button><section id="steps"></section>');
+		await page.evaluate(html => {
+			document.onclick = event => window.recordStep(event.target.innerText);
+			setTimeout(() => { document.querySelector('#steps').innerHTML = html; }, 200);
+		}, steps);
+	};
+	await load();
+	const result = await testInteractions(page, { url: page.url(), viewport: 'desktop', limit: 3,
+		readOnlyPublic: true, loaders: false, reload: load, save: async () => 'shot',
+		browser: { engine: 'chromium', interact: work => work(), captureFilmstrip: async (tab, work) => {
+			await tab.evaluate(html => { document.querySelector('#steps').innerHTML = html; }, steps);
+			return work();
+		} } });
+	assert.deepEqual(events, ['Open details', '01 Describe it', '02 Build it']);
+	assert.equal(result.tested, 3);
+	assert.equal(result.timingGap, undefined);
+});
+
 test('rotating steps restore their full labels after a delayed render and a list insertion', async t => {
 	const instance = await chromium.launch();
 	t.after(() => instance.close());

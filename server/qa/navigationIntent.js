@@ -57,10 +57,23 @@ export function applyCardReviews(check, findings, runId) {
 	}
 }
 
-// A matching document title already supports a card even when the H1
-// is paraphrased. Only use paragraph evidence for a different title.
+// Keep subtitles after colons. Drop only the separate publisher suffix.
+const articleTitle = title => words(title.split(/\s+[|–—]\s+/)[0]).join(' ');
+const slug = path => words(path.split('/').filter(Boolean).at(-1) ?? '').join(' ');
+
 function articleReview(control) {
-	return control.articleMatch && phrase(words(control.title).join(' '), words(control.heading).join(' '));
+	if (!control.articleMatch) return false;
+	const heading = words(control.heading).join(' ');
+	if (phrase(words(control.title).join(' '), heading)) return true;
+	// A longer headline still needs the same leading topic in the title
+	// and path, plus independent paragraph evidence checked in support().
+	const card = words(control.card ?? '');
+	const leaf = slug(control.actual);
+	const withoutArticles = tokens => tokens.filter(w => !['a', 'an', 'the'].includes(w)).join(' ');
+	const topic = withoutArticles(card);
+	return card.length >= 5 && leaf.split(' ').length >= 3 && topic.split(' ').length >= 4
+		&& (card.join(' ') + ' ').startsWith(leaf + ' ') && heading.startsWith(card.join(' ') + ' ')
+		&& (withoutArticles(words(articleTitle(control.title))) + ' ').startsWith(topic + ' ');
 }
 
 // A model may accept or decline a supported interpretation. It can't supply
@@ -75,7 +88,7 @@ function support(control) {
 	const subject = words(title.split(/\s+[|–—]\s+|:/)[0]).join(' ');
 	const headline = words(heading).join(' ');
 	if (/\b(?:404|403|500|not found|access denied|unavailable|sign in|log in|error)\b/.test(subject + ' ' + headline)) return;
-	const leaf = words(actual.split('/').filter(Boolean).at(-1) ?? '').join(' ');
+	const leaf = slug(actual);
 	if (!subject || !headline || !leaf) return;
 	const marker = words(control.topic ?? '').join(' ');
 	// A generic call to action or a URL alone cannot establish a collection.
@@ -92,6 +105,14 @@ function support(control) {
 		return 'The contact page displays “' + control.topic + '” beside its main heading. This verifies navigation only.';
 	if (/^(?:click|read more|learn more|go|next|back|start|talk|chat|join|call|sign|log|try|open|book|buy|download|upload|send|subscribe|watch|play|create|edit|save|apply|request|contact us now)\b/.test(name)) return;
 	const match = control.articleMatch;
+	// A card can repeat the exact title and slug while the visible article
+	// expands a list ("A and B" becomes "A, B, and C"). Require all items.
+	const caption = words(control.card ?? '').join(' ');
+	if (!match && control.articleHeading && control.artifactId && status === 200
+		&& caption.split(' ').length >= 6 && phrase(name, caption)
+		&& caption === leaf && caption === articleTitle(title)
+		&& headline.startsWith(caption.replace(/ and /g, ' ') + ' and '))
+		return 'The entire card headline “' + caption + '” matches the document title and path. The visible article heading expands the same list.';
 	if (articleReview(control)) {
 		const card = words(control.card ?? '').join(' ');
 		if (!card || !control.artifactId || status !== 200 || !phrase(name, card) || !phrase(card, match.subject)
