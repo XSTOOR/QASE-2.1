@@ -7484,7 +7484,7 @@
     },
     {
       "path": "server/qa/player/player.integration.test.js",
-      "sha256": "e1de7582b41130e7934337ad0cb4b33b724d80a653d327424dc4b6872f241cad"
+      "sha256": "e4b0cb42bd2afe02d279c0ba788e82e61c6e93200aaef2221869a73d805fcbcc"
     },
     {
       "path": "server/qa/player/player.test.js",

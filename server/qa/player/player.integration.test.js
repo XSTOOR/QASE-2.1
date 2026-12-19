@@ -202,7 +202,7 @@ test('player: blog posts that share a layout are fully tested twice, then given 
 		assert.ok(byPath['/blog/different'].tools.includes('forms'));
 		assert.deepEqual(byPath['/blog/c'].tools.sort(), ['page_audit']);
 		assert.equal(session.hybrid.coverage.sampled, 2);
-		assert.match(session.report.summary, /2 sharing the layout of pages fully tested/);
+		assert.match(session.report.summary, /page audit for 2 pages sharing the layout of pages fully tested/);
 	} finally { server.close(); }
 });
 
