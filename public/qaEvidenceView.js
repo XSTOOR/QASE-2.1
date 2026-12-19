@@ -37,6 +37,12 @@ const SEVERITY_TONE = { critical: 'fail', high: 'fail', medium: 'gap', low: 'neu
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'];
 
 function browserLabel(session) {
+	const journey = session.hybrid?.signedInJourney ?? session.report?.qaEngine?.signedInJourney;
+	if (journey) {
+		const observed = new Set(journey.views.map(view => view.runtime?.engine).filter(Boolean));
+		const names = [...observed].map(engine => ({ chromium: 'Chromium', firefox: 'Firefox' })[engine] ?? engine);
+		return [`${journey.views.length} selected views`, names.join(' and ') || 'Awaiting browser launch'];
+	}
 	const env = session.environmentSnapshot;
 	const facts = session.runtimeFacts;
 	const engine = facts?.launchedEngineId || session.engine;
@@ -394,9 +400,10 @@ function present(root, session, evidence, { api, live, error, retry, onFinding, 
 	const metrics = create('div', 'qe-metrics');
 	const metric = (value, label) => { const node = create('div', 'qe-metric'); node.append(create('span', '', label), create('strong', '', String(value ?? 0))); metrics.append(node); };
 	metric(findings.length, findings.length === 1 ? 'finding' : 'findings');
-	metric(coverage.pages, 'pages audited');
-	metric((coverage.viewports ?? []).length, 'viewports');
-	metric(coverage.interactions, 'controls & animations tested');
+	const signedInJourney = state.signedInJourney ?? session.report?.qaEngine?.signedInJourney;
+	metric(coverage.pages, signedInJourney ? 'journey pages verified' : 'pages audited');
+	metric((coverage.viewports ?? []).length, signedInJourney ? 'browser views' : 'viewports');
+	metric(coverage.interactions, signedInJourney ? 'journey actions dispatched' : 'controls & animations tested');
 	metric(coverage.forms, 'forms tested');
 	metric(coverage.securityChecks, 'security checks');
 	if (coverage.exploration) metric(coverage.exploration, 'AI exploration steps');
@@ -942,7 +949,8 @@ function presentPlan(root, session, { error, retry, onFindings }) {
 	const viewports = coverage.viewports ?? [];
 	for (const [label, value] of [
 		['Viewports', viewports.length ? `${viewports[0]}${viewports.length > 1 ? ` + ${viewports.length - 1} more` : ''}` : 'Desktop, then tablet and mobile'], ['Browser', engine],
-		['Signed in', state.signedIn ? 'Yes, read-only' : state.loginWall ? 'No (public pages)' : 'Not needed'],
+		['Signed in', state.signedInJourney ? `${state.signedInJourney.views.filter(view => view.signIn?.verified).length} of ${state.signedInJourney.views.length} views verified`
+			: state.signedIn ? 'Yes, read-only' : state.loginWall ? 'No (public pages)' : 'Not needed'],
 		['AI', [models.reasoner?.enabled ? 'Reasoning model' : '', models.jev?.enabled ? 'JEV verification' : ''].filter(Boolean).join(' + ') || 'Automated checks only']
 	]) {
 		const item = create('li');
@@ -1031,7 +1039,11 @@ function scenarioCard(create, session, { live } = {}) {
 	const revisions = state.plan?.revisions ?? session.report?.qaEngine?.plan?.revisions ?? [];
 	const card = create('section', 'qp-card qx-scenarios');
 	const head = create('div', 'qp-card-head');
-	head.append(create('h3', '', 'Test plan'), create('span', 'qp-card-note', `${scenarios.length} scenarios · ${revisions.length > 1 ? `revised ${revisions.length - 1}×` : 'from observation'}${live ? ' · live' : ''}`));
+	const journey = state.signedInJourney ?? session.report?.qaEngine?.signedInJourney;
+	const description = journey ? `${scenarios.length} browser views · approved journey`
+		: `${scenarios.length} scenarios · ${revisions.length > 1 ? `revised ${revisions.length - 1}×` : 'from observation'}`;
+	head.append(create('h3', '', journey ? 'Signed-in journey' : 'Test plan'),
+		create('span', 'qp-card-note', `${description}${live ? ' · live' : ''}`));
 	card.append(head);
 	const counts = {};
 	for (const item of scenarios) counts[item.state] = (counts[item.state] ?? 0) + 1;
@@ -1049,6 +1061,33 @@ function scenarioCard(create, session, { live } = {}) {
 		const body = create('div', 'qx-row-body');
 		body.append(create('span', 'qx-row-title', item.title));
 		if (item.reason && item.state !== 'passed') body.append(create('span', 'qx-row-reason', item.reason));
+		if (item.signedInView) {
+			const view = item.signedInView;
+			if (view.runtime) {
+				const { engine, version, viewport } = view.runtime;
+				body.append(create('span', 'qx-row-reason', `${engine} ${version} · ${viewport.width}×${viewport.height}`));
+			}
+			const evidence = create('ul', '');
+			const add = (description, artifactId) => {
+				const line = create('li', '', description);
+				if (artifactId) {
+					const link = create('a', '', 'View screenshot');
+					link.href = `/api/sessions/${encodeURIComponent(session.id)}/artifacts/${encodeURIComponent(artifactId)}`;
+					link.target = '_blank';
+					link.rel = 'noopener';
+					line.append(' · ', link);
+				}
+				evidence.append(line);
+			};
+			if (view.signIn?.verified) add(`Sign-in verified · ${view.signIn.heading}`, view.signIn.artifactId);
+			const steps = journey?.steps ?? [];
+			for (const action of view.actions ?? []) {
+				const label = steps.find(step => step.id === action.stepId)?.label ?? action.stepId;
+				const outcome = action.heading ?? action.reason ?? SCENARIO_LABEL[action.state];
+				add(`${label} · ${outcome}${action.recoveredDialog ? ' · dialog dismissed' : ''}`, action.artifactId);
+			}
+			if (evidence.childElementCount) body.append(evidence);
+		}
 		const tag = create('span', 'qx-row-state', SCENARIO_LABEL[item.state] ?? item.state);
 		if (item.revision > 1) body.append(create('span', 'qx-row-new', `added in revision ${item.revision}`));
 		row.append(dot, body, tag);

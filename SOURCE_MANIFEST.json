@@ -1496,7 +1496,7 @@
     },
     {
       "path": "public/qaEvidenceView.js",
-      "sha256": "0beaa3a0468296ec966b205cf43aa4012e6a8b52c5369fabec3ed9e68cddcb99"
+      "sha256": "51322667892d055317172eb0cfcd847e093c6e1a9b4a2e6ba2230623620ed6f9"
     },
     {
       "path": "public/qaEvidenceView.navigationFailure.render.test.js",
@@ -1668,7 +1668,7 @@
     },
     {
       "path": "public/resultsSummary.js",
-      "sha256": "6d405fcd91550947c9fd65cdaf2ea1591381a7593145436e71fda7d89c39696e"
+      "sha256": "9bf110717f1076c6822184c004e687669519d2f6897cb10e927c9626537c68c3"
     },
     {
       "path": "public/resultsSummary.test.js",
@@ -2328,7 +2328,7 @@
     },
     {
       "path": "server/app.js",
-      "sha256": "c82c6e219d1b78857f99de3ef3fdc2a104b0ec18a9572830c06978c5fdbdee0b"
+      "sha256": "48a1e762c7e85fd843907f3f37d843db4453046b6911fb79c2411a28a862f0eb"
     },
     {
       "path": "server/app.test.js",
@@ -7472,7 +7472,7 @@
     },
     {
       "path": "server/qa/player/engine.js",
-      "sha256": "2e6a8ec1ff69bd7a37d4e2f118defe1a10d25f39e29cc16392210cb29eb742aa"
+      "sha256": "77835160774c54d7cec497a787b23b40b8ebf90895f2992f6d704ccc69611b70"
     },
     {
       "path": "server/qa/player/freshHeading.integration.test.js",
@@ -7501,6 +7501,14 @@
     {
       "path": "server/qa/player/replay.js",
       "sha256": "766cca4b74ba87cf66ae0f104e558da32dbfcd29ab815c441e59861c49914a1b"
+    },
+    {
+      "path": "server/qa/player/signedInJourney.integration.test.js",
+      "sha256": "de4da3beb8f9f8a01a38fd29eabde50caa6fb7ee323372c7e150d2d5fff282dd"
+    },
+    {
+      "path": "server/qa/player/signedInJourney.js",
+      "sha256": "aab3268cc8dc189e3b446ac71e714546e5b0ce69257289c48dc4c0876a778874"
     },
     {
       "path": "server/qa/player/suites.js",

@@ -37,6 +37,7 @@ import { requestedWorkflow, workflowInstructions, verifyWorkflow, workflowOutcom
 import { observePage, describeFeatures, templateGroup } from './observe.js';
 import { chooseTools } from './decide.js';
 import { observedJourneys, followObservedJourney } from './observedJourneys.js';
+import { executeSignedInJourney } from './signedInJourney.js';
 import { clearBlockers } from './blockers.js';
 import { PAGE_TOOLS, SITE_TOOLS } from './tools.js';
 import { createReplayStore, settingsKey } from './replay.js';
@@ -159,6 +160,9 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	if (!session.targetUrl) {
 		await runStore.setStatus(session, 'awaiting_input', 'Waiting for a target URL.');
 		return;
+	}
+	if (session.hybrid?.approvedSignedInJourney) {
+		return runSignedInPlayer({ session, runStore, env, signal, artifactStore });
 	}
 	const options = playerOptions(env);
 	session.qaExecutionMode = 'hybrid';
@@ -989,6 +993,84 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	}
 }
 
+async function runSignedInPlayer({ session, runStore, env, signal, artifactStore }) {
+	const state = session.hybrid;
+	const plan = state.approvedSignedInJourney;
+	session.qaViews ??= state.requestedViews;
+	session.qaAuth = state.auth;
+	const views = resolveViews(session);
+	const startedAt = Date.now();
+	Object.assign(state, { version: PLAYER_VERSION, architecture: PLAYER_ARCHITECTURE, engine: 'qase-player',
+		status: 'running', phase: 'signin', startedAt, phases: {}, limitations: [], replayEnabled: false, replayed: 0,
+		views: views.map(view => ({ key: view.key, label: view.label, engine: view.engine, viewport: view.profile.viewport })),
+		coverage: { pages: 0, viewports: [], interactions: 0, forms: 0, securityChecks: 0, linksChecked: 0 }
+	});
+	await runStore.setStatus(session, 'running');
+	const project = () => runStore.commit(session, 'hybrid.state', { hybrid: publicPlayerState(session), checkpoint: true });
+	const save = ({ bytes, view, stepId, url }) => {
+		const checkId = `${view.id}:${stepId}`;
+		return artifactStore.save({ id: session.id, runtimeFacts: {
+			launchedEngineId: view.runtime.engine, executionLevel: view.runtime.executionLevel, provider: 'local'
+		} }, { type: 'screenshot', fileName: 'journey.jpg', bytes, checkId, executionId: view.id,
+			label: `${view.label} · ${stepId}`, viewport: view.runtime.viewport, deviceProfile: view.label,
+			environment: { browser: view.runtime.engine, browserVersion: view.runtime.version, device: view.label },
+			url: new URL(url, plan.start).href
+		}).artifactId;
+	};
+	try {
+		if (new URL(session.targetUrl).href !== plan.start || !session.qaAuth?.authorized) {
+			throw Error('The saved approval does not match this run’s target or test account.');
+		}
+		state.signedInJourney = await executeSignedInJourney({ session, plan, views, env, runSignal: signal, save,
+			async progress(phase, rows) {
+				const now = Date.now();
+				if (state.phase !== phase && state.phases[state.phase]) {
+					Object.assign(state.phases[state.phase], { status: 'done', endedAt: now });
+				}
+				state.phase = phase;
+				state.phases[phase] ??= { status: 'running', startedAt: now };
+				state.signedInJourney = { views: rows, steps: plan.steps.map(({ id, label }) => ({ id, label })) };
+				state.updatedAt = now;
+				await project();
+			}
+		});
+		const rows = state.signedInJourney.views;
+		const passed = rows.filter(view => view.state === 'passed').length;
+		const signedIn = rows.filter(view => view.signIn?.verified).length;
+		const verdict = rows.some(view => view.state === 'failed') ? 'fail'
+			: passed === rows.length && rows.length > 0 ? 'pass' : signedIn ? 'partial' : 'blocked';
+		const endedAt = Date.now();
+		state.signedIn = signedIn === rows.length && rows.length > 0;
+		state.status = 'done';
+		state.phase = 'publish';
+		state.updatedAt = endedAt;
+		state.elapsedMs = endedAt - startedAt;
+		Object.assign(state.phases.journey, { status: 'done', endedAt });
+		state.phases.publish = { status: 'done', startedAt: endedAt, endedAt };
+		state.coverage.viewports = rows.filter(view => view.runtime).map(view => view.label);
+		state.coverage.pages = new Set(rows.flatMap(view => [
+			...(view.signIn?.verified ? [view.signIn.path] : []),
+			...view.actions.filter(action => action.state === 'passed').map(action => action.actual)
+		])).size;
+		state.coverage.interactions = rows.reduce((total, view) => total + view.actions.filter(action => action.startedAt).length, 0);
+		state.limitations = rows.filter(view => view.state !== 'passed').map(view => ({
+			message: `${view.label} · ${view.reason}`, affectsCoverage: true
+		}));
+		const summary = `${passed} of ${rows.length} views completed the journey. Sign-in was verified in ${signedIn} views. ${state.signedInJourney.peakConcurrentActions} actions overlapped at peak.`;
+		session.report = { verdict, summary, ts: endedAt, covered: rows.filter(view => view.state === 'passed').map(view => view.label),
+			notCovered: state.limitations.map(item => item.message), coverageGaps: passed !== rows.length,
+			engine: { architecture: PLAYER_ARCHITECTURE, views: state.views, replayEnabled: false, replayed: 0 },
+			qaEngine: { plan: publicPlayerState(session).plan, coverage: state.coverage, signedInJourney: state.signedInJourney }
+		};
+		await project();
+		await runStore.commit(session, 'report', { report: session.report });
+		await runStore.setStatus(session, 'done');
+	} catch (error) {
+		state.status = 'error';
+		await runStore.setStatus(session, 'error', redact(session.id, String(error?.message ?? error)).slice(0, 180));
+	}
+}
+
 /** The dashboard projection: the same shape as the QA engine's, so the existing views render it. */
 export function publicPlayerState(session) {
 	const state = session.hybrid ?? {};
@@ -1000,6 +1082,10 @@ export function publicPlayerState(session) {
 		evidence: [page.replayed ? 'Unchanged since the last run, so the stored result was reused.' : '', page.sampled ? `Same layout as ${page.sampled.like.map(pathOf).join(' and ')}, which were fully tested: this page got the page audit in the first view.` : '', page.heading ? `Observed heading: ${redact(session.id, page.heading)}` : '', page.features ? `Contains: ${page.features}` : '', page.decision?.by === 'jev' ? 'JEV selected the tools from this page.' : page.decision?.reason ?? '', page.tools?.length ? `Checks run: ${page.tools.map(id => TOOL_LABEL[id] ?? id).join(', ')}` : '', page.skipped?.length ? `Checks JEV judged unnecessary here: ${page.skipped.map(id => TOOL_LABEL[id] ?? id).join(', ')}` : '', page.popups?.length ? `Pop-ups handled: ${page.popups.join('; ')}` : '', page.panels?.length ? `Found by clicking: ${page.panels.join(', ')}` : ''].filter(Boolean),
 		priority: index, origin: 'crawl', revision: 0, findings: page.findings ?? 0, candidates: page.findings ?? 0, startedAt: page.startedAt, endedAt: page.endedAt
 	}));
+	for (const view of state.signedInJourney?.views ?? []) {
+		scenarios.push({ id: view.id, unit: 'signed_in_view', title: view.label, state: view.state === 'queued' ? 'pending' : view.state,
+			reason: view.reason, signedInView: view, startedAt: view.startedAt, endedAt: view.endedAt });
+	}
 	const journeyState = item => item.outcome === 'failed' ? 'failed' : item.outcome === 'passed' ? 'passed' : item.outcome === 'blocked' ? 'blocked' : item.outcome ? 'inconclusive' : 'running';
 	const journeys = state.journeys ?? (state.journey ? [{ ...state.journey, id: 'journey', owner: true }] : []);
 	scenarios.unshift(...journeys.map((item, index) => ({ id: item.id ?? `journey-${index}`, unit: 'explore', workflow: Boolean(item.owner), title: `${item.owner ? 'Your journey' : 'Journey'}: ${item.goal}`, state: journeyState(item), reason: item.reason, evidence: item.evidence ?? [], artifactId: item.artifactId, priority: -1, origin: item.owner ? 'owner' : 'observed', revision: 0, findings: 0, candidates: 0 })));
@@ -1008,11 +1094,13 @@ export function publicPlayerState(session) {
 	const counts = value => scenarios.filter(item => item.state === value).length;
 	return {
 		version: PLAYER_VERSION, architecture: PLAYER_ARCHITECTURE, engine: 'qase-player', status: state.status, phase: state.phase,
-		phases: STAGES.map(([id, label]) => ({ id, label, status: state.phases?.[id]?.status ?? 'pending', detail: state.phases?.[id]?.detail, startedAt: state.phases?.[id]?.startedAt, endedAt: state.phases?.[id]?.endedAt })),
+		phases: STAGES.filter(([id]) => !state.approvedSignedInJourney || ['signin', 'journey', 'publish'].includes(id))
+			.map(([id, label]) => ({ id, label, status: state.phases?.[id]?.status ?? 'pending', detail: state.phases?.[id]?.detail, startedAt: state.phases?.[id]?.startedAt, endedAt: state.phases?.[id]?.endedAt })),
 		coverage: state.coverage, limitations: state.limitations, models: state.models, candidates: state.candidates?.length ?? 0,
 		startedAt: state.startedAt, updatedAt: state.updatedAt, elapsedMs: state.elapsedMs,
 		signedIn: Boolean(state.signedIn), awaitingCredentials: Boolean(state.awaitingCredentials), loginWall: Boolean(state.loginWall),
 		views: state.views, replayEnabled: state.replayEnabled, replayed: state.replayed ?? 0, decisions: state.decisions,
+		signedInJourney: state.signedInJourney,
 		plan: { summary: { total: scenarios.length, revisions: 0, passed: counts('passed'), failed: counts('failed'), running: counts('running'), pending: counts('pending') }, revisions: [], scenarios }
 	};
 }

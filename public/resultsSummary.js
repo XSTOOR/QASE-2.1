@@ -35,6 +35,7 @@ function pathOf(url) {
 
 /** Plain words for what each kind of check covers. */
 const UNIT_LABEL = {
+	signed_in_view: 'Signed-in journey',
 	page_audit: 'Page audit', viewports: 'Mobile and tablet layout', interactions: 'Buttons, menus and animations', hover_menus: 'Hover menus',
 	reduced_motion: 'Reduced motion', forms: 'Form validation', security_origin: 'Security headers and cookies', injection: 'Injection probes',
 	redirects: 'Open redirects', links: 'Broken links', explore: 'User journey', visual: 'Visual review', ui_map: 'Panels, tabs and dialogs',
