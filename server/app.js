@@ -23,7 +23,8 @@ import { runWithRequestActor } from './requestActor.js';
 import { authThrottleKey, createAuthThrottle } from './authThrottle.js';
 import { InviteError } from './invites.js';
 import { sanitizeErrorDetail } from './errorSanitizer.js';
-import { publicQaState, createQaState } from './qa/engine.js';
+import { createQaState } from './qa/engine.js';
+import { publicQaState, validateQaViews } from './qa/index.js';
 import { retestFinding } from './qa/retest.js';
 import { validateFinding, validateExecutionReport, rejectionSummary, SCHEMA_VERSION as REPORTING_SCHEMA_VERSION } from './qa/reportingSchema.js';
 import { createToolRegistry, TOOL_REGISTRY_VERSION } from './qa/toolRegistry.js';
@@ -348,6 +349,7 @@ function validateTestAccount(value) {
 export function createApplication(options = {}) {
 	const services = assertApplicationServices(options.services);
 	const environment = options.environment ?? process.env;
+	const playerEngineEnabled = environment.QASE_QA_ENGINE === 'player';
 	const isProduction = String(environment.NODE_ENV ?? '').toLowerCase() === 'production';
 	const access = options.access ?? createInstanceAccess({
 		tenantContext: options.tenantContext ?? services.tenantContext
@@ -3754,6 +3756,7 @@ export function createApplication(options = {}) {
 			let selectedTests;
 			let securityAuthorization;
 			let testAccount;
+			let playerViews;
 			try {
 				selectedTests = validateQaSelectedTests(request.body?.selectedTests);
 				securityAuthorization = validateSecurityAuthorization(request.body?.securityAuthorization, selectedTests);
@@ -3762,6 +3765,7 @@ export function createApplication(options = {}) {
 				if (request.body?.allowTestWrites !== undefined && typeof request.body.allowTestWrites !== 'boolean') throw new Error('Test-write authorization must be a boolean.');
 				if (request.body?.riskApproval !== undefined && typeof request.body.riskApproval !== 'boolean') throw new Error('Risk approval must be a boolean.');
 				testAccount = validateTestAccount(request.body?.testAccount);
+				if (playerEngineEnabled) playerViews = validateQaViews(request.body?.qaViews);
 			} catch (error) {
 				response.status(400).json({ error: error instanceof Error ? error.message : 'Invalid test selection.' });
 				return;
@@ -3938,6 +3942,10 @@ export function createApplication(options = {}) {
 			);
 			session.hybrid = createQaState({ allowWrites: request.body?.allowTestWrites === true,
 				auth: testAccount ? { authorized: true, loginUrl: testAccount.loginUrl, expectedUrl: testAccount.expectedUrl } : undefined });
+			if (playerViews) {
+				session.hybrid.engineChoice = 'player';
+				session.hybrid.requestedViews = playerViews;
+			}
 			if (testAccount) {
 				await services.secrets.store(session.id, { QA_USERNAME: testAccount.username, QA_PASSWORD: testAccount.password });
 				session.secretNames = await services.secrets.names(session.id);

@@ -6,9 +6,35 @@
  *   record.bridge.getLastFrame() for the live view
  *   record.dispose() for cleanup
  */
-import { runQaEngine } from './engine.js';
+import { isDeviceId } from '../deviceProfiles.js';
+import { runQaEngine, publicQaState as publicAdaptiveState } from './engine.js';
+import { runPlayer, publicPlayerState } from './player/engine.js';
 
-export { publicQaState, ENGINE_VERSION, isQaEngineSession } from './engine.js';
+export { ENGINE_VERSION, isQaEngineSession } from './engine.js';
+
+export function qaEngineFor(session, env = process.env) {
+	if (session.hybrid?.architecture === 'player') return 'player';
+	if (session.hybrid?.architecture === 'adaptive' && Object.keys(session.hybrid.phases ?? {}).length) return 'adaptive';
+	const choice = session.qaEngine ?? session.hybrid?.engineChoice;
+	return choice === 'player' || choice === 'adaptive' ? choice : env.QASE_QA_ENGINE === 'player' ? 'player' : 'adaptive';
+}
+
+export function publicQaState(session) {
+	return session.hybrid?.architecture === 'player' ? publicPlayerState(session) : publicAdaptiveState(session);
+}
+
+export function validateQaViews(value) {
+	if (value == null) return [];
+	if (!Array.isArray(value) || value.length > 8) throw new Error('Choose up to 8 browser and device combinations.');
+	return value.map(raw => {
+		const item = typeof raw === 'string' ? { size: raw } : raw;
+		const engine = item?.engine ?? 'chromium';
+		if (!['chromium', 'firefox', 'webkit'].includes(engine)) throw new Error('Unknown browser engine.');
+		if (item?.device !== undefined && !isDeviceId(item.device)) throw new Error('Unknown device.');
+		if (item?.size !== undefined && !['desktop', 'tablet', 'mobile'].includes(item.size)) throw new Error('Unknown screen size.');
+		return { engine, ...(item?.device ? { device: item.device } : {}), ...(item?.size ? { size: item.size } : {}) };
+	});
+}
 
 export async function runQaTurn(session, input, runStore) {
 	const record = runStore.liveFor(session.id);
@@ -19,6 +45,9 @@ export async function runQaTurn(session, input, runStore) {
 	record.userStopRequested = false;
 	record.dispose = () => { record.controller?.abort(); };
 	try {
+		if (qaEngineFor(session) === 'player') {
+			return await runPlayer({ session, runStore, record, signal: controller.signal });
+		}
 		await runQaEngine({
 			session, runStore, record, signal: controller.signal,
 			// Phase 05.5: postgres-backed snapshot persistence. When the runs
