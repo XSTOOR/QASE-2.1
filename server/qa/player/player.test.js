@@ -417,13 +417,20 @@ test('ad slots: ad-only motion and sandboxed ad errors are dropped; ad-caused la
 	assert.match(grouped[0].actual, /covered by another element;/);
 });
 
-test('a planned journey that ends on another site is not attempted', async () => {
-	const { leavesSite } = await import('./engine.js');
-	assert.equal(leavesSite("Click the 'Learn more' link; it should navigate away from example.com to the IANA reserved domains page", 'https://example.com/'), true);
-	assert.equal(leavesSite('Click Source code and reach github.com/mdn/content', 'https://www.mozilla.org/'), true);
-	assert.equal(leavesSite('Search for "shirt" and see results on automationexercise.com', 'https://automationexercise.com/'), false);
-	assert.equal(leavesSite('Open the pricing page and compare plans', 'https://shop.test/'), false);
-	assert.equal(leavesSite('Go to docs.shop.test and open the API guide', 'https://shop.test/'), false, 'a subdomain is the same site');
+test('automatic journeys use observed same-origin links to audited destinations', async () => {
+	const { observedJourneys } = await import('./observedJourneys.js');
+	const source = 'https://shop.test/';
+	const entries = [
+		['https://docs.shop.test/', 'Docs', 200],
+		[source + 'pending', 'Pending', 404],
+		[source + 'checkout', 'Checkout', 200],
+		[source + 'catalog', 'Catalog', 200],
+		[source + 'support', 'Support', 200]
+	];
+	const links = entries.map(([url, label]) => ({ url, label }));
+	const pages = entries.map(([url, heading, status]) => ({ url, heading, status }));
+	assert.deepEqual(observedJourneys({ source, links, pages, limit: 1 }).map(journey => journey.destination), [source + 'catalog']);
+	assert.deepEqual(observedJourneys({ source, links, pages, limit: 0 }), []);
 });
 
 test('grouped findings name query-routed pages by their query, not "/item, /item"', async () => {

@@ -31,8 +31,8 @@ function harness(targetUrl, extra = {}) {
 
 const json = body => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
 
-/** JEV answers every tool question with `toolProbability`; the reasoner plans, compares layouts and writes the summary. */
-function simulatedModels({ toolProbability = 0.9, journeys = [] } = {}) {
+/** JEV answers each eligible tool question; the reasoner handles verification and reporting. */
+function simulatedModels({ toolProbability = 0.9 } = {}) {
 	const seen = { jev: 0, toolQuestions: 0, navQuestions: 0, plan: 0, layout: 0, report: 0, vision: 0 };
 	const fetchImpl = async (url, init) => {
 		const body = JSON.parse(init.body);
@@ -55,8 +55,7 @@ function simulatedModels({ toolProbability = 0.9, journeys = [] } = {}) {
 			return json({ choices: [{ message: { content: match ? '{"digit":"?","background":"?"}' : '{}' } }], usage });
 		}
 		const system = String(typeof first === 'string' ? first : '');
-		if (system.includes('planning an automated test run')) { seen.plan++; return json({ choices: [{ message: { content: JSON.stringify({ focus: ['Search and contact form'], priorityPaths: ['/search', '/contact'], journeys, summary: 'A demo site with seeded defects.' }) } }], usage }); }
-		if (system.includes('reached the goal of one test journey')) { seen.journeyChecks = (seen.journeyChecks ?? 0) + 1; const steps = JSON.stringify(body.messages[1]?.content ?? ''); return json({ choices: [{ message: { content: JSON.stringify(/\d\. /.test(steps) || steps.includes('Click') || steps.includes('Open') ? { reached: true, siteProblem: '', evidence: 'The steps show the search and the result page.' } : { reached: 'unknown', evidence: 'No steps.' }) } }], usage }); }
+		if (system.includes('planning an automated test run')) seen.plan++;
 		if (system.includes('comparing screenshots')) { seen.layout++; return json({ choices: [{ message: { content: '{"issues":[]}' } }], usage }); }
 		if (system.includes('conclusion of a website QA report')) { seen.report++; return json({ choices: [{ message: { content: JSON.stringify({ summary: 'Simulated executive summary.', recommendations: [], fixes: [] }) } }], usage }); }
 		return json({ choices: [{ message: { content: '{}' } }], usage });
@@ -74,7 +73,7 @@ test('player: one session tests every page in three views, JEV picks the tools, 
 		const record = {};
 		const started = Date.now();
 		// Two lanes: parallel pages in separate browsers.
-		await runPlayer({ session, runStore, record, env: { ...ENV, QASE_PLAYER_PARALLEL: '2' }, settings: qaModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'jev-key' }, {}), modelFetch: models.fetchImpl, artifactStore, replay: await tempReplay() });
+		await runPlayer({ session, runStore, record, env: { ...ENV, QASE_PLAYER_PARALLEL: '2', QASE_PLAYER_JOURNEYS: '0' }, settings: qaModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'jev-key' }, {}), modelFetch: models.fetchImpl, artifactStore, replay: await tempReplay() });
 		const seconds = Math.round((Date.now() - started) / 1000);
 		assert.equal(session.status, 'done', session.statusDetail);
 		// The live preview reaches the app: frames of the pages being tested, from both lanes' pages.
@@ -88,10 +87,10 @@ test('player: one session tests every page in three views, JEV picks the tools, 
 		assert.equal(session.hybrid.views.length, 3, 'desktop, tablet and mobile in one run');
 		assert.ok(session.hybrid.pages.length >= 4, `pages tested: ${session.hybrid.pages.length}`);
 		assert.doesNotMatch(session.hybrid.phases.pages.detail, /could not be opened/, "pages with findings are not counted as unopened");
-		// The plan came from one reasoning request, and its priority pages were tested.
-		assert.equal(models.seen.plan, 1);
+		assert.equal(models.seen.plan, 0);
+		assert.equal(models.seen.report, 1, 'explicit final reasoning review');
 		const tested = session.hybrid.pages.map(page => new URL(page.url).pathname);
-		assert.ok(tested.includes('/search') && tested.includes('/contact'), `priority paths tested: ${tested.join(', ')}`);
+		assert.ok(tested.includes('/search') && tested.includes('/contact'), `linked paths tested: ${tested.join(', ')}`);
 		// JEV chose tools page by page (one request per page) and judged the menu links.
 		assert.ok(models.seen.toolQuestions > 0, 'JEV was asked which tools to run');
 		assert.ok(session.hybrid.decisions.jev >= session.hybrid.pages.length - session.hybrid.replayed - 1);
@@ -155,23 +154,23 @@ test('player: models down still produces a report from the engine\'s own rules',
 	} finally { await lab.close(); }
 });
 
-test('player: the journey the owner described is followed by JEV and checked', { timeout: 300_000 }, async () => {
+test('player: the owner journey uses JEV and the observed link journey verifies the destination', { timeout: 300_000 }, async () => {
 	const lab = await startQaLab();
 	try {
 		const { session, runStore, artifactStore } = harness(lab.url, { messages: [{ role: 'user', text: `${lab.url}\nUser focus for this run: Open the contact page. It should show a contact form.` }] });
-		const models = simulatedModels({ journeys: [{ goal: 'Search for widgets and open a result', start: '/search' }] });
-		await runPlayer({ session, runStore, record: {}, env: { ...ENV, QASE_PLAYER_MAX_PAGES: '3', QASE_PLAYER_SUITES: 'false' }, settings: qaModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'jev-key' }, {}), modelFetch: models.fetchImpl, artifactStore, replay: await tempReplay() });
+		const models = simulatedModels();
+		await runPlayer({ session, runStore, record: {}, env: { ...ENV, QASE_PLAYER_MAX_PAGES: '3', QASE_PLAYER_SUITES: 'false', QASE_PLAYER_JOURNEYS: '1' }, settings: qaModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'jev-key' }, {}), modelFetch: models.fetchImpl, artifactStore, replay: await tempReplay() });
 		assert.equal(session.status, 'done');
 		assert.equal(session.hybrid.phases.journey.status, 'done', JSON.stringify(session.hybrid.phases.journey));
 		assert.match(session.hybrid.journey.goal, /contact page/);
 		assert.ok(session.hybrid.journey.steps >= 1, 'JEV took at least one step');
 		const steps = (await import('./engine.js')).publicPlayerState(session).plan.scenarios.filter(item => item.unit === 'explore');
-		assert.deepEqual(steps.map(item => [item.id, item.workflow, item.origin]), [['journey-0', true, 'owner'], ['journey-1', false, 'plan']], 'your journey first, then the planned one');
-		assert.match(steps[1].title, /Search for widgets/);
-		assert.ok(session.hybrid.journeys[1].steps >= 1, 'JEV clicked through the planned journey too');
-		assert.ok(models.seen.journeyChecks >= 1, 'the planned journey was checked independently');
-		assert.equal(session.hybrid.journeys[1].outcome, 'passed', JSON.stringify(session.hybrid.journeys[1]));
-		assert.ok(session.hybrid.journeys[1].evidence.some(line => /^Goal reached:/.test(line)), 'the check is in the evidence');
+		assert.deepEqual(steps.map(item => [item.id, item.workflow, item.origin]), [['journey-0', true, 'owner'], ['journey-1', false, 'observed']]);
+		assert.equal(models.seen.plan, 0);
+		const observed = session.hybrid.journeys[1];
+		assert.equal(observed.steps, 1);
+		assert.equal(observed.outcome, 'passed', JSON.stringify(observed));
+		assert.match(observed.evidence[0], /Followed .+ and observed .+ at \//);
 	} finally { await lab.close(); }
 });
 

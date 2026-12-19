@@ -20,15 +20,14 @@ export function candidateTools(tools, obs, ctx) {
 	return { always, optional };
 }
 
-export function decisionState(obs, { site, goal, plan }) {
+export function decisionState(obs, { site, goal }) {
 	return {
 		site,
 		page: obs.url,
 		title: obs.title,
 		headings: obs.headings.slice(0, 6),
 		contains: describeFeatures(obs.features),
-		...(goal ? { owner_focus: String(goal).slice(0, 600) } : {}),
-		...(plan?.focus?.length ? { plan_focus: plan.focus.slice(0, 6) } : {})
+		...(goal ? { owner_focus: String(goal).slice(0, 600) } : {})
 	};
 }
 
@@ -36,13 +35,17 @@ export function decisionState(obs, { site, goal, plan }) {
  * Returns { run: Tool[], skipped: [{tool, probability}], by: 'jev'|'rules' }.
  * `models.decide(state, questions)` is the JEV call.
  */
-export async function chooseTools(tools, obs, ctx, { models, site, goal, plan, signal, onDecision = () => {} } = {}) {
+export async function chooseTools(tools, obs, ctx, { models, site, goal, signal, onDecision = () => {} } = {}) {
 	const { always, optional } = candidateTools(tools, obs, ctx);
-	if (!optional.length || !models?.jevAvailable?.()) return { run: [...always, ...optional], skipped: [], by: 'rules' };
+	const fallback = reason => ({ run: [...always, ...optional], skipped: [], by: 'rules', reason });
+	if (!optional.length) return fallback('No optional tools apply to this page.');
+	if (!models?.jevAvailable?.()) return fallback('JEV unavailable; all applicable tools were selected by their prerequisites.');
 	const questions = Object.fromEntries(optional.map(tool => [tool.id, { type: 'noul', instructions: `${tool.question} Probability that running "${tool.label}" on this page finds something useful or is needed for coverage.` }]));
 	const started = Date.now();
-	const answers = await models.decide(decisionState(obs, { site, goal, plan }), questions, { signal, purpose: 'tool selection' }).catch(() => undefined);
-	if (!answers) return { run: [...always, ...optional], skipped: [], by: 'rules' };
+	const answers = await models.decide(decisionState(obs, { site, goal }), questions, { signal, purpose: 'tool selection' }).catch(() => undefined);
+	if (!answers || !optional.some(tool => Number.isFinite(answers[tool.id]?.noul))) {
+		return fallback('JEV returned no usable tool decisions; all applicable tools were selected by their prerequisites.');
+	}
 	const run = [...always];
 	const skipped = [];
 	for (const tool of optional) {
