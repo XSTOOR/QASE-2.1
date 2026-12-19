@@ -1068,11 +1068,11 @@ function scenarioCard(create, session, { live } = {}) {
 				body.append(create('span', 'qx-row-reason', `${engine} ${version} · ${viewport.width}×${viewport.height}`));
 			}
 			const evidence = create('ul', '');
-			const add = (description, artifactId) => {
+			const add = (description, artifactId, fromRunId) => {
 				const line = create('li', '', description);
 				if (artifactId) {
-					const link = create('a', '', 'View screenshot');
-					link.href = `/api/sessions/${encodeURIComponent(session.id)}/artifacts/${encodeURIComponent(artifactId)}`;
+					const link = create('a', '', fromRunId ? 'View previous screenshot' : 'View screenshot');
+					link.href = `/api/sessions/${encodeURIComponent(fromRunId ?? session.id)}/artifacts/${encodeURIComponent(artifactId)}`;
 					link.target = '_blank';
 					link.rel = 'noopener';
 					line.append(' · ', link);
@@ -1082,9 +1082,15 @@ function scenarioCard(create, session, { live } = {}) {
 			if (view.signIn?.verified) add(`Sign-in verified · ${view.signIn.heading}`, view.signIn.artifactId);
 			const steps = journey?.steps ?? [];
 			for (const action of view.actions ?? []) {
-				const label = steps.find(step => step.id === action.stepId)?.label ?? action.stepId;
+				const step = steps.find(step => step.id === action.stepId);
+				const label = step?.label ?? action.stepId;
 				const outcome = action.heading ?? action.reason ?? SCENARIO_LABEL[action.state];
-				add(`${label} · ${outcome}${action.recoveredDialog ? ' · dialog dismissed' : ''}`, action.artifactId);
+				const verification = action.verification === 'reused' ? ' · Reused result'
+					: action.verification === 'fresh' ? ' · Fresh check' : '';
+				const expected = action.expectedHeading ? ` · Expected “${action.expectedHeading}”` : '';
+				const observed = action.observedHeading ? ` · Observed “${action.observedHeading}”` : '';
+				add(`${label} · ${outcome}${expected}${observed}${verification}${action.recoveredDialog ? ' · dialog dismissed' : ''}`,
+					action.artifactId ?? action.reusedFrom?.artifactId, action.reusedFrom?.runId);
 			}
 			if (evidence.childElementCount) body.append(evidence);
 		}

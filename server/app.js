@@ -351,6 +351,7 @@ export function createApplication(options = {}) {
 	const services = assertApplicationServices(options.services);
 	const environment = options.environment ?? process.env;
 	const playerEngineEnabled = environment.QASE_QA_ENGINE === 'player';
+	const signedInReplayEnabled = environment.QASE_REPLAY === 'true';
 	const isProduction = String(environment.NODE_ENV ?? '').toLowerCase() === 'production';
 	const access = options.access ?? createInstanceAccess({
 		tenantContext: options.tenantContext ?? services.tenantContext
@@ -3773,6 +3774,9 @@ export function createApplication(options = {}) {
 						targetUrl: request.body.targetUrl ?? request.body.url, account: testAccount, views: playerViews,
 						allowWrites: request.body.allowTestWrites === true
 					});
+					if (approvedSignedInJourney.replayFromRunId && !signedInReplayEnabled) {
+						throw new Error('Signed-in journey replay is disabled on this server.');
+					}
 				}
 			} catch (error) {
 				response.status(400).json({ error: error instanceof Error ? error.message : 'Invalid test selection.' });

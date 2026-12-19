@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -166,6 +166,13 @@ export function createLocalSecretVault(options = {}) {
 		return [...text.matchAll(PLACEHOLDER)].some(match => !vault.has(match[1]));
 	}
 
+	function scopeTag(sessionId, name, scope) {
+		const value = vaultFor(sessionId).get(name);
+		if (!value) return undefined;
+		const key = hkdfSync('sha256', encryptionKey(), '', 'qase-credential-scope:v1', 32);
+		return createHmac('sha256', Buffer.from(key)).update(JSON.stringify([name, scope, value])).digest('hex');
+	}
+
 	function redactValue(sessionId, value) {
 		const secrets = [...new Set([...vaultFor(sessionId).values()].filter(secret => secret.length >= 3)
 			.flatMap(secret => [secret, encodeURIComponent(secret), new URLSearchParams({ value: secret }).toString().slice(6)]))].sort((a, b) => b.length - a.length);
@@ -186,7 +193,7 @@ export function createLocalSecretVault(options = {}) {
 		return walk(value, 0);
 	}
 
-	return Object.freeze({ clear, hasUnresolved, names, redact: redactValue, resolve, store });
+	return Object.freeze({ clear, hasUnresolved, names, redact: redactValue, resolve, scopeTag, store });
 }
 
 const localVault = createLocalSecretVault();
@@ -210,6 +217,11 @@ export function secretNames(sessionId) {
 /** Substitutes `{{NAME}}` placeholders with their stored values. */
 export function resolveSecrets(sessionId, text) {
 	return localVault.resolve(sessionId, text);
+}
+
+/** Identifies a credential within a scope without retaining its value after run cleanup. */
+export function secretScopeTag(sessionId, name, scope) {
+	return localVault.scopeTag(sessionId, name, scope);
 }
 
 /** True when the text still holds an unresolved placeholder. */

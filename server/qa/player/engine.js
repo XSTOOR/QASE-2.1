@@ -20,7 +20,7 @@
 import { CLIP_CLAIM, OVERLAP_CLAIM } from '../visualRules.js';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
-import { redact } from '../../secrets.js';
+import { redact, secretScopeTag } from '../../secrets.js';
 import { createArtifactStore } from '../../artifactStore.js';
 import { checkRuntimeIdentity } from '../../runRuntime.js';
 import { createQaBrowser, primaryProfile, VIEWPORTS } from '../browser.js';
@@ -993,6 +993,44 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	}
 }
 
+async function signedInReplaySource({ session, runStore, artifactStore, plan }) {
+	if (!plan.replayFromRunId || !session.ownerUserId) return undefined;
+	const previous = await runStore.get(plan.replayFromRunId);
+	const previousPlan = previous?.hybrid?.approvedSignedInJourney;
+	const matrix = previous?.report?.qaEngine?.signedInJourney;
+	const accountTag = session.hybrid.signedInReplayAccountTag;
+	if (previous?.status !== 'done' || previous.ownerUserId !== session.ownerUserId || !matrix
+		|| previousPlan?.start !== plan.start || previousPlan.startHeading !== plan.startHeading
+		|| previous.hybrid.auth?.loginUrl !== session.qaAuth.loginUrl || !accountTag
+		|| previous.hybrid.signedInReplayAccountTag !== accountTag) return undefined;
+
+	// The earlier run can supply proof of a result only after this view freshly checks the same destination.
+	return ({ view, step, action }) => {
+		const stepIndex = plan.steps.indexOf(step);
+		const original = matrix.views.find(candidate => candidate.key === view.key);
+		const prior = original?.actions[stepIndex];
+		const priorRuntime = original?.runtime;
+		const runtime = view.runtime;
+		if (JSON.stringify(previousPlan.steps.slice(0, stepIndex + 1)) !== JSON.stringify(plan.steps.slice(0, stepIndex + 1))
+			|| !original?.signIn?.verified || priorRuntime?.engine !== runtime.engine || priorRuntime.version !== runtime.version
+			|| priorRuntime.viewport.width !== runtime.viewport.width || priorRuntime.viewport.height !== runtime.viewport.height
+			|| priorRuntime.executionLevel !== runtime.executionLevel
+			|| prior?.state !== 'passed' || prior.stepId !== step.id || !prior.artifactId || prior.reusedFrom
+			|| prior.fingerprint !== action.fingerprint || Boolean(prior.recoveredDialog) !== Boolean(action.recoveredDialog)) return undefined;
+
+		try {
+			const evidence = artifactStore.getWithIntegrity(previous.id, prior.artifactId);
+			if (evidence?.integrity?.verified && evidence.meta.sessionId === previous.id && evidence.meta.checkId === `${original.id}:${step.id}`
+				&& evidence.meta.executionId === original.id && evidence.meta.url === new URL(step.expected, plan.start).href
+				&& evidence.meta.launchedEngine === runtime.engine && evidence.meta.browserVersion === runtime.version
+				&& evidence.meta.viewport?.width === runtime.viewport.width && evidence.meta.viewport?.height === runtime.viewport.height) {
+				return { runId: previous.id, viewId: original.id, artifactId: prior.artifactId };
+			}
+		} catch { /* missing or invalid earlier evidence falls back to a fresh capture */ }
+		return undefined;
+	};
+}
+
 async function runSignedInPlayer({ session, runStore, env, signal, artifactStore }) {
 	const state = session.hybrid;
 	const plan = state.approvedSignedInJourney;
@@ -1000,8 +1038,9 @@ async function runSignedInPlayer({ session, runStore, env, signal, artifactStore
 	session.qaAuth = state.auth;
 	const views = resolveViews(session);
 	const startedAt = Date.now();
+	const replayEnabled = env.QASE_REPLAY === 'true';
 	Object.assign(state, { version: PLAYER_VERSION, architecture: PLAYER_ARCHITECTURE, engine: 'qase-player',
-		status: 'running', phase: 'signin', startedAt, phases: {}, limitations: [], replayEnabled: false, replayed: 0,
+		status: 'running', phase: 'signin', startedAt, phases: {}, limitations: [], replayEnabled, replayed: 0,
 		views: views.map(view => ({ key: view.key, label: view.label, engine: view.engine, viewport: view.profile.viewport })),
 		coverage: { pages: 0, viewports: [], interactions: 0, forms: 0, securityChecks: 0, linksChecked: 0 }
 	});
@@ -1021,7 +1060,12 @@ async function runSignedInPlayer({ session, runStore, env, signal, artifactStore
 		if (new URL(session.targetUrl).href !== plan.start || !session.qaAuth?.authorized) {
 			throw Error('The saved approval does not match this run’s target or test account.');
 		}
-		state.signedInJourney = await executeSignedInJourney({ session, plan, views, env, runSignal: signal, save,
+		if (replayEnabled) {
+			state.signedInReplayAccountTag = secretScopeTag(session.id, 'QA_USERNAME',
+				['signed-in-journey', session.ownerUserId, plan.start, session.qaAuth.loginUrl]);
+		}
+		const reuse = replayEnabled ? await signedInReplaySource({ session, runStore, artifactStore, plan }).catch(() => undefined) : undefined;
+		state.signedInJourney = await executeSignedInJourney({ session, plan, views, env, runSignal: signal, save, replayEnabled, reuse,
 			async progress(phase, rows) {
 				const now = Date.now();
 				if (state.phase !== phase && state.phases[state.phase]) {
@@ -1035,6 +1079,7 @@ async function runSignedInPlayer({ session, runStore, env, signal, artifactStore
 			}
 		});
 		const rows = state.signedInJourney.views;
+		state.replayed = rows.reduce((total, view) => total + view.actions.filter(action => action.reusedFrom).length, 0);
 		const passed = rows.filter(view => view.state === 'passed').length;
 		const signedIn = rows.filter(view => view.signIn?.verified).length;
 		const verdict = rows.some(view => view.state === 'failed') ? 'fail'
@@ -1056,10 +1101,11 @@ async function runSignedInPlayer({ session, runStore, env, signal, artifactStore
 		state.limitations = rows.filter(view => view.state !== 'passed').map(view => ({
 			message: `${view.label} · ${view.reason}`, affectsCoverage: true
 		}));
-		const summary = `${passed} of ${rows.length} views completed the journey. Sign-in was verified in ${signedIn} views. ${state.signedInJourney.peakConcurrentActions} actions overlapped at peak.`;
+		const summary = `${passed} of ${rows.length} views completed the journey. Sign-in was verified in ${signedIn} views. ${state.signedInJourney.peakConcurrentActions} actions overlapped at peak.`
+			+ (replayEnabled ? ` ${state.replayed} step results reused after checking the current pages.` : '');
 		session.report = { verdict, summary, ts: endedAt, covered: rows.filter(view => view.state === 'passed').map(view => view.label),
 			notCovered: state.limitations.map(item => item.message), coverageGaps: passed !== rows.length,
-			engine: { architecture: PLAYER_ARCHITECTURE, views: state.views, replayEnabled: false, replayed: 0 },
+			engine: { architecture: PLAYER_ARCHITECTURE, views: state.views, replayEnabled, replayed: state.replayed },
 			qaEngine: { plan: publicPlayerState(session).plan, coverage: state.coverage, signedInJourney: state.signedInJourney }
 		};
 		await project();

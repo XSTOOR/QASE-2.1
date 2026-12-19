@@ -1,14 +1,21 @@
+import { createHash } from 'node:crypto';
 import { createQaBrowser } from '../browser.js';
 import { planReplay } from '../journeyReplay.js';
 import { dismissOverlays, openOverlays } from '../overlays.js';
 import { navigationSections } from '../pageTools.js';
 import { isSignInPage, signIn } from '../signin.js';
 import { redact } from '../../secrets.js';
+import { observePage } from './observe.js';
 
 /** Validate a fresh, explicitly approved journey using the existing navigation step schema. */
 export function validateSignedInJourney(value, { targetUrl, account, views, allowWrites }) {
 	if (!value || typeof value !== 'object' || Array.isArray(value) || allowWrites) {
 		throw new Error('Choose a read-only signed-in journey.');
+	}
+	const { replayFromRunId } = value;
+	if (replayFromRunId !== undefined && (typeof replayFromRunId !== 'string'
+		|| !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(replayFromRunId))) {
+		throw new Error('Choose a valid source run for signed-in journey replay.');
 	}
 	const base = new URL(targetUrl);
 	if (!account?.loginUrl || account.expectedUrl !== base.href) {
@@ -30,7 +37,8 @@ export function validateSignedInJourney(value, { targetUrl, account, views, allo
 	if (plan.steps.some(step => step.id === 'signin' || step.expected === login.pathname)) {
 		throw new Error('Journey steps must follow links within the signed-in area.');
 	}
-	return { start: base.href, startHeading: start.steps[0].heading, steps: plan.steps };
+	return { start: base.href, startHeading: start.steps[0].heading, steps: plan.steps,
+		...(replayFromRunId ? { replayFromRunId } : {}) };
 }
 
 const pathOf = url => new URL(url).pathname;
@@ -57,7 +65,7 @@ export function peakOverlap(intervals) {
 }
 
 /** One independent browser and login per view, then one approved step dispatched to all ready views. */
-export async function executeSignedInJourney({ session, plan, views, env, runSignal, save, progress = async () => {} }) {
+export async function executeSignedInJourney({ session, plan, views, env, runSignal, save, replayEnabled, reuse, progress = async () => {} }) {
 	const timer = AbortSignal.timeout(180_000);
 	const signal = runSignal ? AbortSignal.any([runSignal, timer]) : timer;
 	const account = session.qaAuth;
@@ -132,10 +140,17 @@ export async function executeSignedInJourney({ session, plan, views, env, runSig
 	}
 
 	async function follow(lane, step, source) {
-		const item = { stepId: step.id, state: 'blocked' };
+		const item = { stepId: step.id, state: 'blocked', ...(replayEnabled ? { verification: 'fresh' } : {}) };
 		lane.result.actions.push(item);
 		const page = lane.page;
 		const destination = new URL(step.expected, plan.start).href;
+		const onResponse = response => {
+			const request = response.request();
+			if (response.url() !== destination || !request.isNavigationRequest()) return;
+			try {
+				if (request.frame() === page.mainFrame()) item.status = response.status();
+			} catch { /* A frame can disappear before its navigation response arrives. */ }
+		};
 		try {
 			signal.throwIfAborted();
 			if (page.url() !== source || await isSignInPage(page)) throw Error('The view left the expected signed-in page.');
@@ -156,26 +171,45 @@ export async function executeSignedInJourney({ session, plan, views, env, runSig
 			}
 			signal.throwIfAborted();
 			item.startedAt = Date.now();
+			page.on('response', onResponse);
 			await lane.browser.interact(() => lane.browser.activate(control, bounded(signal), page));
 			await page.waitForURL(destination, { waitUntil: 'domcontentloaded', ...bounded(signal) });
 			if (await isSignInPage(page)) {
 				item.reason = 'Sign-in expired before the expected outcome could be verified.';
+			} else if (item.status >= 400) {
+				item.state = 'failed';
+				item.reason = `The destination returned HTTP ${item.status}.`;
 			} else if (await hasHeading(page, step.heading, signal) && page.url() === destination) {
 				item.state = 'passed';
 				item.actual = step.expected;
 				item.heading = step.heading;
+				if (replayEnabled && await openOverlays(page).then(dialogs => !dialogs.some(dialog => dialog.modal)).catch(() => false)) {
+					const observation = await observePage(page, { inScope: lane.browser.inScope, origin: new URL(plan.start).origin })
+						.catch(() => undefined);
+					if (observation?.url === destination) {
+						item.fingerprint = createHash('sha256')
+							.update(JSON.stringify([observation.url, observation.fingerprint, observation.layout, observation.headings, item.heading, item.status]))
+							.digest('hex');
+						item.reusedFrom = reuse?.({ view: lane.result, step, action: item });
+						if (item.reusedFrom) item.verification = 'reused';
+					}
+				}
 			} else {
 				item.state = 'failed';
 				item.reason = 'The destination did not show the expected heading.';
+				item.expectedHeading = step.heading;
+				item.observedHeading = redact(session.id, (await page.getByRole('heading', { level: 1 }).first()
+					.innerText({ timeout: 500 }).catch(() => '')).trim().slice(0, 120)) || undefined;
 			}
 		} catch (error) {
 			item.reason = signal.aborted ? 'The run stopped before this action was verified.'
 				: !item.startedAt && error.constructor === Error ? String(error.message).slice(0, 150)
 				: 'The action or its outcome could not be confirmed. The action was not repeated.';
 		} finally {
+			page.off('response', onResponse);
 			if (item.startedAt) item.endedAt = Date.now();
-			item.artifactId = await evidence(lane, step.id).catch(() => undefined);
-			if (item.state === 'passed' && !item.artifactId) {
+			if (!item.reusedFrom) item.artifactId = await evidence(lane, step.id).catch(() => undefined);
+			if (item.state === 'passed' && !item.artifactId && !item.reusedFrom) {
 				item.state = 'inconclusive';
 				item.reason = 'The heading matched, but the action evidence could not be saved.';
 			}
