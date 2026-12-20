@@ -16,7 +16,7 @@ const steps = [
 	{ id: 'order-details', label: 'Order details', section: 'main', expected: '/orders/details/', heading: 'Order details' }
 ];
 
-async function signedInFixture(t, replayEnabled) {
+async function signedInFixture(t, replayEnabled, synchronizeFirstJourney = false) {
 	const directory = await mkdtemp(path.join(tmpdir(), 'qase-signed-in-views-'));
 	const username = 'fixture-' + randomUUID() + '@example.test';
 	const alternateUsername = 'alternate-' + randomUUID() + '@example.test';
@@ -24,6 +24,10 @@ async function signedInFixture(t, replayEnabled) {
 	const cookies = new Map();
 	const events = [];
 	const writes = [];
+	const firstJourneyRequests = new Map(steps.map(step => [step.expected, {
+		arrivals: new Set(),
+		ready: Promise.withResolvers()
+	}]));
 	let variant = 'dismissible';
 	let detailsHeading = 'Order details';
 	const html = (heading, body, title = heading) => `<!doctype html><html lang="en"><head><title>${title}</title><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><main><h1>${heading}</h1>${body}</main></body></html>`;
@@ -50,7 +54,16 @@ async function signedInFixture(t, replayEnabled) {
 		if (!id) return send(302, '', { Location: '/login/' });
 		const event = { mode: variant, id, path: request.url, startedAt: Date.now() };
 		events.push(event);
-		if (request.url !== '/workspace/') await delay(750);
+		const group = synchronizeFirstJourney && variant === 'dismissible' && firstJourneyRequests.get(request.url);
+		if (group) {
+			group.arrivals.add(id);
+			if (group.arrivals.size === views.length) group.ready.resolve();
+			// Keep real requests in flight while the independently launched browsers reach the same step.
+			await Promise.race([group.ready.promise, delay(5000, undefined, { ref: false })]);
+			await delay(5);
+		} else if (request.url !== '/workspace/') {
+			await delay(750);
+		}
 		event.endedAt = Date.now();
 		if (request.url === '/orders/details/') return send(200, html(detailsHeading, '<p>Fixture receipt is available.</p>', 'Order details'));
 		if (request.url === '/orders/') return send(200, html('Your orders', '<a href="/orders/details/">Order details</a>'));
@@ -141,7 +154,7 @@ async function signedInFixture(t, replayEnabled) {
 }
 
 test('the same signed-in journey has independent evidence in six views with replay off', { timeout: 240_000 }, async t => {
-	const { directory, runtime, run, change, events, cookies, assertNoWritesOrSecrets } = await signedInFixture(t, false);
+	const { directory, runtime, run, change, events, cookies, assertNoWritesOrSecrets } = await signedInFixture(t, false, true);
 	const all = await run(views);
 	assert.equal(all.verdict, 'pass', JSON.stringify(all.matrix.views));
 	assert.equal(all.replayed, 0);

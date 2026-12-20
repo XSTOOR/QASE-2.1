@@ -104,7 +104,7 @@ export function parseModelJson(text) {
  * Creates the per-run model layer. `state` is persisted run state; usage
  * survives restarts so budgets stay honest across a resume.
  */
-export function createQaModels({ settings = qaModelSettings(), state = {}, fetchImpl = fetch, onUsage, log = () => {}, onOutage = () => {}, now = Date.now, reservedCalls = () => 0 } = {}) {
+export function createQaModels({ settings = qaModelSettings(), state = {}, fetchImpl = fetch, onUsage, onCall, log = () => {}, onOutage = () => {}, now = Date.now, reservedCalls = () => 0 } = {}) {
 	state.reasoner ??= { model: settings.reasoner.model, calls: 0, failures: 0, inputTokens: 0, outputTokens: 0 };
 	state.jev ??= { model: settings.jev.model, calls: 0, failures: 0, inputTokens: 0, outputTokens: 0 };
 	state.reasoner.enabled = settings.reasoner.enabled;
@@ -170,7 +170,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 	 * discards valid answers: usage is recorded when present and each answer is
 	 * validated individually, so one malformed answer drops only itself.
 	 */
-	async function jevRequest(context, questions, signal) {
+	async function jevRequest(context, questions, signal, recordUsage) {
 		// The models' knowledge ends before today: without the date they call current dates "in the future".
 		const body = prepareJevRequest(context && typeof context === 'object' && !Array.isArray(context) ? { today: todayIso(now()), ...context } : context, questions, { model: settings.jev.model });
 		const response = await fetchImpl(settings.jev.baseUrl, {
@@ -188,6 +188,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 		const outputTokens = Number(raw?.usage?.output_tokens) || 0;
 		state.jev.inputTokens += inputTokens;
 		state.jev.outputTokens += outputTokens;
+		recordUsage({ inputTokens, outputTokens, usageReported: Boolean(raw?.usage) });
 		onUsage?.({ model: settings.jev.model, inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, estimated: !raw?.usage });
 		const answers = {};
 		for (const [id, question] of Object.entries(questions)) {
@@ -238,6 +239,8 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 			for (let attempt = 0; attempt < 3 && reasonerAvailable() && state.reasoner.calls < callLimit; attempt++) {
 				signal?.throwIfAborted();
 				state.reasoner.calls++;
+				const finish = onCall?.({ role: 'reasoner', model: settings.reasoner.model, purpose, attempt: attempt + 1 });
+				let metrics, failure;
 				try {
 					const body = await reasonerRequest({
 						messages, max_tokens: maxTokens, temperature,
@@ -248,6 +251,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 					const outputTokens = Number(usage.completion_tokens ?? usage.output_tokens ?? 0) || 0;
 					state.reasoner.inputTokens += inputTokens;
 					state.reasoner.outputTokens += outputTokens;
+					metrics = { inputTokens, outputTokens, usageReported: Boolean(body?.usage) };
 					onUsage?.({ model: settings.reasoner.model, inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, estimated: !usage.prompt_tokens && !usage.input_tokens });
 					recovered('reasoner');
 					const choice = body?.choices?.[0];
@@ -261,11 +265,14 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 						: Array.isArray(message.content) ? message.content.map(part => part?.text ?? '').join('') : '';
 					return { message, text, toolCalls: Array.isArray(message.tool_calls) ? message.tool_calls : [] };
 				} catch (error) {
+					failure = signal?.aborted ? 'aborted' : error?.httpStatus ? `HTTP ${error.httpStatus}` : error?.name ?? 'Error';
 					if (signal?.aborted) throw signal.reason;
 					recordFailure('reasoner', error, purpose, attempt);
 					if (singleAttempt || !retryable(error) || state.reasoner.calls >= callLimit || !reasonerAvailable() || attempt === 2) return undefined;
-					await sleep(1500 * 2 ** attempt, signal);
+				} finally {
+					finish?.({ ...metrics, failure });
 				}
+				await sleep(1500 * 2 ** attempt, signal);
 			}
 			return undefined;
 		},
@@ -277,21 +284,26 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 		},
 
 		/** JEV decisions; returns an answers object or undefined. */
-		async decide(context, questions, { signal, purpose } = {}) {
-			const available = purpose === 'action' ? jevActionsAvailable : jevAvailable;
+		async decide(context, questions, { signal, purpose, singleAttempt = false, reserveForTriage = purpose === 'action' } = {}) {
+			const available = reserveForTriage ? jevActionsAvailable : jevAvailable;
 			for (let attempt = 0; attempt < 2 && available(); attempt++) {
 				signal?.throwIfAborted();
 				state.jev.calls++;
+				const finish = onCall?.({ role: 'jev', model: settings.jev.model, purpose: purpose ?? 'decision', attempt: attempt + 1 });
+				let metrics, failure;
 				try {
-					const answers = await jevRequest(context, questions, signal);
+					const answers = await jevRequest(context, questions, signal, receipt => { metrics = receipt; });
 					recovered('jev');
 					return answers;
 				} catch (error) {
+					failure = signal?.aborted ? 'aborted' : error?.httpStatus ? `HTTP ${error.httpStatus}` : error?.name ?? 'Error';
 					if (signal?.aborted) throw signal.reason;
 					recordFailure('jev', error, purpose ?? 'decision', attempt);
-					if (!retryable(error) || !available() || attempt === 1) return undefined;
-					await sleep(2000, signal);
+					if (singleAttempt || !retryable(error) || !available() || attempt === 1) return undefined;
+				} finally {
+					finish?.({ ...metrics, failure });
 				}
+				await sleep(2000, signal);
 			}
 			return undefined;
 		}

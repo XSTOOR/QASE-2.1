@@ -15,20 +15,17 @@
  *
  * Phase 1 registers functional browser checks and the link checker.
  */
-import { NOT_DEFECTS } from '../visualRules.js';
 import { candidate } from '../findings.js';
 import { auditPage } from '../detectors/page.js';
 import { testInteractions, testHoverMenus, testReducedMotion } from '../detectors/interactions.js';
 import { testIdle } from '../detectors/dom.js';
 import { testForms } from '../detectors/forms.js';
 import { checkLinks } from '../crawl.js';
-import { UNTRUSTED_CONTENT_RULE } from '../../untrustedContent.js';
 import { discoverViews, routeTemplate } from '../uiCrawl.js';
 import { dismissOverlays } from '../overlays.js';
 
 const pathOf = url => { try { const u = new URL(url); return `${u.pathname}${u.search}` || '/'; } catch { return url; } };
 const empty = () => ({ candidates: [], tested: 0, evidence: [] });
-const image = bytes => ({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${bytes.toString('base64')}` } });
 const textOf = html => String(html ?? '').replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 const tagText = (html, tag) => textOf((String(html).match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`, 'i')) ?? [])[1]).slice(0, 120);
 
@@ -46,44 +43,6 @@ const pageAudit = {
 			if (result.metrics?.unmeasured?.length) out.evidence.push(`${view.label} does not report ${result.metrics.unmeasured.join(', ')}.`);
 		}));
 		out.evidence.unshift(`Audited ${pathOf(url)} in ${views.map(view => view.label).join(', ')}.`);
-		return out;
-	}
-};
-
-/** One request to the vision model with this page from every browser/device side by side. */
-const LAYOUT_PROMPT = `You are a QA engineer reviewing screenshots of ONE web page at the top of the page, taken at the same moment in one or more browsers and devices.
-Report only real UI defects a visitor would hit: text or controls cut off by the screen edge or their container, text colliding with other text so it cannot be read, a control that cannot be reached or clicked because something covers it, missing or broken images, placeholder or broken text ("undefined", "NaN", "lorem ipsum", template tags), a layout that is clearly broken on one device but fine on another.
-${NOT_DEFECTS}
-Answer JSON only: {"issues":[{"title":"short problem","device":"which screenshot (use its label)","element":"the element affected, by its visible text","actual":"what a visitor cannot read or use","expected":"what should happen","severity":"high|medium|low","confidence":0.0-1.0}]}. Return {"issues":[]} if nothing is wrong; that is the usual answer for a working page.`;
-
-const layoutReview = {
-	id: 'layout_review', label: 'Visual review of the page on every selected screen (one vision request)', scope: 'page',
-	question: 'Is a visual check of this page on the selected browsers and screens worthwhile (it has visible content, not a redirect or an empty page)?',
-	// Only once the model has read the test image correctly: an unproven model costs screenshots and a failing call per page.
-	applies: (obs, ctx) => Boolean(ctx.models.visionAvailable?.()) && ctx.models.state?.reasoner?.visionOk === true,
-	async run({ url, views, models, save, signal }) {
-		const shots = [];
-		for (const view of views) {
-			// Other tools may have scrolled the page: a fixed header over scrolled content looks like an
-			// overlap in a screenshot, so the review always sees the page from its top.
-			await view.page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
-			await view.page.waitForTimeout(250).catch(() => {});
-			const bytes = await view.page.screenshot({ type: 'jpeg', quality: 60, fullPage: false }).catch(() => undefined);
-			if (bytes) shots.push({ label: view.label, bytes });
-		}
-		if (!shots.length) return empty();
-		const content = [{ type: 'text', text: `Page: ${url}\nScreenshots, in order: ${shots.map((shot, index) => `${index + 1}. ${shot.label}`).join('; ')}` }];
-		for (const shot of shots) content.push({ type: 'text', text: shot.label }, image(shot.bytes));
-		const result = await models.json([{ role: 'system', content: `${LAYOUT_PROMPT}\n${UNTRUSTED_CONTENT_RULE}` }, { role: 'user', content }], { maxTokens: 1500, signal, purpose: 'cross-device layout' }).catch(() => undefined);
-		const out = { candidates: [], tested: 1, evidence: [`Reviewed ${shots.length} screenshot(s) of ${pathOf(url)} (${shots.map(shot => shot.label).join(', ')}) in one request.`] };
-		for (const issue of Array.isArray(result?.issues) ? result.issues.slice(0, 6) : []) {
-			if (!issue?.title || !issue?.actual || Number(issue.confidence) < 0.6) continue;
-			const shot = shots.find(item => item.label === issue.device) ?? shots[0];
-			const artifactId = await save(shot.bytes, `${shot.label}: ${url}`);
-			out.candidates.push(candidate({ source: 'visual', detector: 'player.layout_review', category: 'responsive', severity: ['high', 'low'].includes(issue.severity) ? issue.severity : 'medium',
-				confidence: Math.min(0.75, Number(issue.confidence) || 0.6), title: issue.title, url, viewport: shot.label, actual: `${issue.actual}${issue.element ? ` (element: ${String(issue.element).slice(0, 80)})` : ''}`, expected: issue.expected || 'The page displays correctly on this device.',
-				steps: [`Open ${url} on ${shot.label}`, 'Compare it with the same page on the other devices'], artifactId, data: { key: `${issue.title}|${shot.label}` } }));
-		}
 		return out;
 	}
 };
@@ -114,27 +73,30 @@ const navigation = {
 			} catch (error) { return { link, status: 0, error: String(error?.message ?? error).slice(0, 120) }; }
 		}));
 		const out = { candidates: [], tested: pages.length, evidence: [`Followed ${pages.length} menu/footer link(s) from ${pathOf(url)}.`] };
-		for (const item of pages.filter(entry => entry.status >= 400 || entry.status === 0)) {
+		if (pages.some(entry => !entry.status)) out.inconclusive = 'Some links did not return a verifiable response.';
+		for (const item of pages.filter(entry => entry.status >= 400)) {
 			out.candidates.push(candidate({ detector: 'player.nav_broken', category: 'navigation', severity: item.link.region === 'footer' ? 'medium' : 'high', confidence: item.status >= 400 ? 0.9 : 0.6,
 				title: `Menu link "${item.link.label}" is broken`, url, actual: item.status ? `"${item.link.label}" (${item.link.region}) opens ${pathOf(item.link.url)}, which answers HTTP ${item.status}.` : `"${item.link.label}" could not be opened: ${item.error}.`,
 				expected: 'Every menu link opens a working page.', steps: [`Open ${url}`, `Click "${item.link.label}" in the ${item.link.region}`], fix: 'Point the link at the correct route, or restore the missing page.', data: { key: item.link.url } }));
 		}
 		// The match question needs a destination with a title or heading to compare.
 		const judged = pages.filter(entry => entry.status > 0 && entry.status < 400 && (entry.title || entry.h1));
-		if (judged.length && models.jevAvailable?.()) {
+		if (judged.length) {
+			if (!models.jevAvailable?.()) return { ...out, inconclusive: 'Link responses were observed. JEV was unavailable for label matching.' };
 			const questions = {};
 			judged.slice(0, 40).forEach((entry, index) => {
 				questions[`nav_${index}`] = { type: 'noul', instructions: `A link labelled "${entry.link.label}" opened a page titled "${entry.title}" with the main heading "${entry.h1}". Probability that this is the page a visitor expects from that link label (generic labels like "Home", "Learn more" or a logo match broadly).` };
 			});
 			const answers = await models.decide({ site: obs.url, task: 'Check that menu links open the page their label promises.' }, questions, { signal, purpose: 'navigation match' }).catch(() => undefined);
+			let classified = 0;
 			judged.slice(0, 40).forEach((entry, index) => {
 				const p = answers?.answers?.[`nav_${index}`]?.noul ?? answers?.[`nav_${index}`]?.noul;
-				if (!Number.isFinite(p) || p >= 0.25) return;
-				out.candidates.push(candidate({ detector: 'player.nav_mismatch', category: 'navigation', severity: 'medium', confidence: Math.min(0.8, 1 - p),
-					title: `Menu link "${entry.link.label}" opens the wrong page`, url, actual: `"${entry.link.label}" opens "${entry.title || entry.h1}" (${pathOf(entry.finalUrl)}).`,
-					expected: `"${entry.link.label}" opens the matching page.`, steps: [`Open ${url}`, `Click "${entry.link.label}" in the ${entry.link.region}`], fix: 'Update the link target so it matches its label.', data: { key: `mismatch|${entry.link.url}` } }));
+				if (!Number.isFinite(p)) return;
+				classified++;
+				if (p < 0.25) out.evidence.push(`Label review suggested a mismatch: "${entry.link.label}" reached "${entry.title || entry.h1}" (${pathOf(entry.finalUrl)}). An expected destination is needed to confirm it.`);
 			});
-			out.evidence.push(`JEV matched ${judged.length} link label(s) to their destinations in one request.`);
+			out.evidence.push(`JEV assessed ${classified} of ${judged.length} observed link labels.`);
+			if (classified < judged.length) out.inconclusive = 'Some observed link labels could not be assessed by JEV.';
 		}
 		return out;
 	}
@@ -144,7 +106,7 @@ const interactions = {
 	id: 'interactions', label: 'Menus, toggles, tabs, dialogs and carousels', scope: 'page',
 	question: 'Does this page have interactive controls (menus, toggles, tabs, accordions, dialogs, carousels) worth clicking through?',
 	applies: obs => (obs.features.disclosures || 0) + (obs.features.dialogs || 0) + (obs.features.menus || 0) + (obs.features.carousels || 0) > 0,
-	async run({ url, views, browser, save, deadline, seenControls, filmstrips, leakBudget }) {
+	async run({ url, views, browser, save, deadline, seenControls, leakBudget }) {
 		const out = empty();
 		// The desktop view and one touch view: touch changes how menus open.
 		const chosen = [views[0], views.find(view => view.profile.hasTouch && view !== views[0])].filter(Boolean);
@@ -160,8 +122,6 @@ const interactions = {
 			if (!result) return;
 			out.candidates.push(...result.candidates);
 			out.tested += result.tested;
-			// Frame-by-frame captures of each animation, reviewed visually after the page loop.
-			if (filmstrips && filmstrips.length < 12) filmstrips.push(...(result.filmstrips ?? []).slice(0, 12 - filmstrips.length));
 			out.evidence.push(`${view.label}: ${result.tested} control(s) clicked.`);
 		}));
 		return out;
@@ -270,11 +230,18 @@ const uiWalk = {
 const links = {
 	id: 'links', label: 'Broken links across the site', scope: 'site', always: true,
 	async run({ allLinks, origin, fetchImpl, deadline }) {
-		const result = await checkLinks({ links: allLinks, origin, fetchImpl, deadline }).catch(() => ({ candidates: [], checked: 0 }));
-		return { candidates: result.candidates, tested: result.checked, evidence: [`${result.checked} distinct links requested.`] };
+		const responses = [];
+		const result = await checkLinks({ links: allLinks, origin, fetchImpl, deadline, onResponse: row => responses.push(row) });
+		const verified = responses.filter(({ status }) => typeof status === 'number' && status >= 200 && status < 400);
+		const cleanUrl = value => { const url = new URL(value); return url.origin + url.pathname; };
+		const evidence = responses.filter(row => typeof row.status === 'number').slice(0, 10)
+			.map(row => `${cleanUrl(row.url)} → ${cleanUrl(row.finalUrl)} · HTTP ${row.status}`);
+		const candidates = result.candidates.filter(item => typeof item.data?.link?.status === 'number');
+		return { candidates, tested: result.checked, evidence, verified: verified.length,
+			inconclusive: verified.length < allLinks.size && !candidates.length ? 'Some destinations had no verified response.' : undefined };
 	}
 };
 
-export const PAGE_TOOLS = [pageAudit, layoutReview, navigation, interactions, hoverMenus, forms, idle, reducedMotion, uiWalk];
+export const PAGE_TOOLS = [pageAudit, navigation, interactions, hoverMenus, forms, idle, reducedMotion, uiWalk];
 export const SITE_TOOLS = [links];
 export const TOOLS = Object.fromEntries([...PAGE_TOOLS, ...SITE_TOOLS].map(tool => [tool.id, tool]));

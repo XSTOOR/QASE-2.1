@@ -162,12 +162,9 @@ test('a re-run says what is new and what was fixed since the last run of the sit
 	assert.equal(compareWithPrevious([finding('x')], undefined), undefined, 'a first run has nothing to compare with');
 });
 
-test('the visual review runs only once the model has proven it can read screenshots', () => {
-	const tool = PAGE_TOOLS.find(item => item.id === 'layout_review');
-	const withVision = visionOk => ({ ...ctx, models: { visionAvailable: () => true, state: { reasoner: { visionOk } } } });
-	assert.equal(tool.applies(obs(), withVision(undefined)), false, 'not proven yet (model down at the start)');
-	assert.equal(tool.applies(obs(), withVision(false)), false);
-	assert.equal(tool.applies(obs(), withVision(true)), true);
+test('the text-only player retains the deterministic visual audit in all views', () => {
+	assert.equal(PAGE_TOOLS.some(item => item.id === 'layout_review'), false);
+	assert.ok(PAGE_TOOLS.some(item => item.id === 'page_audit' && item.scope === 'views' && item.always));
 });
 
 test('the AI describing one problem three ways becomes one finding; two different checks never merge', async () => {
@@ -326,13 +323,8 @@ test('drytis.com false positives: every AI overlap claim from that run is recogn
 		assert.doesNotMatch(other, OVERLAP_CLAIM, other);
 });
 
-test('the player vision prompt carries the design rules', async () => {
+test('the shared visual rules distinguish intentional overlays', async () => {
 	const { NOT_DEFECTS } = await import('../visualRules.js');
-	const fs = await import('node:fs/promises');
-	for (const file of ['./tools.js']) {
-		const source = await fs.readFile(new URL(file, import.meta.url), 'utf8');
-		assert.match(source, /\$\{NOT_DEFECTS\}/, file);
-	}
 	assert.match(NOT_DEFECTS, /fixed, sticky or floating header/);
 	assert.match(NOT_DEFECTS, /Translucent/);
 });

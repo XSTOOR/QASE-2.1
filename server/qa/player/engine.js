@@ -1,12 +1,10 @@
 /**
  * The player engine for QA runs.
  *
- *   reasoning model → optional visual and workflow verification, then final review
  *   engine loop     → our code: open each page in every selected browser/device,
  *                     clear pop-ups, observe, run tools, queue new links
- *   JEV             → per page, one request: which tools to run here
- *   vision model    → one request per page with every device's screenshot
- *   reasoning model → the written report, once, at the end
+ *   JEV             → testing tool and journey action decisions from observations
+ *   reasoning model → final findings review and report text
  *
  * The loop keeps three lists: pages to visit (grows as links are found), the
  * issues found, and the features seen. It runs until no page is left or the
@@ -25,7 +23,7 @@ import { createArtifactStore } from '../../artifactStore.js';
 import { checkRuntimeIdentity } from '../../runRuntime.js';
 import { createQaBrowser, primaryProfile, VIEWPORTS } from '../browser.js';
 import { contextOptionsFor } from '../../deviceProfiles.js';
-import { createQaModels, qaModelSettings } from '../models.js';
+import { qaModelSettings } from '../models.js';
 import { candidate, severityRank } from '../findings.js';
 import { triage } from '../triage.js';
 import { buildReport, refineWithReasoner } from '../report.js';
@@ -33,9 +31,11 @@ import { signIn, hasLoginForm, detectAuth, isSignInPage } from '../signin.js';
 import { accountQuestion, waitForAccount } from '../accountQuestion.js';
 import { UNTRUSTED_CONTENT_RULE } from '../../untrustedContent.js';
 import { explore } from '../explorer.js';
-import { requestedWorkflow, workflowInstructions, verifyWorkflow, workflowOutcome, savesData } from '../workflow.js';
+import { requestedWorkflow, workflowInstructions, savesData } from '../workflow.js';
+import { observeJourneyOutcome } from './workflowEvidence.js';
+import { createPlayerModels } from './models.js';
 import { observePage, describeFeatures, templateGroup } from './observe.js';
-import { chooseTools } from './decide.js';
+import { chooseTools, prioritizeSignInPages } from './decide.js';
 import { observedJourneys, followObservedJourney } from './observedJourneys.js';
 import { executeSignedInJourney } from './signedInJourney.js';
 import { clearBlockers } from './blockers.js';
@@ -44,7 +44,6 @@ import { createReplayStore, settingsKey } from './replay.js';
 import { offlineFallout, polishFindings, compareWithPrevious, identityOf } from './polish.js';
 import { planSuites, runSuites, graphAdapter, suiteTargetsText } from './suites.js';
 import { routeTemplate } from '../uiCrawl.js';
-import { reviewVisuals } from '../visualReview.js';
 
 export const PLAYER_VERSION = 2; // same public shape as the QA engine (session.hybrid.version 2)
 export const PLAYER_ARCHITECTURE = 'player';
@@ -56,13 +55,13 @@ const STAGES = [
 	['journey', 'Follow journeys from the test request and the observed site'],
 	['suites', 'Specialised suites (keyboard, offline, performance, SEO, storage, authorization…)'],
 	['site', 'Site-wide link checks'],
-	['triage', 'Verify findings (JEV)'],
+	['triage', 'Final review of findings'],
 	['publish', 'Write the report']
 ];
 // Tools that change the page (clicks, typing) run last, after everything that only reads it.
 // A page with the same layout as two fully tested siblings: the audit only.
 const LIGHT_TOOLS = ['page_audit'];
-const TOOL_ORDER = ['page_audit', 'layout_review', 'ui_walk', 'navigation', 'idle_dom', 'reduced_motion', 'forms', 'hover_menus', 'interactions'];
+const TOOL_ORDER = ['page_audit', 'ui_walk', 'navigation', 'idle_dom', 'reduced_motion', 'forms', 'hover_menus', 'interactions'];
 const SKIP_LINK = /\/(log-?out|sign-?out|logoff|delete|remove|unsubscribe|cancel)(\/|$|\?)|[?&](logout|delete|action=delete)/i;
 const ASSET = /\.(pdf|zip|png|jpe?g|gif|svg|webp|avif|ico|mp4|mp3|webm|docx?|xlsx?|pptx?|csv|dmg|exe|apk|xml|json|txt|rss|atom|ics|gz|css|js|map|woff2?)(\?|$)/i;
 const DEFAULT_FIX = {
@@ -187,14 +186,11 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	const host = (() => { try { return new URL(session.targetUrl).host; } catch { return 'site'; } })();
 	const origin = (() => { try { return new URL(session.targetUrl).origin; } catch { return ''; } })();
 	let artifacts = 0;
-	const evidenceBytes = new Map();
 	const save = async (bytes, text) => {
 		if (!bytes || artifacts >= 150) return undefined;
 		try {
 			artifacts++;
-			const artifactId = artifactStore.save(session, { type: 'screenshot', fileName: 'evidence.jpg', bytes, label: String(text).slice(0, 200) }).artifactId;
-			if (artifactId && evidenceBytes.size < 200) evidenceBytes.set(artifactId, bytes);
-			return artifactId;
+			return artifactStore.save(session, { type: 'screenshot', fileName: 'evidence.jpg', bytes, label: String(text).slice(0, 200) }).artifactId;
 		} catch { return undefined; }
 	};
 	// A note says how the run went without anything being left untested ("the click-through stopped
@@ -234,10 +230,12 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		try { await runStore.updateActivity(session, progressActivity, { detail: String(detail).slice(0, 160) }); } catch { /* best effort */ }
 	};
 
-	// Models: JEV picks tools, the reasoning model reviews the results, vision compares devices.
+	// Keep the transport trace separate from the aggregate token meter.
 	const usage = [];
+	const modelCalls = [];
 	const outageNotes = [];
-	const models = createQaModels({ settings, state: state.models, fetchImpl: modelFetch, onUsage: entry => usage.push(entry), log: line => console.warn(`[qa-player] ${line}`),
+	const { execution: models, beginFinalReview } = createPlayerModels({ sessionId: session.id, phase: () => state.phase, trace: modelCalls,
+		settings, state: state.models, fetchImpl: modelFetch, onUsage: entry => usage.push(entry), log: line => console.warn(`[qa-player] ${line}`),
 		onOutage: ({ role, down, error }) => {
 			const name = role === 'jev' ? 'JEV' : 'The reasoning model';
 			const why = /\b402\b/.test(String(error)) ? 'its account was refused for billing (HTTP 402: out of credit or payment needed). Top up or fix billing for the model key in Settings'
@@ -334,7 +332,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		if (record) record.bridge = { getLastFrame: () => laneOf(preview.lane)?.getLastFrame?.() ?? primaryBrowser.getLastFrame(), stopFrames: () => { for (const instance of [primaryBrowser, ...laneBrowsers]) instance.stopFrames?.(); } };
 		// The live preview: frames from whichever page the engine is working on in the first view.
 		primaryBrowser.startFrames?.();
-		session.runtimeFacts = await primaryBrowser.observeRuntime?.().catch(() => undefined) ?? session.runtimeFacts;
+		session.runtimeFacts = await primaryBrowser.observeRuntime?.(views[0].profile).catch(() => undefined) ?? session.runtimeFacts;
 		const identity = checkRuntimeIdentity(session.environmentSnapshot, session.runtimeFacts);
 		// With a browser × screen choice the views are the device; the catalogue's device check does not apply.
 		if (!identity.ok && !(session.qaViews?.length)) limitation('open', identity.note);
@@ -343,22 +341,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		state.coverage.engine = [...browsers.values()].map(instance => `${instance.engine} ${instance.version}`).join(', ');
 		state.views = active.map(view => ({ key: view.key, label: view.label, engine: view.engine, viewport: view.profile.viewport }));
 		const fetchGuarded = primaryBrowser.guardedFetch(fetchImpl);
-
-		// Vision self-check: screenshots go to the model only if it proves it can read them.
-		if (models.reasonerAvailable() && models.state.reasoner.visionOk === undefined && settings.reasoner.vision) {
-			const secret = { digit: String(2 + Math.floor(Math.random() * 7)), colour: ['red', 'blue', 'green'][Math.floor(Math.random() * 3)] };
-			const probe = await primaryBrowser.openPage(views[0].profile, { isolated: true }).catch(() => undefined);
-			let image;
-			if (probe) {
-				await probe.page.setContent(`<body style="margin:0;background:${secret.colour};display:grid;place-items:center;height:100vh"><div style="font:700 280px/1 sans-serif;color:white">${secret.digit}</div></body>`).catch(() => {});
-				image = await probe.page.screenshot({ type: 'jpeg', quality: 70 }).catch(() => undefined);
-				await probe.page.close().catch(() => {});
-			}
-			const answer = image ? await models.chat([{ role: 'user', content: [{ type: 'text', text: 'Vision check. Reply with JSON only: {"digit":"…","background":"…"} for the large digit and the background colour in this image.' }, { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${image.toString('base64')}` } }] }], { maxTokens: 60, purpose: 'vision', signal }).catch(() => undefined) : undefined;
-			const text = String(answer?.text ?? '').toLowerCase();
-			models.state.reasoner.visionOk = answer ? text.includes(secret.digit) && text.includes(secret.colour) : undefined;
-			if (answer && !models.state.reasoner.visionOk) limitation('open', `The reasoning model (${models.state.reasoner.model}) could not read a test image, so screenshots were not reviewed visually.`);
-		}
+		limitation('open', 'Screenshot interpretation is unavailable because the configured JEV Decisions interface does not support image inputs. Browser measurements and screenshot evidence are still collected.', settings.reasoner.enabled && settings.reasoner.vision);
 
 		const focus = ownerFocus(session);
 		enqueue(session.targetUrl);
@@ -370,7 +353,12 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		let askedForAccount = false;
 		const trySignIn = async () => {
 			await stage('signin', 'running');
-			const outcome = await signIn({ browser: primaryBrowser, profile: views[0].profile, session, candidates: [...new Set([session.qaAuth?.loginUrl, ...state.pages.filter(page => page.login).map(page => page.url), session.targetUrl, `${origin}/login`, `${origin}/signin`, `${origin}/sign-in`, `${origin}/auth/login`].filter(Boolean))] }).catch(error => ({ ok: false, reason: String(error?.message ?? error) }));
+			const observed = state.pages.filter(page => page.login && primaryBrowser.inScope(page.url)).map(page => page.url);
+			const ranked = session.qaAuth?.loginUrl ? observed : await prioritizeSignInPages(observed, { models, signal });
+			const outcome = await signIn({
+				browser: primaryBrowser, profile: views[0].profile, session,
+				candidates: [...new Set([session.qaAuth?.loginUrl, ...ranked, session.targetUrl, `${origin}/login`, `${origin}/signin`, `${origin}/sign-in`, `${origin}/auth/login`].filter(Boolean))]
+			}).catch(error => ({ ok: false, reason: String(error?.message ?? error) }));
 			if (outcome.ok) {
 				const check = await primaryBrowser.openPage(views[0].profile).catch(() => undefined);
 				if (check) {
@@ -408,7 +396,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		progressActivity = randomUUID();
 		try { await runStore.addActivity(session, { id: progressActivity, type: 'tool', toolName: 'qa_player', status: 'running', label: 'Testing pages' }); } catch { /* best effort */ }
 		const replaySettings = settingsKey({ views: active, signedIn: state.signedIn });
-		const shared = { checkedNav: new Set(), checkedOnce: new Set(), seenControls: {}, uiMemory: {}, filmstrips: [], leakBudget: { left: 6 }, enqueue: url => enqueue(url), testedTemplates: () => new Set([...queued].map(routeTemplate)) };
+		const shared = { checkedNav: new Set(), checkedOnce: new Set(), seenControls: {}, uiMemory: {}, leakBudget: { left: 6 }, enqueue: url => enqueue(url), testedTemplates: () => new Set([...queued].map(routeTemplate)) };
 
 		// Lanes: each parallel page slot gets its own browser per engine. Headless Chrome draws every
 		// screenshot in one GPU process per browser; with one browser, parallel pages queued behind it
@@ -551,7 +539,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 						return;
 					}
 					if (obs.status === 401 || obs.status === 403) {
-						pageRecord.state = 'passed';
+						pageRecord.state = 'blocked';
 						pageRecord.auth = 'protected';
 						pageRecord.note = `HTTP ${obs.status}: needs signing in; not tested without an account`;
 						state.coverage.protected = (state.coverage.protected ?? 0) + 1;
@@ -606,7 +594,6 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 						if (tool.id === 'forms') pageCoverage.forms += result.tested ?? 0;
 						if (tool.id === 'interactions') pageCoverage.interactions += result.tested ?? 0;
 						if (tool.id === 'hover_menus') pageCoverage.hoverMenus += result.tested ?? 0;
-						if (tool.id === 'layout_review') pageCoverage.visualReviews += 1;
 						if (tool.id === 'ui_walk') {
 							uiWalk.barren = result.screens ? 0 : uiWalk.barren + 1;
 							if (uiWalk.barren === 3 && !uiWalk.noted) { uiWalk.noted = true; state.uiWalkStopped = 'Clicking through buttons found no screen without a link on 3 pages in a row, so it stopped; the site\'s links reach its pages.'; }
@@ -628,7 +615,8 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				const kept = stillBlocked ? found.filter(item => !['functional', 'navigation', 'forms'].includes(item.category)) : found;
 				candidates.push(...kept);
 				pageRecord.findings = kept.length;
-				pageRecord.state = pageRecord.state === 'failed' ? 'failed' : kept.some(item => ['critical', 'high'].includes(item.severity)) ? 'failed' : 'passed';
+				pageRecord.state = pageRecord.state === 'failed' || kept.some(item => ['critical', 'high'].includes(item.severity)) ? 'failed'
+					: pageRecord.toolEvidence?.page_audit?.tested === ready.length ? 'passed' : 'inconclusive';
 				state.coverage.pages++;
 				if (group && !lightOf) {
 					const entry = templates.get(group) ?? { full: 0, layouts: new Set(), examples: [] };
@@ -698,16 +686,8 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		try { await runStore.updateActivity(session, progressActivity, { status: 'done', summary: state.phases.pages.detail }); } catch { /* best effort */ }
 
 		showLane(0); // journeys and suites run in the first browser
-		// Animation filmstrips captured while clicking: one visual review pass (vision model).
-		if (shared.filmstrips.length && models.visionAvailable?.() && models.state.reasoner.visionOk === true && !stopped()) {
-			await progress(`Reviewing ${plural(shared.filmstrips.length, 'animation filmstrip')}`);
-			const review = await reviewVisuals({ models, shots: [], filmstrips: shared.filmstrips, save, signal, deadline: Date.now() + 120_000, maxCalls: 6, known: candidates.map(item => item.title) }).catch(() => ({ candidates: [], calls: 0 }));
-			candidates.push(...review.candidates);
-			state.coverage.visualReviews += review.calls ?? 0;
-			state.coverage.filmstrips = shared.filmstrips.length;
-		}
 
-		// Explicit user journeys keep their existing driver and outcome checks.
+		// Owner journeys use JEV actions and require a browser-verifiable outcome.
 		const workflow = requestedWorkflow(session);
 		const journeys = [
 			...(workflow ? [{ goal: workflow, owner: true }] : []),
@@ -731,21 +711,23 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				const writesBefore = blocked.writes;
 				const startUrl = state.signedInUrl ?? session.targetUrl;
 				const trail = [];
+				let finalUrl;
 				const journeyMs = 6 * 60_000;
 				const result = await withinLimit(explore({ browser: primaryBrowser, profile: views[0].profile, startUrl, models, knownIssues: candidates.map(item => item.title).slice(0, 40), maxSteps: 30, deadline: Math.min(deadline(), Date.now() + journeyMs), signal,
 					blockedWrites: () => blocked.writes, save, signedIn: Boolean(state.signedIn), pages: state.pages.map(page => pathOf(page.url)), goal: workflowInstructions(journey.goal, { allowWrites: state.allowWrites === true }), focus: journey.goal,
-					onStep: step => { trail.push(String(step.line ?? step.name)); void progress(`Journey ${index + 1}: ${String(step.line ?? step.name).slice(0, 120)}`); } }), journeyMs + 60_000)
+					onStep: step => { finalUrl = step.url; trail.push(String(step.line ?? step.name)); void progress(`Journey ${index + 1}: ${String(step.line ?? step.name).slice(0, 120)}`); } }), journeyMs + 60_000)
 					.catch(error => ({ candidates: [], summary: { steps: trail.length, trail: [...trail], error: error?.timedOut ? 'the journey did not finish in time and was stopped' : String(error?.message ?? error) } }));
 				for (const item of result.candidates ?? []) candidates.push({ ...item, journey: record.id });
 				for (const url of result.summary.visited ?? []) enqueueLate.add(url);
 				record.steps = result.summary.steps ?? 0;
-				record.evidence = [`${record.steps} step(s)${result.summary.driver === 'jev' ? `, every click chosen by JEV (${result.summary.jevDecisions ?? 0} decisions)` : ''}${result.summary.finished ? '; the journey finished' : '; stopped by its step or time limit'}.`];
-				const endUrl = [...(result.summary.visited ?? [])].at(-1) ?? startUrl;
-				const verdict = record.steps ? await verifyWorkflow({ goal: journey.goal, trail: result.summary.trail ?? trail, url: endUrl, openPage: url => primaryBrowser.openPage(views[0].profile).then(async opened => { await primaryBrowser.goto(opened.page, url, opened.log, { quietMs: 1200 }).catch(() => {}); return opened; }), models, save, signal }).catch(() => undefined) : undefined;
-				const outcome = workflowOutcome({ goal: journey.goal, steps: record.steps, verdict, blockedWrites: blocked.writes - writesBefore, allowWrites: state.allowWrites === true, savesData: savesData(journey.goal) });
-				for (const item of outcome.candidates ?? []) candidates.push({ ...item, journey: record.id });
-				Object.assign(record, { completed: verdict?.completed, persisted: verdict?.persisted, artifactId: verdict?.artifactId, evidence: [...outcome.evidence, ...record.evidence.slice(0)], outcome: outcome.candidates?.length ? 'failed' : outcome.blocked ? 'blocked' : outcome.inconclusive ? 'inconclusive' : 'passed', reason: outcome.blocked ?? outcome.inconclusive });
-				if (outcome.inconclusive || outcome.blocked) limitation('journey', `Your journey "${journey.goal}": ${outcome.blocked ?? outcome.inconclusive}`, true);
+				const outcome = await observeJourneyOutcome({
+					expected: session.testCaseSnapshot?.expected,
+					saving: savesData(journey.goal), finalUrl, steps: record.steps, blockedWrites: blocked.writes - writesBefore,
+					allowWrites: state.allowWrites === true, browser: primaryBrowser, profile: views[0].profile, save, signal
+				}).catch(() => ({ evidence: [], outcome: 'inconclusive', reason: 'The browser could not verify the final page.' }));
+				Object.assign(record, outcome);
+				record.evidence = [`${record.steps} step(s) executed, ${result.summary.jevDecisions ?? 0} JEV decisions.`, ...trail.slice(-6), ...outcome.evidence];
+				if (outcome.reason) limitation('journey', `Your journey "${journey.goal}": ${outcome.reason}`, true);
 				state.coverage.exploration = (state.coverage.exploration ?? 0) + record.steps;
 			}
 			state.journey = state.journeys.find(item => item.owner); // kept for older views
@@ -830,8 +812,11 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					const result = await withinLimit(tool.run({ targetUrl: session.targetUrl, origin, mainResponse, cookies, pages, allLinks, fetchImpl: fetchGuarded, deadline: Date.now() + 120_000 }), 180_000);
 					for (const item of result.candidates) siteWide.add(item.fingerprint);
 					candidates.push(...result.candidates);
-					if (tool.id === 'links') state.coverage.linksChecked = result.tested;
-					else state.coverage.securityChecks += result.tested ?? 0;
+					if (tool.id === 'links') {
+						state.coverage.linksChecked = result.tested;
+						state.siteLinks = { evidence: result.evidence, state: result.candidates.length ? 'failed'
+							: result.verified && !result.inconclusive ? 'passed' : 'inconclusive', reason: result.inconclusive };
+					} else state.coverage.securityChecks += result.tested ?? 0;
 				} catch (error) { limitation('site', `${tool.label} failed: ${String(error?.message ?? error).slice(0, 160)}`); }
 			}));
 			await stage('site', 'done', `${SITE_TOOLS.length} site-wide checks`);
@@ -844,14 +829,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		for (const instance of [...browsers.values(), ...laneBrowsers]) await instance.close?.().catch(() => {});
 	}
 
-	// The report says plainly when the AI models could not be used: the run is then rules-only.
-	for (const [role, name, lost] of [['reasoner', 'The reasoning model', 'the visual review and the written summary'], ['jev', 'JEV', 'JEV choosing the checks for each page and verifying findings']]) {
-		const model = models.state[role];
-		if (!model?.failures) continue;
-		const billing = /\b402\b/.test(String(model.lastError)) ? ' The model account was refused for billing (HTTP 402).' : '';
-		if (model.failures >= model.calls) limitation('open', `${name} (${model.model}) could not be used in this run (${model.lastError}).${billing} Missing: ${lost}. Findings were kept only where the detector itself was confident.`, true);
-		else note(`${name} failed ${model.failures} of ${model.calls} times (${model.lastError}); those steps used the engine's own rules.`);
-	}
+	if (!models.jevAvailable()) limitation('pages', `JEV decisions were unavailable (${models.jevActionsReason()}). Applicable deterministic tools continued. Semantic link checks and any remaining JEV journey actions could be incomplete.`, settings.jev.enabled);
 
 	// ── Verify and publish (same path as every QA run) ──────────────────────
 	if (stopped()) limitation(state.phase, 'Stopped by the owner; the report covers the pages tested until then.', true);
@@ -898,9 +876,10 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		note('Some false-alarm filters could not run, so a few findings may need a second look.');
 	}
 	await stage('triage', 'running');
+	const reviewModels = beginFinalReview();
 	let result;
 	try {
-		result = await triage({ candidates, models, context: { target: session.targetUrl, pages: state.coverage.pages, viewports: state.coverage.viewports, blocked: blocked.writes ? `${blocked.writes} write requests were blocked during testing.` : '', evidenceImage: id => evidenceBytes.get(id) }, deadline: Date.now() + 240_000, threshold: models.threshold ?? 0.7 });
+		result = await triage({ candidates, models: reviewModels, context: { target: session.targetUrl, pages: state.coverage.pages, viewports: state.coverage.viewports, blocked: blocked.writes ? `${blocked.writes} write requests were blocked during testing.` : '' }, deadline: Date.now() + 240_000, threshold: models.threshold ?? 0.7 });
 		await stage('triage', 'done', `${result.findings.length} confirmed of ${result.stats.merged ?? candidates.length}`);
 	} catch (error) {
 		console.warn('[qa-player] triage failed:', error);
@@ -919,13 +898,14 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	const previousStored = await replay.previousFindings?.(host).catch(() => undefined);
 	// Findings are only comparable between runs verified the same way: AI verification rejects some
 	// detector findings and words its own, so against a rules-only run "no longer found" would mislead.
-	const verifiedByAi = Boolean(models.state.jev?.calls > (models.state.jev?.failures ?? 0));
+	const verifiedByAi = result.stats.verifiedBy.some(role => role === 'jev' || role === 'reasoner');
 	const previousRun = previousStored && Boolean(previousStored.ai) === verifiedByAi ? previousStored : undefined;
 	const changes = compareWithPrevious(result.findings, previousRun);
 	if (previousStored && !previousRun) note(`Not compared with the last run of ${host}: that run was ${previousStored.ai ? 'verified by AI' : 'not verified by AI'} and this one ${verifiedByAi ? 'was' : 'was not'}, so their findings are not comparable.`);
 	await stage('publish', 'running');
 	try {
-		const refined = await refineWithReasoner({ models, target: session.targetUrl, findings: result.findings, checks: publicPlayerState(session).plan.scenarios, coverage: state.coverage, limitations: state.limitations, signal: AbortSignal.timeout(150_000) }).catch(() => ({}));
+		const refined = await refineWithReasoner({ models: reviewModels, target: session.targetUrl, findings: result.findings, checks: publicPlayerState(session).plan.scenarios, coverage: state.coverage, limitations: state.limitations, signal: AbortSignal.timeout(150_000) }).catch(() => ({}));
+		if (!refined.summary) note('The final reasoning summary was unavailable. The report was generated from the recorded checks and findings.');
 		const published = [];
 		// Each finding belongs to the page steps it was found on; the rest to the site-wide step.
 		const pageIndex = new Map(state.pages.map((page, index) => [page.url.split('#')[0], `page-${index}`]));
@@ -975,6 +955,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			await replay.save(host).catch(() => undefined);
 		}
 		report.engine = { architecture: PLAYER_ARCHITECTURE, views: state.views, pages: state.pages.length, replayEnabled: state.replayEnabled, replayed: state.replayed, decisions: { jev: state.decisions.jev, rules: state.decisions.rules, averageMs: state.decisions.jev ? Math.round(state.decisions.msTotal / state.decisions.jev) : undefined, toolsSkipped: state.decisions.skipped }, elapsedMs: Date.now() - started - pausedMs, planning: 'observed-pages' };
+		report.engine.modelCalls = redact(session.id, modelCalls);
 		session.report = report;
 		state.status = 'done';
 		await stage('publish', 'done', `${published.length} findings, verdict ${report.verdict}`);
@@ -1123,7 +1104,8 @@ export function publicPlayerState(session) {
 	const pages = state.pages ?? [];
 	const scenarios = pages.slice(0, 120).map((page, index) => ({
 		id: `page-${index}`, unit: 'page', page: page.url, title: `${pathOf(page.url)}${page.title ? ` — ${page.title}` : ''}`,
-		state: page.state === 'running' ? 'running' : page.state === 'failed' ? 'failed' : 'passed',
+		state: page.state ?? 'inconclusive',
+		...(page.toolEvidence ? { toolEvidence: redact(session.id, page.toolEvidence) } : {}),
 		reason: page.replayed ? 'Unchanged since the last run: result replayed.' : page.sampled ? 'Same layout as pages already fully tested: audit only.' : [page.features, page.note].filter(Boolean).join(' · '),
 		evidence: [page.replayed ? 'Unchanged since the last run, so the stored result was reused.' : '', page.sampled ? `Same layout as ${page.sampled.like.map(pathOf).join(' and ')}, which were fully tested: this page got the page audit in the first view.` : '', page.heading ? `Observed heading: ${redact(session.id, page.heading)}` : '', page.features ? `Contains: ${page.features}` : '', page.decision?.by === 'jev' ? 'JEV selected the tools from this page.' : page.decision?.reason ?? '', page.tools?.length ? `Checks run: ${page.tools.map(id => TOOL_LABEL[id] ?? id).join(', ')}` : '', page.skipped?.length ? `Checks JEV judged unnecessary here: ${page.skipped.map(id => TOOL_LABEL[id] ?? id).join(', ')}` : '', page.popups?.length ? `Pop-ups handled: ${page.popups.join('; ')}` : '', page.panels?.length ? `Found by clicking: ${page.panels.join(', ')}` : ''].filter(Boolean),
 		priority: index, origin: 'crawl', revision: 0, findings: page.findings ?? 0, candidates: page.findings ?? 0, startedAt: page.startedAt, endedAt: page.endedAt
@@ -1136,7 +1118,10 @@ export function publicPlayerState(session) {
 	const journeys = state.journeys ?? (state.journey ? [{ ...state.journey, id: 'journey', owner: true }] : []);
 	scenarios.unshift(...journeys.map((item, index) => ({ id: item.id ?? `journey-${index}`, unit: 'explore', workflow: Boolean(item.owner), title: `${item.owner ? 'Your journey' : 'Journey'}: ${item.goal}`, state: journeyState(item), reason: item.reason, evidence: item.evidence ?? [], artifactId: item.artifactId, priority: -1, origin: item.owner ? 'owner' : 'observed', revision: 0, findings: 0, candidates: 0 })));
 	for (const suite of state.suites ?? []) scenarios.push({ id: `suite-${suite.id}`, unit: suite.id, title: suite.label, state: suite.state === 'error' ? 'inconclusive' : suite.state === 'pending' ? 'pending' : suite.state, reason: suite.reason, evidence: [suite.targets?.length ? `Pages: ${suite.targets.slice(0, 6).map(pathOf).join(', ')}` : 'Whole site', ...(suite.evidence ?? [])], priority: scenarios.length, origin: 'suite', revision: 0, findings: suite.findings ?? 0, candidates: suite.findings ?? 0 });
-	if (state.phases?.site) scenarios.push({ id: 'site', unit: 'site', title: 'Site-wide link checks', state: state.phases.site.status === 'running' ? 'running' : 'passed', reason: state.phases.site.detail, evidence: [], priority: scenarios.length, origin: 'crawl', revision: 0, findings: 0, candidates: 0 });
+	if (state.phases?.site) scenarios.push({ id: 'site', unit: 'site', title: 'Site-wide link checks',
+		state: state.phases.site.status === 'running' ? 'running' : state.siteLinks?.state ?? 'inconclusive',
+		reason: state.siteLinks?.reason ?? state.phases.site.detail, evidence: state.siteLinks?.evidence ?? [],
+		priority: scenarios.length, origin: 'crawl', revision: 0, findings: 0, candidates: 0 });
 	const counts = value => scenarios.filter(item => item.state === value).length;
 	return {
 		version: PLAYER_VERSION, architecture: PLAYER_ARCHITECTURE, engine: 'qase-player', status: state.status, phase: state.phase,

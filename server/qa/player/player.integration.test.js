@@ -151,6 +151,10 @@ test('player: models down still produces a report from the engine\'s own rules',
 		assert.ok(session.report);
 		assert.ok(session.hybrid.decisions.rules > 0, 'the rules chose the tools');
 		assert.ok(session.hybrid.pages.some(page => page.tools.includes('page_audit')));
+		assert.ok(session.report.notCovered.some(line => line.includes('JEV decisions were unavailable')));
+		assert.ok(session.report.notes.some(line => line.includes('final reasoning summary was unavailable')));
+		assert.ok(session.report.engine.modelCalls.every(call => call.attempt === 1));
+		assert.equal(session.report.engine.modelCalls.filter(call => call.role === 'reasoner').length, 1);
 	} finally { await lab.close(); }
 });
 
@@ -164,6 +168,14 @@ test('player: the owner journey uses JEV and the observed link journey verifies 
 		assert.equal(session.hybrid.phases.journey.status, 'done', JSON.stringify(session.hybrid.phases.journey));
 		assert.match(session.hybrid.journey.goal, /contact page/);
 		assert.ok(session.hybrid.journey.steps >= 1, 'JEV took at least one step');
+		assert.equal(session.hybrid.journey.outcome, 'inconclusive', 'a JEV action or finish decision alone cannot verify a journey');
+		const calls = session.report.engine.modelCalls;
+		assert.ok(calls.some(call => call.role === 'jev' && call.stage === 'journey' && call.purpose === 'action'));
+		assert.ok(calls.some(call => call.role === 'reasoner' && call.stage === 'publish'));
+		assert.ok(calls.every(call => call.role !== 'reasoner' || ['triage', 'publish'].includes(call.stage)));
+		assert.ok(calls.every(call => Number.isFinite(call.durationMs) && call.usageReported && call.inputTokens > 0));
+		assert.equal(models.seen.vision, 0);
+		assert.match(session.report.notCovered.join(' '), /Screenshot interpretation is unavailable/);
 		const steps = (await import('./engine.js')).publicPlayerState(session).plan.scenarios.filter(item => item.unit === 'explore');
 		assert.deepEqual(steps.map(item => [item.id, item.workflow, item.origin]), [['journey-0', true, 'owner'], ['journey-1', false, 'observed']]);
 		assert.equal(models.seen.plan, 0);

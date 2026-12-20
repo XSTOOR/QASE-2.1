@@ -57,7 +57,7 @@ export function createFrontier({ start, inScope, maxPages }) {
 }
 
 /** HEAD/GET every distinct link once. Internal 404/5xx are defects; external ones are low severity. */
-export async function checkLinks({ links, origin, fetchImpl = fetch, deadline = Infinity, maxInternal = 80, maxExternal = 25 }) {
+export async function checkLinks({ links, origin, fetchImpl = fetch, deadline = Infinity, maxInternal = 80, maxExternal = 25, onResponse }) {
 	const out = [];
 	let checked = 0;
 	const internal = [...links.entries()].filter(([url]) => url.startsWith(origin)).slice(0, maxInternal);
@@ -90,6 +90,7 @@ export async function checkLinks({ links, origin, fetchImpl = fetch, deadline = 
 		checked += next;
 		entries.slice(0, next).forEach(([url, info], position) => {
 			const { status, finalUrl } = statuses[position];
+			onResponse?.({ status, url, finalUrl });
 			const broken = typeof status === 'number' ? status === 404 || status === 410 || status >= 500 : isInternal;
 			if (!broken) return;
 			// Phase XB3 (Gap 5): the destination triple rides the finding
