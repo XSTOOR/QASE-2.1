@@ -1094,6 +1094,21 @@ function scenarioCard(create, session, { live } = {}) {
 			}
 			if (evidence.childElementCount) body.append(evidence);
 		}
+		if (state.architecture === 'player' && item.unit === 'explore' && item.evidence?.length) {
+			const evidence = create('details', 'qx-journey-evidence');
+			evidence.append(create('summary', '', 'Journey evidence'));
+			const observations = create('ul', '');
+			for (const line of item.evidence) observations.append(create('li', '', line));
+			evidence.append(observations);
+			if (item.artifactId) {
+				const link = create('a', '', 'View screenshot');
+				link.href = '/api/sessions/' + encodeURIComponent(session.id) + '/artifacts/' + encodeURIComponent(item.artifactId);
+				link.target = '_blank';
+				link.rel = 'noopener';
+				evidence.append(link);
+			}
+			body.append(evidence);
+		}
 		const tag = create('span', 'qx-row-state', SCENARIO_LABEL[item.state] ?? item.state);
 		if (item.revision > 1) body.append(create('span', 'qx-row-new', `added in revision ${item.revision}`));
 		row.append(dot, body, tag);

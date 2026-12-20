@@ -21,44 +21,95 @@ export function observedJourneys({ source, links, pages, limit }) {
 		if (!destination || seen.has(link.url) || !link.label || !uniqueDestination(link, source)) continue;
 		seen.add(link.url);
 		journeys.push({
-			source, destination: link.url, label: link.label, heading: destination.heading,
+			source, destination: link.url, label: link.label, region: link.region, heading: destination.heading,
 			goal: `Follow “${link.label}” and see “${destination.heading}”`
 		});
 	}
 	return journeys;
 }
 
+async function originalLink(page, { label, destination, region }) {
+	const handles = await page.getByRole('link', { name: label, exact: true }).filter({ visible: true }).elementHandles();
+	const matches = [];
+	for (const handle of handles) {
+		const match = await handle.evaluate((element, expected) => {
+			const section = element.closest('header, [role=banner]') ? 'header'
+				: element.closest('footer, [role=contentinfo]') ? 'footer'
+					: element.closest('nav, [role=navigation]') ? 'nav' : 'body';
+			return element.isConnected && element.tagName === 'A' && !element.hasAttribute('download')
+				&& (!element.target || element.target === '_self') && element.href === expected.destination
+				&& (!expected.region || section === expected.region);
+		}, { destination, region });
+		if (match) matches.push(handle);
+	}
+	return matches;
+}
+
 export async function followObservedJourney({ browser, profile, journey, deadline, stopped, save }) {
-	const gap = reason => ({ steps: 0, outcome: 'inconclusive', reason, evidence: [] });
-	if (!browser.inScope(journey.source) || !browser.inScope(journey.destination) || stopped()) {
+	const evidence = [];
+	let steps = 0;
+	const gap = reason => ({ steps, outcome: 'inconclusive', reason, evidence });
+	const ended = () => stopped() || Date.now() >= deadline;
+	if (!browser.inScope(journey.source) || !browser.inScope(journey.destination) || ended()) {
 		return gap('The source or destination is unavailable for this run.');
 	}
+	const expectedPath = new URL(journey.destination).pathname;
+	const description = journey.region ? `${journey.region} link` : 'link';
+	evidence.push(`Expected the ${description} “${journey.label}” to open ${expectedPath} and show “${journey.heading}”.`);
 	let page;
-	let steps = 0;
+	let pending = 'open the observed source page';
 	try {
 		let log;
 		({ page, log } = await browser.openPage(profile, { isolated: true }));
-		const timeout = () => Math.max(1, Math.min(8000, deadline - Date.now()));
-		const response = await browser.goto(page, journey.source, log, { timeoutMs: timeout() });
-		if (!response?.ok() || page.url() !== journey.source || stopped() || Date.now() >= deadline) {
-			return gap('The observed source page could not be opened.');
+		const timeout = (limit = 8000) => Math.max(1, Math.min(limit, deadline - Date.now()));
+		const response = await browser.goto(page, journey.source, log, { timeoutMs: timeout(20000), restoringLinks: true });
+		if (!response?.ok() || page.url() !== journey.source) {
+			return gap(response ? `The source did not reopen at the expected address with a successful response (HTTP ${response.status()}).`
+				: 'The observed source page returned no browser response.');
 		}
-		const link = page.getByRole('link', { name: journey.label, exact: true });
-		if (await link.count() !== 1 || await link.evaluate(el =>
-			el.tagName !== 'A' || el.hasAttribute('download') || (el.target && el.target !== '_self') ? null : el.href) !== journey.destination) {
-			return gap('The original link could not be identified on the source page.');
-		}
-		if (stopped() || Date.now() >= deadline) return gap('The run ended before the link could be clicked.');
-		await browser.interact(() => browser.activate(link, { timeout: timeout() }, page));
+		evidence.push(`Opened the source ${new URL(journey.source).pathname} (HTTP ${response.status()}).`);
+		if (ended()) return gap('The run ended after opening the source and before clicking the link.');
+
+		pending = 'identify the original link';
+		const matches = await originalLink(page, journey);
+		if (matches.length !== 1) return gap(`Could not identify a unique original ${description} for “${journey.label}” with destination ${expectedPath} (found ${matches.length}).`);
+		if (ended() || page.url() !== journey.source) return gap('The run or source page changed before the link could be clicked.');
+		evidence.push(`Identified the original ${description} “${journey.label}” pointing to ${expectedPath}.`);
+
+		pending = 'activate the original link';
+		await browser.interact(() => browser.activate(matches[0], { timeout: timeout() }, page));
 		steps = 1;
+		evidence.push(`Activated “${journey.label}”.`);
+		pending = 'confirm the expected destination';
 		await page.waitForURL(journey.destination, { waitUntil: 'domcontentloaded', timeout: timeout() });
-		await page.getByRole('heading', { name: journey.heading, exact: true }).first().waitFor({ state: 'visible', timeout: timeout() });
-		if (page.url() !== journey.destination) return { ...gap('The page changed before arrival could be verified.'), steps };
-		const screenshot = await page.screenshot({ type: 'jpeg', quality: 60, timeout: 2000 }).catch(() => undefined);
-		return { steps, outcome: 'passed', evidence: [`Followed “${journey.label}” and observed “${journey.heading}” at ${new URL(journey.destination).pathname}.`],
-			artifactId: screenshot && await save(screenshot, 'Observed journey destination') };
-	} catch {
-		return { ...gap('The browser did not confirm the expected destination and heading.'), steps };
+		evidence.push(`Arrived at ${expectedPath}.`);
+		if (ended() || page.url() !== journey.destination) return gap('The run or page changed before the destination heading could be verified.');
+
+		const visibleHeading = page.getByRole('heading', { name: journey.heading, exact: true }).filter({ visible: true }).first();
+		const matched = await visibleHeading.waitFor({ state: 'visible', timeout: timeout() }).then(() => true, () => false);
+		if (!matched) {
+			if (page.url() === journey.destination) {
+				const headings = await page.getByRole('heading').filter({ visible: true }).allTextContents().catch(() => []);
+				const observed = headings.map(text => text.replace(/\s+/g, ' ').trim().slice(0, 120)).filter(Boolean).slice(0, 3);
+				evidence.push(observed.length ? `Observed visible headings: ${observed.map(text => `“${text}”`).join(', ')}.` : 'No visible heading was recorded.');
+			}
+			return gap('The expected heading could not be verified on the destination page.');
+		}
+
+		pending = 'save the destination evidence image';
+		await visibleHeading.scrollIntoViewIfNeeded({ timeout: timeout(2000) });
+		const screenshot = await page.screenshot({ type: 'jpeg', quality: 60, timeout: Math.min(2000, timeout()) }).catch(() => undefined);
+		const artifactId = screenshot && await save(screenshot, 'Observed journey destination');
+		if (!artifactId || ended() || page.url() !== journey.destination || !await visibleHeading.isVisible()) {
+			return gap('The matching destination and heading could not be saved with a stable evidence image.');
+		}
+		evidence.push(`Followed “${journey.label}” and observed “${journey.heading}” at ${expectedPath}.`);
+		return { steps, outcome: 'passed', evidence, artifactId };
+	} catch (error) {
+		if (page?.url() === 'about:blank') evidence.push('No source document opened in the browser.');
+		else if (page && browser.inScope(page.url())) evidence.push(`Last observed address: ${new URL(page.url()).pathname}.`);
+		return gap(ended() ? `The run ended before QASE could ${pending}.`
+			: `QASE could not ${pending}${error?.name === 'TimeoutError' ? ' within the time limit' : ''}.`);
 	} finally {
 		await page?.close().catch(() => {});
 	}

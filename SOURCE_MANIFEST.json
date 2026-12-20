@@ -1496,7 +1496,7 @@
     },
     {
       "path": "public/qaEvidenceView.js",
-      "sha256": "0b67de4f3a377944a17d001c39075075e6b7f5b996c6b258c68c0cae760ec0d4"
+      "sha256": "7b4ce5f326a0e14b44c0608f22352f6d14c226adc326937b65977c1ad731f471"
     },
     {
       "path": "public/qaEvidenceView.navigationFailure.render.test.js",
@@ -7152,11 +7152,11 @@
     },
     {
       "path": "server/qa/explorer.js",
-      "sha256": "6672cc82557fcf104f3a7a1042c6028130e640aed61666acc3853322f5e71f80"
+      "sha256": "2d5ac1c6be918e717a5d8f0c531225f4c41654444690fa33ab6c24afd336e90d"
     },
     {
       "path": "server/qa/explorerClicks.integration.test.js",
-      "sha256": "a534d472577b5d911b064dc11e09538b17876700f8c22b6e4687216cb732b1e9"
+      "sha256": "932b83718e5301d4f4747ae209e481fa821541a5b036e509c76e6f71b07bcd4f"
     },
     {
       "path": "server/qa/falsePositives.test.js",
@@ -7472,7 +7472,7 @@
     },
     {
       "path": "server/qa/player/engine.js",
-      "sha256": "5ef868d97ceb62c935b0b0776086a69218efa56516abbcab76b837c2c558882b"
+      "sha256": "8be8a1b0356755e808ab24cefda50a34e78dd039833468c309fda69b76057f4a"
     },
     {
       "path": "server/qa/player/freshHeading.integration.test.js",
@@ -7492,11 +7492,15 @@
     },
     {
       "path": "server/qa/player/observedJourneys.js",
-      "sha256": "1a3f28a5b9eef674893c8966bd1682a429977a83a8b06d1731f4958d46ca0253"
+      "sha256": "99ef7ed74169e85a61f212070b95480ef34ce685c99b5466427964e339aed9d2"
+    },
+    {
+      "path": "server/qa/player/observedJourneys.test.js",
+      "sha256": "f9f16ac12417228d0d1c98a96ff594210ceaed325d14b572196f09a191da1cb0"
     },
     {
       "path": "server/qa/player/player.integration.test.js",
-      "sha256": "b4418d9fe2bffb92319361e23c358f7d4bbfaa241a1374deafd94dabe683cc03"
+      "sha256": "916d82de6722ca3ef393d6ccf3b099495e0c24a9d99f6b88c8cfee14c799531f"
     },
     {
       "path": "server/qa/player/player.test.js",
@@ -7528,11 +7532,11 @@
     },
     {
       "path": "server/qa/player/workflowEvidence.js",
-      "sha256": "2899f32ffac71fedb27a9254898654dcfe907446c2beed96c6c52a9a232bdb00"
+      "sha256": "23353039a072ce6d779858f72b24d69b5263c68c9ad4d097b13ee43d296b2d7b"
     },
     {
       "path": "server/qa/player/workflowEvidence.test.js",
-      "sha256": "9e8ecfaa526c5a2dd03a8dbf4dddc42875064088d5296f1ced0a8c90695881e6"
+      "sha256": "a8695f25883d29bd26a0779824411ed52fbc6e3e888f253111eb2797f3da7d44"
     },
     {
       "path": "server/qa/popupLab.repro.test.js",

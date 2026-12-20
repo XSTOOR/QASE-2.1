@@ -1,26 +1,53 @@
+const HEADING_EXPECTATION = /(?:^|\s)Visible heading: ["“]([^"”\r\n]{1,200})["”]\.?$/i;
+
+/** The same explicit heading expectation can come from a saved case or the launcher. */
+export function playerJourneyRequest(goal, expected) {
+	if (!goal || expected != null) return { goal, expected };
+	const assertion = HEADING_EXPECTATION.exec(goal);
+	const action = assertion && goal.slice(0, assertion.index).trim();
+	return action ? { goal: action, expected: assertion[0].trim() } : { goal, expected };
+}
+
+export function journeyHeading(expected) {
+	const assertion = HEADING_EXPECTATION.exec(String(expected ?? '').trim());
+	return assertion?.index === 0 ? assertion[1] : undefined;
+}
+
 /** Only an explicit, machine-checkable expectation can verify a free-form journey. */
-export async function observeJourneyOutcome({ expected, saving, finalUrl, steps, blockedWrites, allowWrites, browser, profile, save, signal }) {
+export async function observeJourneyOutcome({ expected, saving, finalUrl, steps, blockedWrites, allowWrites, browser, profile, save, signal, deadline = Infinity }) {
 	const evidence = [];
 	if (saving && !allowWrites && blockedWrites) return { evidence, outcome: 'blocked', reason: 'The browser blocked the save because test writes are disabled.' };
 	const gap = reason => ({ evidence, outcome: 'inconclusive', reason });
 	if (!steps) return gap('No journey action was recorded.');
 	if (saving) return gap('The free-form journey has no configured receipt or persistence check.');
-	const heading = /^Visible heading: ["“]([^"”\r\n]{1,200})["”]$/i.exec(String(expected ?? '').trim())?.[1];
-	if (!heading) return gap('No explicit, testable outcome was supplied for this journey.');
-	if (!finalUrl || !browser.inScope(finalUrl) || signal?.aborted) return gap('The final page was unavailable for verification.');
-	const { page, log } = await browser.openPage(profile, { isolated: true });
+	const heading = journeyHeading(expected);
+	if (!heading) return gap('QASE recorded the actions, but the journey did not specify an outcome it can verify.');
+	const ended = () => signal?.aborted || Date.now() >= deadline;
+	const timeout = limit => Math.max(1, Math.min(limit, deadline - Date.now()));
+	if (!finalUrl || !browser.inScope(finalUrl) || ended()) return gap('The final page was unavailable for verification.');
+	evidence.push(`Expected the heading “${heading}” after reopening ${new URL(finalUrl).pathname}.`);
+	let page;
+	let pending = 'reopen the final page';
 	try {
-		const response = await browser.goto(page, finalUrl, log, { timeoutMs: 8000 });
+		let log;
+		({ page, log } = await browser.openPage(profile, { isolated: true }));
+		const response = await browser.goto(page, finalUrl, log, { timeoutMs: timeout(20000), restoringLinks: true });
 		if (!response?.ok() || page.url() !== finalUrl) return gap('The final page could not be reopened at the observed URL.');
 		evidence.push(`Reopened ${new URL(finalUrl).pathname} and received HTTP ${response.status()}.`);
-		const match = page.getByRole('heading', { name: heading, exact: true }).first();
-		if (!await match.isVisible() || signal?.aborted) return gap(`The expected heading “${heading}” was not verified after reopening the page.`);
-		const image = await page.screenshot({ type: 'jpeg', quality: 60, timeout: 2000 }).catch(() => undefined);
+		pending = `verify the expected heading “${heading}”`;
+		const match = page.getByRole('heading', { name: heading, exact: true }).filter({ visible: true }).first();
+		await match.waitFor({ state: 'visible', timeout: timeout(8000) });
+		if (ended()) return gap('The run ended before the matching heading could be saved.');
+		pending = 'save the matching heading as browser evidence';
+		await match.scrollIntoViewIfNeeded({ timeout: timeout(2000) });
+		const image = await page.screenshot({ type: 'jpeg', quality: 60, timeout: timeout(2000) }).catch(() => undefined);
 		const artifactId = image && await save(image, 'Journey outcome after reopening');
-		if (!artifactId || signal?.aborted || page.url() !== finalUrl) return gap('The matching heading could not be saved with stable browser evidence.');
+		if (!artifactId || ended() || page.url() !== finalUrl || !await match.isVisible()) return gap('The matching heading could not be saved with stable browser evidence.');
 		evidence.push(`Expected visible heading “${heading}”. Observed the same heading in the fresh tab.`);
 		return { evidence, outcome: 'passed', completed: true, artifactId };
+	} catch (error) {
+		return gap(`QASE could not ${pending}${error?.name === 'TimeoutError' ? ' within the time limit' : ''}.`);
 	} finally {
-		await page.close().catch(() => {});
+		await page?.close().catch(() => {});
 	}
 }

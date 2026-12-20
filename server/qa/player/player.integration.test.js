@@ -182,7 +182,7 @@ test('player: the owner journey uses JEV and the observed link journey verifies 
 		const observed = session.hybrid.journeys[1];
 		assert.equal(observed.steps, 1);
 		assert.equal(observed.outcome, 'passed', JSON.stringify(observed));
-		assert.match(observed.evidence[0], /Followed .+ and observed .+ at \//);
+		assert.match(observed.evidence.join(' '), /Followed .+ and observed .+ at \//);
 	} finally { await lab.close(); }
 });
 

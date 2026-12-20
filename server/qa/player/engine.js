@@ -31,7 +31,7 @@ import { accountQuestion, waitForAccount } from '../accountQuestion.js';
 import { UNTRUSTED_CONTENT_RULE } from '../../untrustedContent.js';
 import { explore } from '../explorer.js';
 import { requestedWorkflow, workflowInstructions, savesData } from '../workflow.js';
-import { observeJourneyOutcome } from './workflowEvidence.js';
+import { journeyHeading, observeJourneyOutcome, playerJourneyRequest } from './workflowEvidence.js';
 import { createPlayerModels, playerModelSettings } from './models.js';
 import { observePage, describeFeatures, templateGroup } from './observe.js';
 import { chooseTools, prioritizeSignInPages } from './decide.js';
@@ -185,11 +185,11 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	const host = (() => { try { return new URL(session.targetUrl).host; } catch { return 'site'; } })();
 	const origin = (() => { try { return new URL(session.targetUrl).origin; } catch { return ''; } })();
 	let artifacts = 0;
-	const save = async (bytes, text) => {
+	const save = async (bytes, text, checkId) => {
 		if (!bytes || artifacts >= 150) return undefined;
 		try {
 			artifacts++;
-			return artifactStore.save(session, { type: 'screenshot', fileName: 'evidence.jpg', bytes, label: String(text).slice(0, 200) }).artifactId;
+			return artifactStore.save(session, { type: 'screenshot', fileName: 'evidence.jpg', bytes, label: String(text).slice(0, 200), checkId }).artifactId;
 		} catch { return undefined; }
 	};
 	// A note says how the run went without anything being left untested ("the click-through stopped
@@ -687,9 +687,9 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		showLane(0); // journeys and suites run in the first browser
 
 		// Owner journeys use JEV actions and require a browser-verifiable outcome.
-		const workflow = requestedWorkflow(session);
+		const workflow = playerJourneyRequest(requestedWorkflow(session), session.testCaseSnapshot?.expected);
 		const journeys = [
-			...(workflow ? [{ goal: workflow, owner: true }] : []),
+			...(workflow.goal ? [{ ...workflow, owner: true }] : []),
 			...(!state.allowWrites ? observedJourneys({ source: session.targetUrl, links: entryLinks, pages: state.pages, limit: options.journeys }) : [])
 		];
 		state.journeys = [];
@@ -697,32 +697,42 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		else if (loaded && !stopped()) {
 			await stage('journey', 'running');
 			for (const [index, journey] of journeys.entries()) {
-				if (stopped() || Date.now() >= deadline()) { limitation('journey', `Journey not run because the run time limit was reached: "${journey.goal}".`, true); continue; }
 				const record = { id: `journey-${index}`, goal: journey.goal, owner: Boolean(journey.owner), steps: 0 };
 				state.journeys.push(record);
+				if (stopped() || Date.now() >= deadline()) {
+					record.outcome = 'not_executed';
+					record.reason = 'The run ended before this journey could start.';
+					limitation('journey', `“${journey.goal}” was not run. ${record.reason}`, true);
+					continue;
+				}
+				const saveJourney = (bytes, label) => save(bytes, label, record.id);
 				if (!journey.owner) {
-					const outcome = await followObservedJourney({ browser: primaryBrowser, profile: views[0].profile, journey, deadline: deadline(), stopped, save });
+					const outcome = await followObservedJourney({ browser: primaryBrowser, profile: views[0].profile, journey, deadline: deadline(), stopped, save: saveJourney });
 					Object.assign(record, outcome);
 					state.coverage.exploration += record.steps;
 					if (outcome.outcome !== 'passed') limitation('journey', `Observed link journey: ${outcome.reason}`, true);
 					continue;
 				}
 				const writesBefore = blocked.writes;
+				const saving = savesData(journey.goal);
+				const heading = journeyHeading(journey.expected);
+				const stopAfterAction = heading && !saving ? async (page, fromUrl) => page.url() !== fromUrl && primaryBrowser.inScope(page.url())
+					&& await page.getByRole('heading', { name: heading, exact: true }).filter({ visible: true }).count().catch(() => 0) > 0 : undefined;
 				const startUrl = state.signedInUrl ?? session.targetUrl;
 				const trail = [];
 				let finalUrl;
 				const journeyMs = 6 * 60_000;
 				const result = await withinLimit(explore({ browser: primaryBrowser, profile: views[0].profile, startUrl, models, knownIssues: candidates.map(item => item.title).slice(0, 40), maxSteps: 30, deadline: Math.min(deadline(), Date.now() + journeyMs), signal,
-					blockedWrites: () => blocked.writes, save, signedIn: Boolean(state.signedIn), pages: state.pages.map(page => pathOf(page.url)), goal: workflowInstructions(journey.goal, { allowWrites: state.allowWrites === true }), focus: journey.goal,
+					blockedWrites: () => blocked.writes, save, signedIn: Boolean(state.signedIn), pages: state.pages.map(page => pathOf(page.url)), goal: [workflowInstructions(journey.goal, { allowWrites: state.allowWrites === true }), journey.expected].filter(Boolean).join(' '), focus: journey.goal, stopAfterAction,
 					onStep: step => { finalUrl = step.url; trail.push(String(step.line ?? step.name)); void progress(`Journey ${index + 1}: ${String(step.line ?? step.name).slice(0, 120)}`); } }), journeyMs + 60_000)
 					.catch(error => ({ candidates: [], summary: { steps: trail.length, trail: [...trail], error: error?.timedOut ? 'the journey did not finish in time and was stopped' : String(error?.message ?? error) } }));
 				for (const item of result.candidates ?? []) candidates.push({ ...item, journey: record.id });
 				for (const url of result.summary.visited ?? []) enqueueLate.add(url);
 				record.steps = result.summary.steps ?? 0;
 				const outcome = await observeJourneyOutcome({
-					expected: session.testCaseSnapshot?.expected,
-					saving: savesData(journey.goal), finalUrl, steps: record.steps, blockedWrites: blocked.writes - writesBefore,
-					allowWrites: state.allowWrites === true, browser: primaryBrowser, profile: views[0].profile, save, signal
+					expected: journey.expected,
+					saving, finalUrl, steps: record.steps, blockedWrites: blocked.writes - writesBefore, deadline: deadline(),
+					allowWrites: state.allowWrites === true, browser: primaryBrowser, profile: views[0].profile, save: saveJourney, signal
 				}).catch(() => ({ evidence: [], outcome: 'inconclusive', reason: 'The browser could not verify the final page.' }));
 				Object.assign(record, outcome);
 				record.evidence = [`${record.steps} step(s) executed, ${result.summary.jevDecisions ?? 0} JEV decisions.`, ...trail.slice(-6), ...outcome.evidence];
@@ -1113,7 +1123,7 @@ export function publicPlayerState(session) {
 		scenarios.push({ id: view.id, unit: 'signed_in_view', title: view.label, state: view.state === 'queued' ? 'pending' : view.state,
 			reason: view.reason, signedInView: view, startedAt: view.startedAt, endedAt: view.endedAt });
 	}
-	const journeyState = item => item.outcome === 'failed' ? 'failed' : item.outcome === 'passed' ? 'passed' : item.outcome === 'blocked' ? 'blocked' : item.outcome ? 'inconclusive' : 'running';
+	const journeyState = item => item.outcome === 'failed' ? 'failed' : item.outcome === 'passed' ? 'passed' : item.outcome === 'blocked' ? 'blocked' : item.outcome === 'not_executed' ? 'not_executed' : item.outcome ? 'inconclusive' : 'running';
 	const journeys = state.journeys ?? (state.journey ? [{ ...state.journey, id: 'journey', owner: true }] : []);
 	scenarios.unshift(...journeys.map((item, index) => ({ id: item.id ?? `journey-${index}`, unit: 'explore', workflow: Boolean(item.owner), title: `${item.owner ? 'Your journey' : 'Journey'}: ${item.goal}`, state: journeyState(item), reason: item.reason, evidence: item.evidence ?? [], artifactId: item.artifactId, priority: -1, origin: item.owner ? 'owner' : 'observed', revision: 0, findings: 0, candidates: 0 })));
 	for (const suite of state.suites ?? []) scenarios.push({ id: `suite-${suite.id}`, unit: suite.id, title: suite.label, state: suite.state === 'error' ? 'inconclusive' : suite.state === 'pending' ? 'pending' : suite.state, reason: suite.reason, evidence: [suite.targets?.length ? `Pages: ${suite.targets.slice(0, 6).map(pathOf).join(', ')}` : 'Whole site', ...(suite.evidence ?? [])], priority: scenarios.length, origin: 'suite', revision: 0, findings: suite.findings ?? 0, candidates: suite.findings ?? 0 });

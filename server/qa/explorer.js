@@ -157,7 +157,7 @@ export async function observe(page, log) {
 	return `URL: ${snapshot.url}\nTitle: ${snapshot.title}\nScroll: ${snapshot.scroll}\n${overlays.length ? `Open pop-up(s): ${overlays.map(item => `"${item.text.slice(0, 80)}"${item.close ? ` (close with "${item.close}")` : ''}`).join('; ')}\n` : ''}${errors.length ? `Recent errors:\n${errors.join('\n')}\n` : ''}Interactive elements:\n${snapshot.items.join('\n')}\n\nVisible text:\n${snapshot.text}`;
 }
 
-export async function explore({ browser, profile, startUrl, models, knownIssues = [], maxSteps = 30, deadline, signal, blockedWrites, save, onStep = () => {}, focus, goal, signedIn = false, pages = [], untested = [], exercised = new Set() }) {
+export async function explore({ browser, profile, startUrl, models, knownIssues = [], maxSteps = 30, deadline, signal, blockedWrites, save, onStep = () => {}, stopAfterAction, focus, goal, signedIn = false, pages = [], untested = [], exercised = new Set() }) {
 	const out = [];
 	const summary = { steps: 0, finished: false, summary: '', visited: new Set(), loopWarnings: 0, loopStopped: false, trail: [] };
 	let consecutiveLooks = 0;
@@ -371,6 +371,11 @@ export async function explore({ browser, profile, startUrl, models, knownIssues 
 			const line = `${summary.steps}. ${option.label} → ${first.slice(0, 160)} @ ${page.url().replace(/^https?:\/\/[^/]+/, '')}`;
 			summary.trail.push(line);
 			onStep({ name: option.tool, by: 'jev', args: option.args, url: page.url(), line, thought: plan.goal ? `Goal: ${plan.goal}` : '' });
+			if (stopAfterAction && await stopAfterAction(page, fromUrl)) {
+				summary.finished = true;
+				summary.summary = 'Browser observation matched the requested outcome. Fresh verification follows.';
+				break;
+			}
 			const loop = detectLoop(option.tool, option.args, page.url());
 			if (loop) {
 				summary.loopWarnings++;

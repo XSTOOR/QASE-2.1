@@ -33,7 +33,7 @@ test('JEV chooses which action reaches the browser', async t => {
 			const startUrl = 'http://qa.test/';
 			await page.exposeFunction('recordClick', label => received.push(label));
 			await page.route(startUrl, route => route.fulfill({ contentType: 'text/html', body:
-				'<button onclick="recordClick(this.textContent)">Home</button><button onclick="recordClick(this.textContent)">Help</button>'
+				`<button onclick="recordClick(this.textContent);document.title='Home opened'">Home</button><button onclick="recordClick(this.textContent)">Help</button>`
 			}));
 			const browser = {
 				openPage: async () => ({ page, log: {} }),
@@ -57,7 +57,8 @@ test('JEV chooses which action reaches the browser', async t => {
 				return { screen: 'home', review: '', issues: [], goal: 'Open Help', focus: ['e1'], inputs: {}, expect: {}, journeyDone: false, doneReason: '' };
 			} };
 			const { summary } = await explore({ browser, profile: VIEWPORTS.desktop, startUrl, models,
-				goal: 'Open Help for fixture-private-marker', blockedWrites: () => 0, maxSteps: 1, deadline: Date.now() + 30000 });
+				goal: 'Open Help for fixture-private-marker', blockedWrites: () => 0, maxSteps: choice === 'a1' ? 3 : 1,
+				stopAfterAction: async page => (await page.title()) === 'Home opened', deadline: Date.now() + 30000 });
 			// The JEV request carries the aN criteria with the two controls, and never leaks
 			// the private goal text or the fixture host.
 			assert.ok(payload.questions.next.criteria.a0 && payload.questions.next.criteria.a1, 'JEV was offered the click options');
@@ -71,6 +72,8 @@ test('JEV chooses which action reaches the browser', async t => {
 				assert.deepEqual(received, ['Home']);
 				assert.equal(summary.driver, 'jev');
 				assert.equal(summary.jevDecisions, 1);
+				assert.equal(summary.finished, true);
+				assert.match(summary.summary, /Browser observation matched/);
 				assert.equal(router.state().decisions.at(-1).task, 'action');
 			} else {
 				// An unknown choice: JEV handed back, the brain was asked again; no control was clicked.
