@@ -23,7 +23,6 @@ import { createArtifactStore } from '../../artifactStore.js';
 import { checkRuntimeIdentity } from '../../runRuntime.js';
 import { createQaBrowser, primaryProfile, VIEWPORTS } from '../browser.js';
 import { contextOptionsFor } from '../../deviceProfiles.js';
-import { qaModelSettings } from '../models.js';
 import { candidate, severityRank } from '../findings.js';
 import { triage } from '../triage.js';
 import { buildReport, refineWithReasoner } from '../report.js';
@@ -33,7 +32,7 @@ import { UNTRUSTED_CONTENT_RULE } from '../../untrustedContent.js';
 import { explore } from '../explorer.js';
 import { requestedWorkflow, workflowInstructions, savesData } from '../workflow.js';
 import { observeJourneyOutcome } from './workflowEvidence.js';
-import { createPlayerModels } from './models.js';
+import { createPlayerModels, playerModelSettings } from './models.js';
 import { observePage, describeFeatures, templateGroup } from './observe.js';
 import { chooseTools, prioritizeSignInPages } from './decide.js';
 import { observedJourneys, followObservedJourney } from './observedJourneys.js';
@@ -151,7 +150,7 @@ function ownerFocus(session) {
 	return first.replace(/https?:\/\/\S+/g, '').trim().slice(0, 1200);
 }
 
-export async function runPlayer({ session, runStore, record, signal, fetchImpl = fetch, modelFetch = fetch, env = process.env, settings = qaModelSettings(env), artifactStore = createArtifactStore(), replay = createReplayStore({ enabled: false }) }) {
+export async function runPlayer({ session, runStore, record, signal, fetchImpl = fetch, modelFetch = fetch, env = process.env, settings = playerModelSettings(env), artifactStore = createArtifactStore(), replay = createReplayStore({ enabled: false }) }) {
 	if (session.report) {
 		await runStore.addMessage(session, { role: 'assistant', text: 'This QA run is complete. Start a new run to test the site again.' });
 		return;
@@ -341,7 +340,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		state.coverage.engine = [...browsers.values()].map(instance => `${instance.engine} ${instance.version}`).join(', ');
 		state.views = active.map(view => ({ key: view.key, label: view.label, engine: view.engine, viewport: view.profile.viewport }));
 		const fetchGuarded = primaryBrowser.guardedFetch(fetchImpl);
-		limitation('open', 'Screenshot interpretation is unavailable because the configured JEV Decisions interface does not support image inputs. Browser measurements and screenshot evidence are still collected.', settings.reasoner.enabled && settings.reasoner.vision);
+		limitation('open', `Screenshot interpretation is unavailable. JEV Decisions uses text inputs only. ${models.screenshotReviewReason} Browser measurements and screenshot evidence are still collected.`, settings.reasoner.enabled && settings.reasoner.vision);
 
 		const focus = ownerFocus(session);
 		enqueue(session.targetUrl);

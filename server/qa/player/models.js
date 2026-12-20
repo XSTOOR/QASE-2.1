@@ -1,5 +1,18 @@
 import { redact } from '../../secrets.js';
-import { createQaModels } from '../models.js';
+import { createQaModels, qaModelSettings } from '../models.js';
+
+const PLAYER_REASONER_MODEL = 'z-ai/glm-5.2';
+
+export function playerModelSettings(env = process.env) {
+	return qaModelSettings({ ...env, QASE_REASONER_MODEL: env.QASE_REASONER_MODEL || PLAYER_REASONER_MODEL });
+}
+
+function containsImageInput(value) {
+	if (typeof value === 'string') return /\bdata:image\/[a-z\d.+-]+[;,]/i.test(value);
+	if (!value || typeof value !== 'object') return false;
+	return ArrayBuffer.isView(value) || Object.hasOwn(value, 'image_url') || value.type === 'input_image'
+		|| Object.values(value).some(containsImageInput);
+}
 
 // This boundary is shared by all player tools, including the legacy explorer.
 // Tool code cannot enable the reasoner. Only the player can open final review.
@@ -19,11 +32,14 @@ export function createPlayerModels({ sessionId, phase, trace, ...options }) {
 		}
 	});
 	const reasonerAvailable = () => finalReview && !reasonerUnavailable && transport.reasonerAvailable();
+	const screenshotReviewReason = transport.reasonerModel === PLAYER_REASONER_MODEL
+		? 'GLM-5.2 accepts text only.'
+		: 'Image input has not been verified for the configured reasoning model.';
 	function forPhase(review) {
 		const jevAvailable = () => !jevUnavailable && finalReview === review &&
 			(review ? transport.jevAvailable() : transport.jevActionsAvailable());
 		async function decide(context, questions, opts) {
-			if (!jevAvailable()) return undefined;
+			if (!jevAvailable() || containsImageInput(context) || containsImageInput(questions)) return undefined;
 			const answers = await transport.decide(redact(sessionId, context), redact(sessionId, questions), {
 				...opts, singleAttempt: true, reserveForTriage: !review
 			});
@@ -39,10 +55,11 @@ export function createPlayerModels({ sessionId, phase, trace, ...options }) {
 			reasonerAvailable: () => review && reasonerAvailable(),
 			jevAvailable,
 			jevActionsAvailable: () => !review && jevAvailable(),
-			// The TypeSafe Decisions wire protocol exposes text decisions only.
+			// Neither player transport is qualified for screenshot review.
 			visionAvailable: () => false,
+			screenshotReviewReason,
 			async chat(messages, opts) {
-				if (!review || !reasonerAvailable()) return undefined;
+				if (!review || !reasonerAvailable() || containsImageInput(messages)) return undefined;
 				const answer = await transport.chat(redact(sessionId, messages), { ...opts, singleAttempt: true, requireComplete: true });
 				if (!answer) reasonerUnavailable = true;
 				return answer;

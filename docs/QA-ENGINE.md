@@ -291,6 +291,8 @@ readable; continuing one starts the engine.
 | `QASE_QA_MAX_SCENARIOS` | 80 | Upper bound on planned scenarios (all revisions) |
 | `QASE_QA_MAX_REAUTH` | 3 | Re-authentications after session expiry per run |
 
+The QA player defaults to `z-ai/glm-5.2` for final review and reporting. JEV makes execution decisions from browser observations. The player keeps screenshots as run evidence and blocks image inputs on both model calls, including when `QASE_REASONER_VISION` is enabled. GLM-5.2 accepts text input only, and the JEV Decisions interface accepts text decisions.
+
 ## Testing it
 
 - `npm test` includes `server/qa/*.test.js`: model layer, triage, report,

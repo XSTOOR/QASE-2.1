@@ -648,7 +648,7 @@
     },
     {
       "path": "docs/QA-ENGINE.md",
-      "sha256": "9da209f97be283f48dea076c8b6e8007783ea95cc62c9ba808edafefb8bbfc7b"
+      "sha256": "656329ae9ac6e334e4b4ff8ce0f78687a67a434b91a1db0ba1ba7107b493e705"
     },
     {
       "path": "docs/QA-HANDOVER.md",
@@ -7472,7 +7472,7 @@
     },
     {
       "path": "server/qa/player/engine.js",
-      "sha256": "40878077b1ee86f4865b1842a99716d4441baca72971b85c848d86becb96c79c"
+      "sha256": "5ef868d97ceb62c935b0b0776086a69218efa56516abbcab76b837c2c558882b"
     },
     {
       "path": "server/qa/player/freshHeading.integration.test.js",
@@ -7480,11 +7480,11 @@
     },
     {
       "path": "server/qa/player/models.js",
-      "sha256": "d8b5eb4344eb6fedad5da84ec93f236dd1ca6827cb4075e65217628221a83f56"
+      "sha256": "4217f7f1da522b1e4e156672825d0396577d5914bd33a92c5bf0c33d2503e2e8"
     },
     {
       "path": "server/qa/player/models.test.js",
-      "sha256": "dc858e08918099ab1622cd0fb7c1f3dc5cd6c0daf8f2c0b4ef472669f0e367e6"
+      "sha256": "d01e59c34c08fe631e5cd8fd2e92d60cf3ce3b21f353b079e0d7bddec7a8bd73"
     },
     {
       "path": "server/qa/player/observe.js",
