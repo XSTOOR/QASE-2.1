@@ -177,7 +177,14 @@ export function createQaJourney({ document, getState, changed, onBlocked, signed
 		submit.disabled = Boolean(state.busy || !ready || blocked || !normalized);
 		$('journey-review-url').textContent = normalized || 'Add a website';
 		$('journey-review-checks').textContent = state.checkNames?.join(', ') || `${state.checks} selected`;
-		$('journey-review-devices').textContent = state.environmentLabel || state.browserLabel || 'Choose one browser and one device';
+		const scope = !six && state.playerScope;
+		if ($('qa-player-profile-field')) $('qa-player-profile-field').hidden = !scope;
+		if ($('qa-player-profile-detail')) $('qa-player-profile-detail').textContent = scope?.summary ?? '';
+		if ($('journey-review-scope-row')) $('journey-review-scope-row').hidden = !scope;
+		if ($('journey-review-scope')) $('journey-review-scope').textContent = scope?.summary ?? '';
+		const deviceLabel = state.environmentLabel || state.browserLabel || 'Choose one browser and one device';
+		const companion = scope?.companion;
+		$('journey-review-devices').textContent = companion ? deviceLabel + ' · additional ' + companion + ' viewport' : deviceLabel;
 		$('journey-review-model').textContent = state.config?.model || 'Provided by Qase';
 		const writes = $('qa-allow-test-writes');
 		if ($('journey-review-access')) {
@@ -215,6 +222,7 @@ export function createQaJourney({ document, getState, changed, onBlocked, signed
 	steps.forEach(button => button.addEventListener('click', () => go(Number(button.dataset.journeyStep))));
 	form.querySelectorAll('[data-journey-edit]').forEach(button => button.addEventListener('click', () => go(Number(button.dataset.journeyEdit), false)));
 	nextButton.addEventListener('click', () => go(step + 1));
+	$('qa-player-profile')?.addEventListener('change', sync);
 	$('journey-back').addEventListener('click', () => go(step - 1, false));
 	target.addEventListener('blur', () => { normalize(); changed(); });
 	target.addEventListener('input', () => target.setCustomValidity(''));

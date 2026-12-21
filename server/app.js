@@ -26,6 +26,8 @@ import { sanitizeErrorDetail } from './errorSanitizer.js';
 import { createQaState } from './qa/engine.js';
 import { publicQaState, validateQaViews } from './qa/index.js';
 import { validateSignedInJourney } from './qa/player/signedInJourney.js';
+import { createPlayerLaunchPlan, playerOptions } from './qa/player/engine.js';
+import { playerLaunchProfiles } from './qa/player/launchPlan.js';
 import { retestFinding } from './qa/retest.js';
 import { validateFinding, validateExecutionReport, rejectionSummary, SCHEMA_VERSION as REPORTING_SCHEMA_VERSION } from './qa/reportingSchema.js';
 import { createToolRegistry, TOOL_REGISTRY_VERSION } from './qa/toolRegistry.js';
@@ -1038,6 +1040,7 @@ export function createApplication(options = {}) {
 		response.json({
 			...await services.configuration.getPublic(),
 			signedInJourneyAvailable: playerEngineEnabled,
+			...(playerEngineEnabled ? { qaPlayerProfiles: playerLaunchProfiles(playerOptions(environment).maxPages) } : {}),
 			workspaceFeatures: {
 				edgeSessions: Boolean(services.edgeLayer && canReadEdgeSessions(request.auth)),
 				unifiedExecutions: Boolean(services.unifiedExecutionRepository)
@@ -3761,6 +3764,7 @@ export function createApplication(options = {}) {
 			let testAccount;
 			let playerViews;
 			let approvedSignedInJourney;
+			const playerProfile = request.body?.qaPlayerProfile;
 			try {
 				selectedTests = validateQaSelectedTests(request.body?.selectedTests);
 				securityAuthorization = validateSecurityAuthorization(request.body?.securityAuthorization, selectedTests);
@@ -3770,6 +3774,10 @@ export function createApplication(options = {}) {
 				if (request.body?.riskApproval !== undefined && typeof request.body.riskApproval !== 'boolean') throw new Error('Risk approval must be a boolean.');
 				testAccount = validateTestAccount(request.body?.testAccount);
 				if (playerEngineEnabled) playerViews = validateQaViews(request.body?.qaViews);
+				if (playerProfile !== undefined && (!playerEngineEnabled || !['focused', 'site-audit'].includes(playerProfile)
+					|| request.body?.qaSignedInJourney !== undefined || !selectedTests?.length)) {
+					throw new Error('Choose a QA Player profile and at least one check for a standard QA run.');
+				}
 				if (request.body?.qaSignedInJourney !== undefined) {
 					approvedSignedInJourney = validateSignedInJourney(request.body.qaSignedInJourney, {
 						targetUrl: request.body.targetUrl ?? request.body.url, account: testAccount, views: playerViews,
@@ -3960,6 +3968,10 @@ export function createApplication(options = {}) {
 				session.hybrid.requestedViews = playerViews;
 			}
 			if (approvedSignedInJourney) session.hybrid.approvedSignedInJourney = approvedSignedInJourney;
+			if (playerProfile) {
+				session.hybrid.engineChoice = 'player';
+				session.hybrid.launchPlan = createPlayerLaunchPlan({ ...session, qaViews: playerViews }, playerProfile, process.env);
+			}
 			if (testAccount) {
 				await services.secrets.store(session.id, { QA_USERNAME: testAccount.username, QA_PASSWORD: testAccount.password });
 				session.secretNames = await services.secrets.names(session.id);

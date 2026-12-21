@@ -27,6 +27,7 @@ import { computeCrossBrowserDashboard, appendCrossBrowserDashboardCard, appendCr
 import { appendSafariDefectQueueCard } from './safariDefectLadderView.js';
 import { safariBrowserMetadata } from './safariRunProvenance.js';
 import { appendToolOutcomesCard, appendBlockersCard, appendBrowserMetadataCard, appendPlanReconciliationCard } from './toolOutcomesView.js';
+import { appendQaPlayerPlan } from './qaPlayerPlanView.js';
 import { renderResultsSummary } from './resultsSummary.js';
 import { qaLimitations } from './qaLimitations.js';
 
@@ -923,6 +924,7 @@ function presentPlan(root, session, { error, retry, onFindings }) {
 
 	const plan = create('section', 'qp');
 	plan.setAttribute('aria-label', 'Test plan');
+	appendQaPlayerPlan(plan, create, state.launchPlan ?? session.report?.qaEngine?.launchPlan);
 
 	// Overview: what is happening now and how far along the run is.
 	const overview = create('header', 'qp-overview');

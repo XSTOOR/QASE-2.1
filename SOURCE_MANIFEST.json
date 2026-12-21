@@ -648,7 +648,7 @@
     },
     {
       "path": "docs/QA-ENGINE.md",
-      "sha256": "b9ed9ec7d1e1ea783a9c9de38867992092b960435a778fc2ad2dd93cb754560c"
+      "sha256": "eab22c8666eee03daa623bae79d002e61e4263f427c4e801103771b1cb14d326"
     },
     {
       "path": "docs/QA-HANDOVER.md",
@@ -828,7 +828,7 @@
     },
     {
       "path": "public/app.js",
-      "sha256": "2f4a356315c62a56c27b252507bf8201b92b74b319b287c36c2d2781d6c9c98e"
+      "sha256": "1f693209cbdda8e11b1f5716bf1d4541f7ff4d3c2e493ece64cb17eeb13a6b68"
     },
     {
       "path": "public/auth.css",
@@ -1300,7 +1300,7 @@
     },
     {
       "path": "public/index.html",
-      "sha256": "4f28a61de96c75a6546e3b04557a817bb32e90bb4b48ea565919f8f52296a1cc"
+      "sha256": "910632b2221c35758da6c31e50a43a93ca8538d168ae3a42814f243589d528be"
     },
     {
       "path": "public/interactionRunsView.js",
@@ -1496,7 +1496,7 @@
     },
     {
       "path": "public/qaEvidenceView.js",
-      "sha256": "563d4ec82c519f404a941184024b7460ae6cff6ecebfec1e4ed75da3a30df8f4"
+      "sha256": "bf33a33af3cb3dc22a684deb064ab9c1d9c51d16ce883d6aee1ef3d5b036563f"
     },
     {
       "path": "public/qaEvidenceView.navigationFailure.render.test.js",
@@ -1536,7 +1536,7 @@
     },
     {
       "path": "public/qaJourney.js",
-      "sha256": "3497a3619589cad6d99b584010c0e941e3931077f1eeabac374d28f59932a92e"
+      "sha256": "e003bdb617a98a0de84bb2f3dcfe3d663c1c5e7988c88a082896bf290302718a"
     },
     {
       "path": "public/qaJourney.test.js",
@@ -1585,6 +1585,10 @@
     {
       "path": "public/qaMatrixScopeView.test.js",
       "sha256": "87fcf694a68727d86289966552b209558a293a6188d4618767fc9503f36c2c0c"
+    },
+    {
+      "path": "public/qaPlayerPlanView.js",
+      "sha256": "afda462b15a679d837ac35634caa387b367ffaffbc6a34513f79562ae6aab933"
     },
     {
       "path": "public/qaScopeCatalog.js",
@@ -1672,7 +1676,7 @@
     },
     {
       "path": "public/resultsSummary.js",
-      "sha256": "7512e7787a788ab1fd2837f5872a3381997cc538c922eace4d4b9d7f4f75d104"
+      "sha256": "61833ac3e2b05f808e3d5d81aff68c7cb5d55cc1cccfa2876a67d7d500dbf8b3"
     },
     {
       "path": "public/resultsSummary.test.js",
@@ -2332,7 +2336,7 @@
     },
     {
       "path": "server/app.js",
-      "sha256": "f93912602cf10476240e729406bbb7df0873893c4f3438af7f774e8b1b9d9fd6"
+      "sha256": "864e1b2d088bb205b3b333f1acbf04a7d4369f8944ba01a746a7a0ad0aabf91e"
     },
     {
       "path": "server/app.test.js",
@@ -7156,7 +7160,7 @@
     },
     {
       "path": "server/qa/executors.js",
-      "sha256": "69853ce1a2e97ff488c37d607a6b5528bdbe51cf76f7c91ba69c299e8e52e81c"
+      "sha256": "ebf1dfd6d59818b49e2ca788d5e33e99a61c1aeb5867a7fca44243aaad606110"
     },
     {
       "path": "server/qa/explorer.js",
@@ -7476,15 +7480,23 @@
     },
     {
       "path": "server/qa/player/decide.js",
-      "sha256": "fb8127a67ba1db1bd2c284185af7e22f3e4d7e0753fb3a920bb30674efa7e2f3"
+      "sha256": "ed233d647c5bdd6399ceac6132cc34499caac7ec3c81b13874d19c79d2d84a4a"
     },
     {
       "path": "server/qa/player/engine.js",
-      "sha256": "e3ef3309c503d229e7b46412a7b8977ef0341cafe484edad161a3120bed421bc"
+      "sha256": "ddbd42425c53773b6a10eb9335075397a82b0ca8807c38839714a905d5a0148c"
     },
     {
       "path": "server/qa/player/freshHeading.integration.test.js",
       "sha256": "dae81fb7f3f8abbf6647e085da6f335f0980ce664b2d566f9cf3f030c1beb038"
+    },
+    {
+      "path": "server/qa/player/launcherScope.browser.test.js",
+      "sha256": "4fdb1af2b13dbe86a245645b62a9517533696443ef2bf28036c5b9e237c69fa3"
+    },
+    {
+      "path": "server/qa/player/launchPlan.js",
+      "sha256": "b0e01893e6b17e8b8fef5c503ae8147ebc90983491b9340ff02139a9c14e9315"
     },
     {
       "path": "server/qa/player/models.js",
@@ -7512,7 +7524,7 @@
     },
     {
       "path": "server/qa/player/player.test.js",
-      "sha256": "4d935ef65fac37e9e76ed2943e8a65b5fa440c45f093ec9ab1ff0cdd37b6eb2a"
+      "sha256": "c9d5aa6d720a7e76ad565494b7223f4e07d97665cae486247e80274e4606fa6b"
     },
     {
       "path": "server/qa/player/polish.js",

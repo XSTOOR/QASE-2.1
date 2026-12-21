@@ -646,6 +646,15 @@ async function search(ctx, scenario) {
 		});
 	};
 	const withParam = (base, name, value) => { const u = new URL(base); u.searchParams.set(name, value); return u.href; };
+	if (ctx.functionalSearchOnly) {
+		if (!form.input || form.method !== 'get' || new URL(form.action).origin !== ctx.origin) {
+			return { candidates, tested: 0, evidence, inconclusive: 'No same-site read-only search form could be verified.' };
+		}
+		await check(withParam(form.action, form.input, 'a'), 'search for a common letter', 'search.server_error');
+		await check(withParam(form.action, form.input, 'zzqxqxnomatch'), 'search for a term with no matches', 'search.server_error');
+		return { candidates, tested: visits.length, evidence: visits,
+			inconclusive: visits.length !== 2 || visits.some(visit => visit.endsWith('HTTP 0')) ? 'Some search responses could not be verified.' : undefined };
+	}
 	if (form.input && form.method === 'get') {
 		await check(withParam(form.action, form.input, 'a'), 'search for a common letter', 'search.server_error');
 		await check(withParam(form.action, form.input, 'zzqxqxnomatch'), 'search for a term with no matches', 'search.server_error');

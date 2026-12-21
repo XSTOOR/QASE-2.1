@@ -164,6 +164,24 @@ test('JEV is asked only about tools whose prerequisite is on the page; always-on
 	assert.equal(choice.by, 'jev');
 });
 
+test('a directly selected applicable check stays scheduled when JEV skips optional tools', async () => {
+	const page = obs({ forms: 1, navigation: 1 }, { internal: [{ url: 'https://shop.test/a', region: 'nav', label: 'About' }] });
+	let asked;
+	const choice = await chooseTools(PAGE_TOOLS, page, ctx, {
+		required: ['forms'],
+		models: {
+			jevAvailable: () => true,
+			decide: async (_state, questions) => {
+				asked = questions;
+				return Object.fromEntries(Object.keys(questions).map(id => [id, { noul: 0 }]));
+			}
+		}
+	});
+	assert.ok(asked.navigation);
+	assert.ok(!Object.hasOwn(asked, 'forms'));
+	assert.deepEqual(choice.run.map(tool => tool.id), ['page_audit', 'forms']);
+});
+
 test('without JEV the prerequisites decide, so testing never stops', async () => {
 	const page = obs({ forms: 1 });
 	const down = await chooseTools(PAGE_TOOLS, page, ctx, { models: { jevAvailable: () => false } });

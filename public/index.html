@@ -1567,6 +1567,11 @@
         <small><button type="button" class="link-btn" id="qa-demo-fill">Use the demo site</button></small>
       </label>
       <label class="field journey-goal"><span>What should work? <small>Optional</small></span><textarea id="qa-goal" rows="2" maxlength="2000" placeholder="From Solutions, open Pricing. The page should show “Plans and pricing.”"></textarea><small>Include the steps and the expected result. To check a menu transition on the target page, add a line like “Menu motion: Menu” using the button’s exact name.</small></label>
+      <label class="field" id="qa-player-profile-field" hidden>
+        <span>Run scope</span>
+        <select id="qa-player-profile"><option value="focused">Focused run</option><option value="site-audit">Site audit</option></select>
+        <small id="qa-player-profile-detail" aria-live="polite"></small>
+      </label>
       <div class="qa-full-review" id="qa-full-review-options" hidden>
         <p id="qa-full-review-help">QASE runs this QA test, a compliance assessment and a Founder review on the same product, asks for a test account once, and gives you one combined report. It takes about as long as the longest part and uses about as many tokens as the three runs together.</p>
         <label class="field"><span>Where is the product sold or used?<span class="field-hint">optional, for compliance</span></span><input id="qa-full-regions" type="text" maxlength="200" placeholder="e.g. US and EU"></label>
@@ -1974,7 +1979,7 @@
       </section>
       <section class="journey-step" data-journey-panel="2" aria-labelledby="journey-review-title" hidden>
       <h2 id="journey-review-title" tabindex="-1">Review this run</h2>
-        <div class="journey-review-card"><div class="journey-review-target"><span class="journey-site-icon" aria-hidden="true">↗</span><div><small>Website</small><strong id="journey-review-url"></strong></div><button type="button" class="link-btn" data-journey-edit="0">Edit</button></div><dl><div><dt>Checks selected</dt><dd id="journey-review-checks">—</dd></div><div><dt>Browser configurations</dt><dd id="journey-review-devices">—</dd></div><div><dt>Qase-provided model</dt><dd id="journey-review-model">—</dd></div><div><dt>Test access</dt><dd id="journey-review-access"></dd></div><div id="journey-review-goal-row" hidden><dt>Your focus</dt><dd id="journey-review-goal"></dd></div></dl><button type="button" class="link-btn" data-journey-edit="1">Edit coverage and devices</button></div>
+        <div class="journey-review-card"><div class="journey-review-target"><span class="journey-site-icon" aria-hidden="true">↗</span><div><small>Website</small><strong id="journey-review-url"></strong></div><button type="button" class="link-btn" data-journey-edit="0">Edit</button></div><dl><div><dt>Checks selected</dt><dd id="journey-review-checks">—</dd></div><div id="journey-review-scope-row" hidden><dt>Run scope</dt><dd id="journey-review-scope"></dd></div><div><dt>Browser configurations</dt><dd id="journey-review-devices">—</dd></div><div><dt>Qase-provided model</dt><dd id="journey-review-model">—</dd></div><div><dt>Test access</dt><dd id="journey-review-access"></dd></div><div id="journey-review-goal-row" hidden><dt>Your focus</dt><dd id="journey-review-goal"></dd></div></dl><button type="button" class="link-btn" data-journey-edit="1">Edit coverage and devices</button></div>
       </section>
       <div class="test-result" id="qa-form-error" role="alert" aria-live="assertive"></div>
       <button type="button" class="btn btn-ghost btn-sm" id="qa-launch-retry-checks" hidden>Retry check catalog</button>

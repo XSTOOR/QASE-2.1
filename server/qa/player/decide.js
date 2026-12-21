@@ -35,25 +35,27 @@ export function decisionState(obs, { site, goal }) {
  * Returns { run: Tool[], skipped: [{tool, probability}], by: 'jev'|'rules' }.
  * `models.decide(state, questions)` is the JEV call.
  */
-export async function chooseTools(tools, obs, ctx, { models, site, goal, signal, onDecision = () => {} } = {}) {
+export async function chooseTools(tools, obs, ctx, { models, site, goal, signal, required = [], onDecision = () => {} } = {}) {
 	const { always, optional } = candidateTools(tools, obs, ctx);
+	const scheduled = optional.filter(tool => required.includes(tool.id));
+	const discretionary = optional.filter(tool => !required.includes(tool.id));
 	const fallback = reason => ({ run: [...always, ...optional], skipped: [], by: 'rules', reason });
-	if (!optional.length) return fallback('No optional tools apply to this page.');
+	if (!discretionary.length) return fallback(scheduled.length ? 'Selected checks apply to this page.' : 'No optional tools apply to this page.');
 	if (!models?.jevAvailable?.()) return fallback('JEV unavailable; all applicable tools were selected by their prerequisites.');
-	const questions = Object.fromEntries(optional.map(tool => [tool.id, { type: 'noul', instructions: `${tool.question} Probability that running "${tool.label}" on this page finds something useful or is needed for coverage.` }]));
+	const questions = Object.fromEntries(discretionary.map(tool => [tool.id, { type: 'noul', instructions: `${tool.question} Probability that running "${tool.label}" on this page finds something useful or is needed for coverage.` }]));
 	const started = Date.now();
 	const answers = await models.decide(decisionState(obs, { site, goal }), questions, { signal, purpose: 'tool selection' }).catch(() => undefined);
-	if (!answers || !optional.some(tool => Number.isFinite(answers[tool.id]?.noul))) {
+	if (!answers || !discretionary.some(tool => Number.isFinite(answers[tool.id]?.noul))) {
 		return fallback('JEV returned no usable tool decisions; all applicable tools were selected by their prerequisites.');
 	}
-	const run = [...always];
+	const run = [...always, ...scheduled];
 	const skipped = [];
-	for (const tool of optional) {
+	for (const tool of discretionary) {
 		const probability = answers[tool.id]?.noul;
 		if (!Number.isFinite(probability) || probability >= RUN_THRESHOLD) run.push(tool);
 		else skipped.push({ tool, probability });
 	}
-	onDecision({ page: obs.url, ms: Date.now() - started, asked: optional.length, skipped: skipped.map(item => item.tool.id) });
+	onDecision({ page: obs.url, ms: Date.now() - started, asked: discretionary.length, skipped: skipped.map(item => item.tool.id) });
 	return { run, skipped, by: 'jev' };
 }
 

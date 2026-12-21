@@ -7,6 +7,7 @@
  */
 
 import { selectedCoverage } from './qaSelectedCoverage.js';
+import { appendQaPlayerPlan } from './qaPlayerPlanView.js';
 
 /** Plan and Results use the engine's saved scenario states, including live runs. */
 export const OUTCOME_LABEL = {
@@ -122,6 +123,7 @@ export function renderResultsSummary(session, { document: doc = globalThis.docum
 	const head = create('div', 'rs-head');
 	head.append(create('h3', '', 'Results summary'), create('span', 'rs-total', `${model.total} checks`));
 	card.append(head);
+	appendQaPlayerPlan(card, create, saved?.launchPlan);
 	if (selections.length) {
 		const panel = create('details', 'rs-selections');
 		const absent = selections.filter(row => row.status === 'No target').length;

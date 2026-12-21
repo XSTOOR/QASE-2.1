@@ -51,7 +51,8 @@ import { createMatrixColumns } from './matrixColumns.js';
 import { brandIcon } from './brandIcons.js';
 import { channelFor as channelForClient } from './browserChannels.js';
 import { fallbackOptionsFor, availabilityMeta, describeQueue } from './deviceRuntimeUi.js';
-import { resolveActiveRuntimeEnvironment, viewForSelection } from './activeRuntimeEnvironment.js';
+import { resolveActiveRuntimeEnvironment, viewForSelection, deviceKindFor } from './activeRuntimeEnvironment.js';
+import { playerCompanionLayout } from './qaPlayerPlanView.js';
 import { appendToolBadge, appendJevStatusLine, appendActivityMeta, activityRunIdOf } from './activityToolView.js';
 import { chromeViewModel } from './browserChrome.js';
 import {
@@ -1901,7 +1902,7 @@ async function startRun() { openQaStart(); }
 
 async function createQaRun({
 	targetUrl, device, deviceLandscape, selectedTests, securityAuthorization,
-	kickoffText, engine = 'chromium', coreFlowsOnly = false, environmentId, scopeSelection, domModuleSelection, networkRuntimeSelection, edgeDynSelection, edgeDynRunOptions, networkRuntimeRunOptions, backendDbSelection, apiExpectations, qaExecutionMode, testCaseId, allowTestWrites = false, testAccount, crossBrowserEngines, browserChannel, qaSignedInJourney, qaViews
+	kickoffText, engine = 'chromium', coreFlowsOnly = false, environmentId, scopeSelection, domModuleSelection, networkRuntimeSelection, edgeDynSelection, edgeDynRunOptions, networkRuntimeRunOptions, backendDbSelection, apiExpectations, qaExecutionMode, testCaseId, allowTestWrites = false, testAccount, crossBrowserEngines, browserChannel, qaSignedInJourney, qaViews, qaPlayerProfile
 }) {
 	void markOnboarded();
 	const session = await api('/sessions', {
@@ -1911,6 +1912,7 @@ async function createQaRun({
 			deviceLandscape,
 			engine,
 			selectedTests,
+			...(qaPlayerProfile ? { qaPlayerProfile } : {}),
 			...(qaExecutionMode ? { qaExecutionMode } : {}),
 			...(qaSignedInJourney ? { targetUrl, qaSignedInJourney, qaViews } : {}),
 			...(allowTestWrites ? { allowTestWrites: true } : {}),
@@ -6616,6 +6618,19 @@ async function markOnboarded() {
 	} catch { /* cosmetic — onboarding state does not block a run */ }
 }
 
+function qaPlayerRunScope() {
+	const profiles = state.config?.qaPlayerProfiles;
+	const profile = $('qa-player-profile')?.value || 'focused';
+	if (!profiles?.[profile] || $('qa-six')?.checked || $('qa-full-review')?.checked || qaUi.executionMode?.value !== 'hybrid') return null;
+	const limit = profiles[profile].maxPages;
+	const focused = profile === 'focused';
+	const summary = (focused ? 'Focused run' : 'Site audit') + ` · up to ${limit} ${limit === 1 ? 'page' : 'pages'} in the crawl · ` +
+		(focused ? 'selected checks' : 'selected checks and related suites');
+	const device = qaMatrixState.index.find(row => qaMatrixState.selectedEnvIds.includes(row.envId));
+	const companion = device && playerCompanionLayout(qaCheckedTests(), selectedQaScopeValues(), deviceKindFor(device) !== 'desktop');
+	return { profile, summary, companion };
+}
+
 async function openQaStart() {
 	return pageRouter.navigate({ name: 'new-run' });
 }
@@ -6643,6 +6658,7 @@ function showQaStartPage() {
 		config: { ...state.config, model: qaLauncherModeLabel(qaUi.executionMode?.value, state.config) },
 		checks: qaUi.selectedTests.size,
 		checkNames: qaSelectableInputs().filter(input => input.checked).map(input => input.parentElement.querySelector('strong')?.textContent ?? input.value),
+		playerScope: qaPlayerRunScope(),
 		signIn: Boolean($('qa-account-username').value.trim() && $('qa-account-password').value && $('qa-account-consent').checked),
 		environmentLabel: (() => {
 			const row = qaMatrixState.index.find(r => qaMatrixState.selectedEnvIds.includes(r.envId));
@@ -7249,6 +7265,7 @@ if (qaUi.dialog) {
 				// installed, non-default channel selected (undefined otherwise).
 				const browserChannel = browserChannelForRun($('qa-edge-channel')?.value, { engine: hybridOptions.engine, options: qaEdgeChannelState.options });
 				await createQaRun({ targetUrl, device, deviceLandscape, selectedTests, securityAuthorization, kickoffText,
+					qaPlayerProfile: qaPlayerRunScope()?.profile,
 					scopeSelection: scopeValues, domModuleSelection: domModules, networkRuntimeSelection: networkRuntimeSubcategories, edgeDynSelection: edgeDynamicSubcategories, edgeDynRunOptions: edgeDynamicOptions, networkRuntimeRunOptions: networkRuntimeOptions, backendDbSelection: backendDbSubcategories, apiExpectations, testCaseId: qaUi._testCaseId, allowTestWrites: $('qa-allow-test-writes')?.checked === true, testAccount, crossBrowserEngines, ...(browserChannel ? { browserChannel } : {}), ...hybridOptions });
 				for (const id of ['qa-account-username', 'qa-account-password', 'qa-account-login-url']) $(id).value = '';
 				$('qa-account-consent').checked = false;

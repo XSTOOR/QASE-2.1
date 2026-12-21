@@ -42,6 +42,8 @@ import { observedJourneys, followObservedJourney } from './observedJourneys.js';
 import { executeSignedInJourney } from './signedInJourney.js';
 import { clearBlockers } from './blockers.js';
 import { PAGE_TOOLS, SITE_TOOLS, selectedMedia } from './tools.js';
+import { playerLaunchScope } from './launchPlan.js';
+import { playerCompanionLayout } from '../../../public/qaPlayerPlanView.js';
 import { createReplayStore, settingsKey } from './replay.js';
 import { offlineFallout, polishFindings, compareWithPrevious, identityOf } from './polish.js';
 import { planSuites, runSuites, graphAdapter, suiteTargetsText } from './suites.js';
@@ -156,12 +158,8 @@ export function resolveViews(session) {
 	const scope = session.scopeSelection;
 	const tests = session.selectedTests;
 	if (scope?.length || tests?.length) {
-		if (tests?.length && !tests.includes('responsive')) return views;
-		const desktop = scope?.includes('desktop-layout');
-		const mobile = scope?.includes('mobile-layout');
-		const responsive = tests?.includes('responsive') && !desktop && !mobile;
-		if (primary.isMobile && (desktop || responsive)) add(engine, VIEWPORTS.desktop);
-		if (!primary.isMobile && (mobile || responsive)) add(engine, VIEWPORTS.mobile);
+		const companion = playerCompanionLayout(tests, scope, primary.isMobile);
+		if (companion) add(engine, VIEWPORTS[companion]);
 	} else if (!session.environmentSnapshot) {
 		if (!primary.hasTouch) { add(engine, { ...VIEWPORTS.tablet }); add(engine, { ...VIEWPORTS.mobile }); }
 		else add(engine, { ...VIEWPORTS.desktop });
@@ -173,6 +171,17 @@ export function resolveViews(session) {
 function ownerFocus(session) {
 	const first = (session.messages ?? []).find(message => message.role === 'user')?.text ?? '';
 	return first.replace(/https?:\/\/\S+/g, '').trim().slice(0, 1200);
+}
+
+export function createPlayerLaunchPlan(session, profile, env) {
+	const options = playerOptions(env);
+	const scope = playerLaunchScope(profile, { ...options, selectedTests: session.selectedTests, scopeSelection: session.scopeSelection });
+	return { ...scope, views: resolveViews(session) };
+}
+
+function publicLaunchPlan(plan) {
+	if (!plan) return undefined;
+	return { ...plan, views: plan.views.map(({ key, label, engine, profile }) => ({ key, label, engine, viewport: profile.viewport })) };
 }
 
 export async function runPlayer({ session, runStore, record, signal, fetchImpl = fetch, modelFetch = fetch, env = process.env, settings = playerModelSettings(env), artifactStore = createArtifactStore(), replay = createReplayStore({ enabled: false }) }) {
@@ -191,9 +200,18 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	session.qaExecutionMode = 'hybrid';
 	const previous = session.hybrid ?? {};
 	session.qaViews ??= previous.requestedViews;
+	const launchPlan = previous.launchPlan;
+	const visualRequested = !launchPlan || launchPlan.checks.includes('responsive');
+	if (launchPlan) {
+		options.maxPages = launchPlan.maxPages;
+		options.suites = launchPlan.suiteIds.length > 0;
+	}
+	const pageTools = launchPlan ? PAGE_TOOLS.filter(tool => launchPlan.pageTools.includes(tool.id)) : PAGE_TOOLS;
+	const siteTools = launchPlan ? SITE_TOOLS.filter(tool => launchPlan.siteTools.includes(tool.id)) : SITE_TOOLS;
 	const state = session.hybrid = {
 		version: PLAYER_VERSION, architecture: PLAYER_ARCHITECTURE, engine: 'qase-player', status: 'running', startedAt: Date.now(), updatedAt: Date.now(),
 		allowWrites: previous.allowWrites, auth: previous.auth, engineChoice: 'player', requestedViews: session.qaViews,
+		...(launchPlan ? { launchPlan } : {}),
 		phase: 'open', phases: {}, limitations: [], candidates: [], findingDetails: {}, models: {},
 		pages: [], decisions: { jev: 0, rules: 0, msTotal: 0, skipped: 0 }, replayEnabled: replay.enabled, replayed: 0,
 		coverage: { pages: 0, viewports: [], viewportNames: [], interactions: 0, hoverMenus: 0, forms: 0, securityChecks: 0, injectionUrls: 0, linksChecked: 0, exploration: 0, visualReviews: 0, scenarios: 0 }
@@ -276,7 +294,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		try { await runStore.commit(session, 'usage', { usage: session.tokenUsage, mode: session.mode }); } catch { /* best effort */ }
 	};
 
-	const views = resolveViews(session);
+	const views = launchPlan?.views ?? resolveViews(session);
 	// More screens make every page slower: without an explicit setting the run gets 2 more minutes for
 	// each view beyond two (3 views: 17 min, 6 views: 23 min).
 	if (!options.budgetSet) budgetMs = options.budgetMs + Math.max(0, views.length - 2) * 2 * 60_000;
@@ -364,8 +382,10 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		state.coverage.engine = [...browsers.values()].map(instance => `${instance.engine} ${instance.version}`).join(', ');
 		state.views = active.map(view => ({ key: view.key, label: view.label, engine: view.engine, viewport: view.profile.viewport }));
 		const fetchGuarded = primaryBrowser.guardedFetch(fetchImpl);
-		if (!vision) limitation('open', `Screenshot interpretation is unavailable. JEV Decisions uses text inputs only. ${models.screenshotReviewReason} Browser measurements and screenshot evidence are still collected.`, settings.reasoner.enabled && settings.reasoner.vision);
-		else if (!session.qaAuth?.authorized) challenge = await visionChallenge(primaryBrowser, views[0].profile).catch(() => undefined);
+		if (visualRequested) {
+			if (!vision) limitation('open', `Screenshot interpretation is unavailable. JEV Decisions uses text inputs only. ${models.screenshotReviewReason} Browser measurements and screenshot evidence are still collected.`, settings.reasoner.enabled && settings.reasoner.vision);
+			else if (!session.qaAuth?.authorized) challenge = await visionChallenge(primaryBrowser, views[0].profile).catch(() => undefined);
+		}
 
 		const focus = ownerFocus(session);
 		enqueue(session.targetUrl);
@@ -419,7 +439,8 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		await stage('pages', 'running');
 		progressActivity = randomUUID();
 		try { await runStore.addActivity(session, { id: progressActivity, type: 'tool', toolName: 'qa_player', status: 'running', label: 'Testing pages' }); } catch { /* best effort */ }
-		const replaySettings = settingsKey({ views: active, signedIn: state.signedIn });
+		const replaySettings = settingsKey({ views: active, signedIn: state.signedIn }) +
+			(launchPlan ? JSON.stringify([launchPlan.profile, launchPlan.checks, launchPlan.pageTools, launchPlan.suiteIds, launchPlan.siteTools]) : '');
 		let pageExpectations = [];
 		try { pageExpectations = readDiagnosticConfig(env.QASE_QA_RUNTIME_DIAGNOSTICS).pageExpectations ?? []; }
 		catch { if (env.QASE_QA_RUNTIME_DIAGNOSTICS?.includes('pageExpectations')) limitation('pages', 'Configured page expectations could not be read.', true); }
@@ -470,7 +491,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			};
 			// Only defer secondary views when template sampling could omit them.
 			const group = templateGroup(url);
-			const inspectTemplate = group && (templates.get(group)?.full ?? 0) >= 2;
+			const inspectTemplate = !launchPlan && group && (templates.get(group)?.full ?? 0) >= 2;
 			const deferViews = inspectTemplate && !session.selectedTests?.includes('responsive') && !session.qaViews?.length;
 			const opened = await Promise.all((deferViews ? active.slice(0, 1) : active).map(openView));
 			let lightOf;
@@ -515,7 +536,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				pageRecord.heading = obs.headings[0] ?? obs.title;
 				pageRecord.auth = state.signedIn ? 'signed-in' : 'public';
 				pageRecord.login = Boolean(obs.features.passwordFields);
-				if (session.selectedTests?.includes('authentication')) {
+				if ((launchPlan?.checks ?? session.selectedTests)?.includes('authentication')) {
 					const authViews = await Promise.all(ready.map(view => detectAuth(view.page)));
 					const auth = authViews[ready.indexOf(primary)];
 					pageRecord.authInspection = {
@@ -619,7 +640,8 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					? { run: [], skipped: [], by: 'error page' }
 					: lightOf
 					? { run: PAGE_TOOLS.filter(tool => LIGHT_TOOLS.includes(tool.id)), skipped: [], by: 'template' }
-					: await chooseTools(PAGE_TOOLS, obs, context, { models, site: session.targetUrl, goal: focus, signal,
+					: await chooseTools(pageTools, obs, context, { models, site: session.targetUrl, goal: focus, signal,
+						required: launchPlan ? ['navigation', 'forms'] : [],
 						onDecision: entry => { state.decisions.jev++; state.decisions.msTotal += entry.ms; state.decisions.skipped += entry.skipped.length; } });
 				if (choice.by === 'rules') state.decisions.rules++;
 				pageRecord.decision = { by: choice.by, ...(choice.reason ? { reason: choice.reason } : {}) };
@@ -627,7 +649,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					pageRecord.sampled = { like: lightOf.examples.slice(0, 2) };
 					state.coverage.sampled = (state.coverage.sampled ?? 0) + 1;
 				}
-				if (!errorPage && session.selectedTests?.includes('media')) choice.run.push(selectedMedia);
+				if (!errorPage && (launchPlan?.checks ?? session.selectedTests)?.includes('media')) choice.run.push(selectedMedia);
 				const tools = [...choice.run].sort((a, b) => TOOL_ORDER.indexOf(a.id) - TOOL_ORDER.indexOf(b.id));
 				pageRecord.skipped = choice.skipped.map(item => item.tool.id);
 				const found = [];
@@ -690,8 +712,10 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				const kept = stillBlocked ? found.filter(item => !['functional', 'navigation', 'forms'].includes(item.category)) : found;
 				candidates.push(...kept);
 				pageRecord.candidates = kept.length;
-				const audit = pageRecord.state === 'failed' ? 'failed'
+				const outcome = launchPlan && !launchPlan.pageTools.includes('page_audit')
+					? Object.values(pageRecord.toolEvidence ?? {}).some(tool => tool.tested > 0) ? 'passed' : 'not_applicable'
 					: pageRecord.toolEvidence?.page_audit?.tested === opened.length ? 'passed' : 'inconclusive';
+				const audit = pageRecord.state === 'failed' ? 'failed' : outcome;
 				pageRecord.state = audit;
 				if (kept.length || pageRecord.timedOut?.length || Object.values(pageRecord.toolEvidence ?? {}).some(tool => tool.inconclusive)) {
 					pageReviews.set(pageRecord, { audit, kept });
@@ -762,7 +786,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		const workflow = playerJourneyRequest(requestedWorkflow(session), session.testCaseSnapshot?.expected);
 		const journeys = [
 			...(workflow.goal ? [{ ...workflow, owner: true }] : []),
-			...(!state.allowWrites ? observedJourneys({ source: session.targetUrl, links: entryLinks, pages: state.pages, limit: options.journeys }) : [])
+			...(!state.allowWrites && (!launchPlan || launchPlan.discoverJourneys) ? observedJourneys({ source: session.targetUrl, links: entryLinks, pages: state.pages, limit: options.journeys }) : [])
 		];
 		state.journeys = [];
 		if (!journeys.length) state.phases.journey = { status: 'skipped', detail: 'No requested journey or verified link suitable for a read-only journey' };
@@ -837,11 +861,12 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		]).values()];
 
 		// ── Specialised suites (executors.js), aimed at the pages where they mean something ──
-		if (!options.suites) state.phases.suites = { status: 'skipped', detail: 'Turned off (QASE_PLAYER_SUITES=false)' };
+		if (!options.suites) state.phases.suites = { status: 'skipped', detail: launchPlan ? 'No additional suites in the saved scope' : 'Turned off (QASE_PLAYER_SUITES=false)' };
 		else if (loaded && !stopped()) {
 			await stage('suites', 'running');
 			let suitesStopped = false;
-			const suitePlan = planSuites({ pages: state.pages, signedIn: Boolean(state.signedIn), signedInUrl: state.signedInUrl, start: session.targetUrl, manifest: Boolean(state.manifest) });
+			const suitePlan = planSuites({ pages: state.pages, signedIn: Boolean(state.signedIn), signedInUrl: state.signedInUrl, start: session.targetUrl, manifest: Boolean(state.manifest) })
+				.filter(suite => !launchPlan || launchPlan.suiteIds.includes(suite.id));
 			// An unchanged site (every page replayed) reuses the stored suite results too.
 			const siteFingerprint = settingsKey({ views: state.pages.map(page => ({ key: `${page.url}#${page.fingerprint}` })), signedIn: state.signedIn }) + suitePlan.map(suite => suite.id).join(',');
 			const allReplayed = state.pages.length > 0 && state.pages.every(page => page.replayed || (page.status ?? 200) >= 400);
@@ -852,6 +877,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			};
 			const suiteContext = {
 				browser: primaryBrowser, profile: views[0].profile, fetchImpl: fetchGuarded, deadline: Math.min(deadline() + 120_000, Date.now() + 6 * 60_000), save,
+				functionalSearchOnly: Boolean(launchPlan),
 				open: async (url, opts = {}) => {
 					const opened = await primaryBrowser.openPage(opts.profile ?? views[0].profile, { anonymous: opts.anonymous, colorScheme: opts.colorScheme, reducedMotion: opts.reducedMotion, isolated: opts.isolated });
 					if (url && url !== 'about:blank') {
@@ -899,10 +925,10 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		}
 
 		// ── Site-wide tools ──────────────────────────────────────────────────
-		if (loaded && !stopped()) {
+		if (siteTools.length && loaded && !stopped()) {
 			await stage('site', 'running');
 			const pages = state.pages.map(page => page.url);
-			await Promise.all(SITE_TOOLS.map(async tool => {
+			await Promise.all(siteTools.map(async tool => {
 				try {
 					const result = await withinLimit(tool.run({ targetUrl: session.targetUrl, origin, mainResponse, cookies, pages, allLinks, fetchImpl: fetchGuarded, deadline: Date.now() + 120_000 }), 180_000);
 					for (const item of result.candidates) siteWide.add(item.fingerprint);
@@ -914,7 +940,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					} else state.coverage.securityChecks += result.tested ?? 0;
 				} catch (error) { limitation('site', `${tool.label} failed: ${String(error?.message ?? error).slice(0, 160)}`); }
 			}));
-			await stage('site', 'done', `${SITE_TOOLS.length} site-wide checks`);
+			await stage('site', 'done', `${siteTools.length} site-wide checks`);
 		}
 	} catch (error) {
 		console.error('[qa-player] run failed:', error);
@@ -977,7 +1003,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	// Screenshot checks write page evidence only. Candidate triage can proceed
 	// independently, but publishing requires both sets of results.
 	let imageReview;
-	if (vision) {
+	if (vision && visualRequested) {
 		if (state.signedIn || session.qaAuth?.authorized || state.loginWall) {
 			limitation('triage', 'Screenshot interpretation is restricted to public runs. No account screenshots were sent.', true);
 		} else {
@@ -1026,7 +1052,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	try {
 		const { plan } = publicPlayerState(session);
 		const selections = selectedCoverage({
-			selectedTests: session.selectedTests, scenarios: plan.scenarios, signedIn: state.signedIn,
+			selectedTests: launchPlan?.checks ?? session.selectedTests, scenarios: plan.scenarios, signedIn: state.signedIn,
 			playerViews: views.map(view => ({ key: view.key, viewport: view.profile.viewport })),
 			findings: result.findings, loaded,
 			graph: {
@@ -1078,6 +1104,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		const report = redact(session.id, buildReport({ session, findings: published, dismissed: result.dismissed, coverage: state.coverage, limitations: state.limitations, notes: state.notes, models, triageStats: result.stats, loaded, refined,
 			runtime: { engine: session.runtimeFacts?.launchedEngineId, version: session.runtimeFacts?.browserVersion } }));
 		report.qaEngine.plan = redact(session.id, plan);
+		if (launchPlan) report.qaEngine.launchPlan = redact(session.id, publicLaunchPlan(launchPlan));
 		report.qaEngine.selectedCoverage = redact(session.id, selections);
 		report.qaEngine.unvisitedPages = redact(session.id, state.unvisitedPages ?? []);
 		if (vision) {
@@ -1309,7 +1336,7 @@ export function publicPlayerState(session) {
 	const journeys = state.journeys ?? (state.journey ? [{ ...state.journey, id: 'journey', owner: true }] : []);
 	scenarios.unshift(...journeys.map((item, index) => ({ id: item.id ?? `journey-${index}`, unit: 'explore', workflow: Boolean(item.owner), title: `${item.owner ? 'Your journey' : 'Journey'}: ${item.goal}`, state: journeyState(item), reason: item.reason, evidence: item.evidence ?? [], artifactId: item.artifactId, priority: -1, origin: item.owner ? 'owner' : 'observed', revision: 0, findings: 0, candidates: 0 })));
 	for (const suite of state.suites ?? []) scenarios.push({ id: `suite-${suite.id}`, unit: suite.id, title: suite.label, state: suite.state === 'error' ? 'inconclusive' : suite.state, tested: suite.tested, reason: suite.reason, evidence: [suite.targets?.length ? `Pages: ${suite.targets.slice(0, 6).map(pathOf).join(', ')}` : 'Whole site', ...(suite.evidence ?? [])], priority: scenarios.length, origin: 'suite', revision: 0, findings: suite.findings ?? 0, candidates: suite.findings ?? 0 });
-	if (state.phases?.site) scenarios.push({ id: 'site', unit: 'site', title: 'Site-wide link checks',
+	if (state.phases?.site && (!state.launchPlan || state.launchPlan.siteTools.includes('links'))) scenarios.push({ id: 'site', unit: 'site', title: 'Site-wide link checks',
 		state: state.phases.site.status === 'running' ? 'running' : state.siteLinks?.state ?? 'inconclusive',
 		tested: state.coverage?.linksChecked ?? 0,
 		reason: state.siteLinks?.reason ?? state.phases.site.detail, evidence: state.siteLinks?.evidence ?? [],
@@ -1324,6 +1351,7 @@ export function publicPlayerState(session) {
 		signedIn: Boolean(state.signedIn), awaitingCredentials: Boolean(state.awaitingCredentials), loginWall: Boolean(state.loginWall),
 		views: state.views, replayEnabled: state.replayEnabled, replayed: state.replayed ?? 0, decisions: state.decisions,
 		signedInJourney: state.signedInJourney,
+		...(state.launchPlan ? { launchPlan: redact(session.id, publicLaunchPlan(state.launchPlan)) } : {}),
 		plan: { ...plan, summary: planSummary(plan) }
 	};
 }

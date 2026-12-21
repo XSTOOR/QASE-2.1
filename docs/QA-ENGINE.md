@@ -305,6 +305,14 @@ Results links the two images to the page check. A visual verification requires a
 
 ## Testing it
 
+On the standard QA Player launcher, **Focused run** crawls up to three
+pages or the configured limit if it is lower. **Site audit** uses
+`QASE_PLAYER_MAX_PAGES` (30 by default) and can add suites related to
+the selected checks. Link destinations can be requested during navigation
+without being added to the page-audit count. Both profiles show the crawl
+limit before launch. The server saves the selected checks, views, page limit
+and eligible suites with the run. Plan and Results display the saved scope.
+
 - `npm test` includes `server/qa/*.test.js`: model layer, triage, report,
   fix prompts, crawl rules, browser safety, and end-to-end engine runs against
   the **QA Lab** with models simulated at the HTTP boundary (full run, both
