@@ -1037,6 +1037,7 @@ export function createApplication(options = {}) {
 		response.set('Cache-Control', 'private, no-store');
 		response.json({
 			...await services.configuration.getPublic(),
+			signedInJourneyAvailable: playerEngineEnabled,
 			workspaceFeatures: {
 				edgeSessions: Boolean(services.edgeLayer && canReadEdgeSessions(request.auth)),
 				unifiedExecutions: Boolean(services.unifiedExecutionRepository)

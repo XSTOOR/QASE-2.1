@@ -118,6 +118,28 @@ test('evidence links in the tool table point at the artifact surface', () => {
 	assert.ok(hrefs.includes('/api/sessions/run-33/artifacts/'), 'artifact link rendered');
 });
 
+test('Plan and Results keep distinct gaps and separate text-only inputs from actual failures', () => {
+	const notice = 'Screenshot interpretation is unavailable. JEV Decisions uses text inputs only. GLM-5.2 accepts text only.';
+	const outage = 'JEV decisions were unavailable (HTTP 503).';
+	const gap = 'About heading could not be verified.';
+	const messages = [notice, '  ' + notice, gap, outage];
+	const report = new El('div'), plan = new El('div');
+	const ws = createQaEvidenceWorkspace({ api: async () => ({ findings: [] }), plan, report });
+	ws.update({ id: 'mixed', mode: 'qa', status: 'done',
+		hybrid: { version: 2, limitations: messages.map(message => ({ message })) },
+		report: { verdict: 'partial', notCovered: messages, qaEngine: { models: {
+			jev: { model: 'jev-1.13', calls: 5, failures: 1 }, reasoner: { model: 'glm', calls: 1 }
+		} } }
+	});
+	for (const el of [plan, report]) {
+		for (const message of [notice, gap, outage]) assert.equal(el.textContent.split(message).length - 1, 1, message);
+	}
+	assert.match(plan.textContent, /Not covered \(3\)/);
+	assert.match(report.textContent, /Blockers \(1\)/);
+	assert.match(report.textContent, /JEV jev-1.13: 5 calls, 1 failed/);
+	assert.ok(collectText(report).includes('Reasoning model glm: 1 call'));
+});
+
 test('legacy run without tool records renders none of the three new cards', () => {
 	const legacy = { id: 's-plain', mode: 'qa', status: 'done', hybrid: { version: 2 }, report: { verdict: 'pass', summary: 'QASE tested 1 page.' } };
 	const reportEl = new El('div');

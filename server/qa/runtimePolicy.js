@@ -38,7 +38,7 @@ const typeOf = value => value === null ? 'null' : Array.isArray(value) ? 'array'
 export function readDiagnosticConfig(raw) {
 	const config = raw ? JSON.parse(raw) : {};
 	if (!config || typeOf(config) !== 'object') throw new Error('Invalid diagnostics configuration');
-	for (const prop of ['publicPaths', 'publicMessages', 'contracts']) {
+	for (const prop of ['publicPaths', 'publicMessages', 'contracts', 'pageExpectations']) {
 		if (config[prop] !== undefined && (!Array.isArray(config[prop]) || config[prop].length > 100)) throw new Error('Invalid diagnostics list');
 	}
 	if (config.enabled !== undefined && typeof config.enabled !== 'boolean') throw new Error('Invalid monitoring switch');
@@ -46,6 +46,18 @@ export function readDiagnosticConfig(raw) {
 		if (typeof text !== 'string' || text.length > 500) throw new Error('Invalid public evidence allowance');
 	}
 	const ids = new Set();
+	for (const rule of config.pageExpectations ?? []) {
+		if (!rule || typeof rule.id !== 'string' || !/^[a-z0-9_-]{1,80}$/i.test(rule.id) || ids.has(rule.id)) throw new Error('Invalid page expectation ID');
+		const origin = new URL(rule.origin);
+		if (!['https:', 'http:'].includes(origin.protocol) || origin.origin !== rule.origin || typeof rule.page !== 'string' ||
+			!rule.page.startsWith('/') || new URL(rule.page, origin).origin !== origin.origin) throw new Error('Invalid page expectation location');
+		if (typeof rule.expectedText !== 'string' || !rule.expectedText.trim() || rule.expectedText.length > 300) throw new Error('Invalid expected page text');
+		for (const selector of [rule.visible, rule.readySelector]) {
+			if (selector !== undefined && (typeof selector !== 'string' || !selector.trim() || selector.length > 500)) throw new Error('Invalid page expectation selector');
+		}
+		if (rule.timeoutMs !== undefined && (!Number.isInteger(rule.timeoutMs) || rule.timeoutMs < 1 || rule.timeoutMs > 10000)) throw new Error('Invalid page expectation timeout');
+		ids.add(rule.id);
+	}
 	for (const rule of config.contracts ?? []) {
 		if (typeof rule?.id !== 'string' || !/^[a-z0-9_-]{1,80}$/i.test(rule.id) || new URL(rule.origin).origin !== rule.origin ||
 			!rule.page?.startsWith('/') || !rule.endpoint?.startsWith('/') || !/^(GET|POST|PUT|PATCH|DELETE|HEAD)$/.test(rule.method)) throw new Error('Invalid diagnostic contract');

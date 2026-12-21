@@ -96,12 +96,83 @@ async function signedInFixture(t, replayEnabled, synchronizeFirstJourney = false
 	};
 
 	const ids = new Set();
+	async function launchFromDashboard() {
+		const browser = await launchSqaTestBrowser('chromium');
+		try {
+			const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+			page.setDefaultTimeout(15000);
+			await page.addLocatorHandler(page.locator('#feedback-modal[open]'), dialog => dialog.locator('#feedback-close').click());
+			const posts = [];
+			page.on('request', request => {
+				if (request.method() === 'POST' && request.url() === runtime.base + '/api/sessions') posts.push(request);
+			});
+			await page.goto(runtime.base + '/#/runs/new');
+			await page.fill('#qa-target-url', targetUrl);
+			await page.locator('.qa-launch-options > summary').click();
+			await page.check('#qa-six');
+			await page.uncheck('#qa-six');
+			assert.ok(await page.locator('#qa-goal').isVisible());
+			assert.ok(await page.locator('#qa-six-heading').isDisabled());
+			await page.check('#qa-six');
+			await page.fill('#qa-account-username', username);
+			await page.fill('#qa-account-password', password);
+			await page.fill('#qa-account-login-url', origin + '/login/');
+			await page.click('#journey-next');
+			assert.ok(await page.locator('#qa-account-consent').isVisible(), 'authorization required');
+			await page.check('#qa-account-consent');
+			await page.fill('#qa-account-login-url', 'https://other.example/login');
+			await page.click('#journey-next');
+			assert.ok(await page.locator('#qa-account-login-url:invalid').count());
+			await page.fill('#qa-account-login-url', origin + '/login/');
+			await page.click('#journey-next');
+			await page.fill('#qa-six-heading', 'Signed-in workspace');
+			for (const [index, step] of steps.entries()) {
+				if (index) await page.click('#qa-six-add');
+				const row = page.locator('.qa-six-step').nth(index);
+				await row.locator('select').selectOption(step.section);
+				for (const key of ['label', 'expected', 'heading']) await row.locator('[data-step="' + key + '"]').fill(step[key]);
+			}
+			await page.locator('.qa-six-step').last().locator('[data-step="expected"]').fill('https://other.example/unsafe');
+			await page.click('#journey-next');
+			assert.ok(await page.locator('#qa-six-editor input:invalid').count());
+			await page.locator('.qa-six-step').last().locator('[data-step="expected"]').fill(steps[1].expected);
+			await page.locator('#qa-six-editor').screenshot({ path: path.join(directory, 'steps.png') });
+			await page.click('#journey-next');
+			await page.locator('#journey-review-goal').waitFor();
+			assert.match(await page.textContent('#journey-review-devices'), /Chromium and Firefox.*Desktop.*tablet.*mobile/);
+			assert.match(await page.textContent('#journey-review-checks'), /Replay off/);
+			assert.match(await page.textContent('#journey-review-goal'), /Order details/);
+			assert.equal(posts.length, 0);
+			await page.screenshot({ path: path.join(directory, 'review.png') });
+			const [response] = await Promise.all([
+				page.waitForResponse(res => res.url() === runtime.base + '/api/sessions' && res.request().method() === 'POST'),
+				page.click('#qa-submit')
+			]);
+			assert.equal(response.status(), 201, response.ok() ? '' : await response.text());
+			const created = await response.json();
+			const body = response.request().postDataJSON();
+			assert.deepEqual(body.qaViews, views);
+			assert.equal(body.qaSignedInJourney.replay, false);
+			assert.deepEqual(body.qaSignedInJourney.steps, steps.map((step, index) => ({ ...step, id: 'step-' + (index + 1) })));
+			assert.deepEqual(body.selectedTests, ['navigation']);
+			assert.equal(body.environmentId, undefined);
+			assert.ok(!body.allowTestWrites);
+			await page.waitForFunction(() => document.getElementById('qa-account-password').value === '');
+			assert.equal(posts.length, 1);
+			return created;
+		} finally { await browser.close(); }
+	}
+
 	async function run(selected, replayFromRunId, account = username) {
 		const created = await request('/api/sessions', { targetUrl, engine: 'chromium', selectedTests: ['navigation'], qaViews: selected,
 			testAccount: { username: account, password, authorized: true, loginUrl: origin + '/login/', expectedUrl: targetUrl },
 			qaSignedInJourney: { startHeading: 'Signed-in workspace', steps, replayFromRunId } });
-		const route = `/api/sessions/${created.id}`;
-		await request(route + '/message', { text: `Test the approved signed-in journey on ${targetUrl}` });
+		await request(`/api/sessions/${created.id}/message`, { text: `Test the approved signed-in journey on ${targetUrl}` });
+		return verify(created.id, selected, replayEnabled);
+	}
+
+	async function verify(runId, selected, expectedReplay) {
+		const route = `/api/sessions/${runId}`;
 		let result;
 		const deadline = Date.now() + 95_000;
 		do {
@@ -109,7 +180,7 @@ async function signedInFixture(t, replayEnabled, synchronizeFirstJourney = false
 			result = await request(route);
 		} while (Date.now() < deadline && !['done', 'error', 'interrupted', 'awaiting_input'].includes(result.status));
 		assert.equal(result.status, 'done', JSON.stringify(result.hybrid?.phases));
-		assert.equal(result.report.engine.replayEnabled, replayEnabled);
+		assert.equal(result.report.engine.replayEnabled, expectedReplay);
 		assert.ok([username, alternateUsername, password].every(secret => !JSON.stringify(result).includes(secret)));
 		const matrix = result.report.qaEngine.signedInJourney;
 		assert.equal(matrix.views.length, selected.length);
@@ -138,7 +209,7 @@ async function signedInFixture(t, replayEnabled, synchronizeFirstJourney = false
 				assert.equal(createHash('sha256').update(Buffer.from(await response.arrayBuffer())).digest('hex'), artifact.integrity.sha256);
 			}
 		}
-		return { id: created.id, matrix, verdict: result.report.verdict, artifacts, replayed: result.report.engine.replayed };
+		return { id: runId, matrix, verdict: result.report.verdict, artifacts, replayed: result.report.engine.replayed };
 	}
 
 	async function assertNoWritesOrSecrets() {
@@ -150,12 +221,13 @@ async function signedInFixture(t, replayEnabled, synchronizeFirstJourney = false
 		variant = mode;
 		detailsHeading = heading;
 	}
-	return { directory, runtime, run, change, events, cookies, alternateUsername, assertNoWritesOrSecrets };
+	const launch = async () => verify((await launchFromDashboard()).id, views, false);
+	return { directory, runtime, run, launch, change, events, cookies, alternateUsername, assertNoWritesOrSecrets };
 }
 
 test('the same signed-in journey has independent evidence in six views with replay off', { timeout: 240_000 }, async t => {
-	const { directory, runtime, run, change, events, cookies, assertNoWritesOrSecrets } = await signedInFixture(t, false, true);
-	const all = await run(views);
+	const { directory, runtime, run, launch, change, events, cookies, assertNoWritesOrSecrets } = await signedInFixture(t, false, true);
+	const all = await launch();
 	assert.equal(all.verdict, 'pass', JSON.stringify(all.matrix.views));
 	assert.equal(all.replayed, 0);
 	assert.equal(all.matrix.peakConcurrentActions, 6);
@@ -164,7 +236,7 @@ test('the same signed-in journey has independent evidence in six views with repl
 	for (const view of all.matrix.views) {
 		assert.equal(view.state, 'passed');
 		assert.deepEqual(view.actions.map(action => [action.stepId, action.actual, action.heading]),
-			steps.map(step => [step.id, step.expected, step.heading]));
+			steps.map((step, index) => ['step-' + (index + 1), step.expected, step.heading]));
 		assert.ok(view.actions.every(action => action.startedAt >= view.signIn.at && action.endedAt > action.startedAt));
 	}
 	for (const step of steps) {
@@ -184,9 +256,15 @@ test('the same signed-in journey has independent evidence in six views with repl
 		const signIns = journey.getByText('Sign-in verified · Signed-in workspace', { exact: false });
 		await signIns.first().waitFor({ timeout: 15000 });
 		assert.equal(await signIns.count(), 6);
+		for (const engine of ['Chromium', 'Firefox']) {
+			assert.equal(await journey.locator('.qx-row-title').filter({ hasText: engine }).count(), 3);
+		}
+		const navigation = results.locator('.rs-selection[data-test-id="navigation"]');
+		assert.match(await navigation.textContent(), /Navigation — Executed.*6 of 6 checks/);
 		const links = journey.getByRole('link', { name: 'View screenshot', exact: true });
 		assert.deepEqual(await links.evaluateAll(items => items.map(item => item.getAttribute('href')).sort()),
 			all.artifacts.map(artifact => `/api/sessions/${all.id}/artifacts/${artifact.artifactId}`).sort());
+		await journey.locator('.qx-list').evaluate(list => { list.style.maxHeight = 'none'; list.style.overflow = 'visible'; });
 		await journey.screenshot({ path: path.join(directory, 'results.png') });
 	} finally { await ui.close(); }
 

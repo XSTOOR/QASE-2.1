@@ -11,13 +11,41 @@ const units = new Map([
 	['security_input_validation', ['forms']], ['security_sql_injection', ['injection']]
 ]);
 
-export function selectedCoverage({ selectedTests, scenarios = [], graph, loaded, signedIn, titles = {}, findings = [] }) {
+// Player pages group several tools in one check. Read the tool's record rather
+// than awarding a category coverage based on the overall page outcome.
+function playerCoverageChecks(id, scenarios, views) {
+	const tool = { navigation: 'navigation', forms: 'forms', console_health: 'page_audit', responsive: 'page_audit', media: 'media' }[id];
+	if (id === 'broken_links') return scenarios.filter(check => check.unit === 'site');
+	if (id === 'navigation' && scenarios.some(check => check.unit === 'signed_in_view')) {
+		return scenarios.filter(check => check.unit === 'signed_in_view').map(check => ({
+			...check, tested: check.signedInView?.actions?.filter(action => action.startedAt).length ?? 0
+		}));
+	}
+	if (!tool) return [];
+	return scenarios.flatMap(check => {
+		const result = check.toolEvidence?.[tool];
+		if (id === 'media' && (result?.inconclusive || (check.mediaObserved > 0 && !(result?.tested > 0)))) {
+			return [{ ...check, tested: result?.tested ?? 0, state: 'inconclusive', reason: result?.inconclusive || 'Media was observed but its outcome was not verified.' }];
+		}
+		if (id === 'responsive' && check.unit === 'page' && !(result?.tested > 0)) {
+			return [{ ...check, tested: 0, state: 'inconclusive', reason: result?.inconclusive || 'No browser view was measured on this page.' }];
+		}
+		if (!(result?.tested > 0)) return [];
+		const viewGap = id === 'responsive' && (result.tested < views.length ||
+			views.some(view => !view.key || !result.auditedViews?.some(audit => audit.key === view.key)));
+		return [{ ...check, tested: result.tested, state: result.inconclusive || viewGap ? 'inconclusive' : 'passed',
+			reason: result.inconclusive || (viewGap ? 'Some browser views were missing a page audit.' : undefined) }];
+	});
+}
+
+export function selectedCoverage({ selectedTests, scenarios = [], graph, loaded, signedIn, titles = {}, findings = [], playerViews }) {
 	if (!Array.isArray(selectedTests)) return [];
 	const pages = Object.values(graph?.pages ?? {});
 	const mapped = loaded !== false && pages.some(page => page.status >= 200 && page.status < 400);
 	const auth = { ...graph?.auth, signedIn: signedIn || graph?.auth?.signedIn };
 	return [...new Set(selectedTests)].map(id => {
-		const matches = scenarios.filter(item => units.get(id)?.includes(item.unit));
+		const ordinary = scenarios.filter(item => units.get(id)?.includes(item.unit));
+		const matches = [...ordinary, ...(playerViews ? playerCoverageChecks(id, scenarios, playerViews) : [])];
 		const indirectNavigation = id === 'navigation' && !matches.some(item => item.unit === 'navigation');
 		if (indirectNavigation) matches.push(...scenarios.filter(item => item.unit === 'interactions'));
 		const label = id.replace(/^security_/, '').replaceAll('_', ' ').replace(/^sql /, 'SQL ');
@@ -47,7 +75,20 @@ export function selectedCoverage({ selectedTests, scenarios = [], graph, loaded,
 			if (auth.blockedReason) return row('Blocked', auth.blockedReason);
 			if (auth.signedIn) return row('Executed', auth.verifiedBy || 'The signed-in session was verified.', false);
 			if (mapped && auth.detected === false) return absent('No sign-in entry was detected on the mapped pages.');
+			if (playerViews && auth.detected === true) return row('Blocked', 'A sign-in entry was detected, but no authorized signed-in session was verified.' +
+				(auth.loginEntries?.length ? ' Observed sign-in entry: ' + auth.loginEntries.slice(0, 3).join(', ') + '.' : ''));
 			return row('Not run', 'No verified sign-in was recorded.');
+		}
+		if (playerViews && id === 'navigation' && !matches.length) {
+			const sampled = scenarios.filter(check => check.unit === 'explore' && check.origin === 'observed' && check.state === 'passed' && check.artifactId);
+			if (sampled.length) {
+				matches.push(...sampled);
+				return row('Limited', 'A browser journey verified a link destination. Wider navigation coverage was unverified.');
+			}
+		}
+		if (playerViews && id === 'responsive' && matches.some(item => item.tested > 0) && new Set(playerViews.map(view =>
+			JSON.stringify([view.viewport?.width, view.viewport?.height]))).size < 2) {
+			return row('Limited', 'Layout was measured at one viewport size.');
 		}
 		if (!matches.length) {
 			if (mapped && graph.features && ['search', 'forms', 'media'].includes(id) && !graph.features[id])
@@ -58,7 +99,7 @@ export function selectedCoverage({ selectedTests, scenarios = [], graph, loaded,
 		// about whether its console and network monitors ran.
 		if (id === 'console_health') {
 			const observed = matches.filter(item => item.tested > 0 &&
-				item.evidence?.some(line => /console, network/.test(line)));
+				(playerViews || item.evidence?.some(line => /console, network/.test(line))));
 			if (observed.length === matches.length)
 				return row('Monitored', 'Console and network activity was recorded during page audits.', false);
 			return row(observed.length ? 'Partial' : 'Unverified', 'Monitoring recorded for ' + observed.length + ' of ' + matches.length + ' page audits.');

@@ -70,6 +70,8 @@ export function resultsSummaryModel(session) {
 			evidence: item.evidence ?? [],
 			workflow: item.workflow === true,
 			screenshot: item.artifactId,
+			headingScreenshot: item.headingArtifactId,
+			additionalScreenshots: item.additionalScreenshots,
 			controls: item.navigation?.runId === session.id && item.navigation?.checkId === item.id
 				? item.navigation?.controls : undefined,
 			ms,
@@ -96,14 +98,17 @@ export function renderResultsSummary(session, { document: doc = globalThis.docum
 	const model = resultsSummaryModel(session);
 	const saved = session.report?.qaEngine;
 	const recordedSelections = saved?.selectedCoverage;
+	const isPlayer = session.report?.engine?.architecture === 'player' || session.hybrid?.architecture === 'player';
 	const replayedSelections = saved && (!recordedSelections?.length || recordedSelections.some(row => row.id.startsWith('security_') && !row.observations)) ? selectedCoverage({
 		selectedTests: session.selectedTests, scenarios: scenarioOutcomes(session).scenarios,
-		graph: saved.applicationGraph ?? session.hybrid?.graph, loaded: session.hybrid?.loaded,
+		graph: saved.applicationGraph ?? session.hybrid?.graph, loaded: session.hybrid?.loaded, signedIn: session.hybrid?.signedIn,
+		playerViews: isPlayer ? (session.report?.engine?.views ?? session.hybrid?.views ?? []) : undefined,
 		findings: session.findings, titles: Object.fromEntries((recordedSelections ?? []).map(row => [row.id, row.title.replace(/^Security · /, '')]))
 	}) : [];
 	const selections = recordedSelections?.length ? recordedSelections.map(row =>
 		replayedSelections.find(replayed => replayed.id === row.id && replayed.observations) ?? row) : replayedSelections;
-	if (!model.total && !selections.length) return undefined;
+	const unvisited = saved?.unvisitedPages ?? [];
+	if (!model.total && !selections.length && !unvisited.length) return undefined;
 	const createText = (text) => (typeof doc?.createTextNode === 'function' ? doc.createTextNode(String(text)) : null);
 	const appendText = (node, text) => { const t = createText(text); if (t != null) node.append(t); else if (text != null && text !== '') node.append(doc.createElement("#text"), text); return node; };
 	const create = (tag, className, text) => {
@@ -144,6 +149,14 @@ export function renderResultsSummary(session, { document: doc = globalThis.docum
 			appendRelatedChecks(entry, selection.checkIds);
 			panel.append(entry);
 		}
+		card.append(panel);
+	}
+	if (unvisited.length) {
+		const panel = create('details', 'rs-selections');
+		panel.append(create('summary', 'rs-label', 'Unvisited pages (' + unvisited.length + ')'));
+		const list = create('ul');
+		for (const page of unvisited) list.append(create('li', '', page.path + ' · ' + page.reason));
+		panel.append(list);
 		card.append(panel);
 	}
 	if (!model.total) return card;
@@ -260,6 +273,26 @@ export function renderResultsSummary(session, { document: doc = globalThis.docum
 			image.alt = `Screenshot: ${check.title}`;
 			image.src = `/api/sessions/${encodeURIComponent(session.id)}/artifacts/${encodeURIComponent(check.screenshot)}`;
 			body.append(image);
+			if (check.headingScreenshot) {
+				const detail = create('a', 'qe-link', 'View heading close-up');
+				detail.href = '/api/sessions/' + encodeURIComponent(session.id) + '/artifacts/' + encodeURIComponent(check.headingScreenshot);
+				detail.target = '_blank';
+				detail.rel = 'noopener';
+				body.append(detail);
+			}
+		}
+		for (const shot of check.additionalScreenshots ?? []) {
+			const row = create('p', 'rs-meta', shot.label + (shot.verified ? ' · Heading verified ' : ' · Heading unverified '));
+			for (const [label, id] of [['View screenshot', shot.artifactId], ['View heading close-up', shot.headingArtifactId]]) {
+				if (!id) continue;
+				const link = create('a', 'qe-link', label);
+				link.href = '/api/sessions/' + encodeURIComponent(session.id) + '/artifacts/' + encodeURIComponent(id);
+				link.target = '_blank';
+				link.rel = 'noopener';
+				appendText(row, ' · ');
+				row.append(link);
+			}
+			body.append(row);
 		}
 		if (check.findings.length) {
 			body.append(create('p', 'rs-label', 'Issues found'));

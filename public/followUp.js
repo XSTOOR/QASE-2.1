@@ -2,9 +2,11 @@
  * "Test these next" follow-up builder for completed QA runs. Pure — no DOM —
  * so the dashboard and the unit tests share one definition.
  *
- * Not-covered items and recommendations from the report become suggested next
- * tests; every suggestion is pre-checked because users hit select-all.
+ * Only suggest tasks that can be sent back to the runner. Manual reviews,
+ * configuration notices and missing expectations stay in the report.
  */
+
+import { modelNotice } from './qaLimitations.js';
 
 /** Collects the follow-up candidates from a finished QA report. */
 export function followUpSuggestions(report) {
@@ -19,7 +21,8 @@ export function followUpSuggestions(report) {
 	const seen = new Set();
 	return items.filter(item => {
 		const key = item.toLowerCase();
-		if (seen.has(key)) return false;
+		if (seen.has(key) || modelNotice(item) || /^manually\b/i.test(item)) return false;
+		if (/^Your journey\b.*\bdid not specify an outcome it can verify\b/i.test(item)) return false;
 		seen.add(key);
 		return true;
 	});

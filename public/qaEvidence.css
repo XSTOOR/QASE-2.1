@@ -40,6 +40,29 @@ body.studio-workspace #qa-start .qe-launch-browser > div { flex: 1 1 190px; min-
 body.studio-workspace #qa-start .qe-launch-browser strong { font-size: 13px; color: var(--text); }
 body.studio-workspace #qa-start .qe-launch-browser p { margin: 4px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
 body.studio-workspace #qa-start .qe-launch-browser .btn { min-height: 40px; white-space: normal; }
+#qa-start.six-view :is(.qa-write-permission, .journey-goal, .qa-recommended, #qa-launch-browser, #qa-edge-channel-field),
+#qa-start.six-view [data-journey-panel="1"] > :not(h2, #qa-six-editor) { display: none !important; }
+#qa-start #qa-six-editor, #qa-start .qa-six-step {
+  min-width: 0;
+  margin: 0 0 14px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+#qa-start .qa-six-step {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 12px;
+}
+#qa-start .qa-six-step .field { min-width: 0; margin: 0; }
+#qa-start .qa-six-step .link-btn { justify-self: start; }
+@media (max-width: 680px) {
+  #qa-start .qa-six-step { grid-template-columns: minmax(0, 1fr); }
+}
+#qa-start #qa-six-editor legend { font-weight: 600; }
+#qa-start #qa-six-help, #qa-start #qa-six-editor p { color: var(--text-secondary); line-height: 1.5; }
+#qa-start.six-view #journey-review-goal { white-space: pre-line; overflow-wrap: anywhere; }
 body.studio-workspace #qa-start .qa-agent-status > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
 body.studio-workspace #qa-start .qa-agent-status > :is(strong, small) { display: block; margin-top: 8px; }
 body.studio-workspace #qa-start .qa-launch-options { border-top: 1px solid var(--border); }

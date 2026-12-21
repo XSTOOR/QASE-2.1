@@ -54,8 +54,8 @@ export async function detectAuth(page) {
 		const text = document.body?.innerText ?? '';
 		const challenge = document.querySelector('iframe[src*=captcha], iframe[src*=turnstile], iframe[src*=hcaptcha], [class*=captcha i], .g-recaptcha') ? 'captcha'
 			: document.querySelector('input[autocomplete=one-time-code]') || /verification code|authenticator code|two-factor|one-time code/i.test(text) ? 'mfa' : undefined;
-		return { password, identifierStep, loginLinks, logout, sso, challenge, loginPath: hintRe.test(location.pathname) };
-	}, { hint: LOGIN_HINT.source, submit: SUBMIT_HINT.source }).catch(() => ({ password: false, identifierStep: false, loginLinks: [], logout: false, sso: [] }));
+		return { inspected: true, password, identifierStep, loginLinks, logout, sso, challenge, loginPath: hintRe.test(location.pathname) };
+	}, { hint: LOGIN_HINT.source, submit: SUBMIT_HINT.source }).catch(() => ({ inspected: false, password: false, identifierStep: false, loginLinks: [], logout: false, sso: [] }));
 }
 
 /** True when the page is a sign-in form of either kind (password or identifier-first). */

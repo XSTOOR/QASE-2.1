@@ -48,7 +48,7 @@ export function planSuites({ pages, signedIn, signedInUrl, start, manifest }) {
 		['offline', [urls[0] ?? start]], ['slow_network', [urls[0] ?? start]], ['memory', [first]], ['storage', [first]],
 		['seo', ok.filter(page => page.auth !== 'signed-in').map(page => page.url).slice(0, 8)],
 		['i18n', urls.slice(0, 4)], ['permissions', urls.slice(0, 2)], ['dark_mode', urls.slice(0, 2)],
-		['search', withFeature('search').slice(0, 4)], ['media', withFeature('media').slice(0, 3)], ['websocket', withFeature('websocket').slice(0, 2)]
+		['search', withFeature('search').slice(0, 4)], ['media', ok.filter(page => page.featuresRaw?.media > 0 && !page.toolEvidence?.media?.tested).map(page => page.url).slice(0, 3)], ['websocket', withFeature('websocket').slice(0, 2)]
 	];
 	if (manifest) plan.push(['pwa', []]);
 	if (signedIn) {

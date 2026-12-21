@@ -28,6 +28,7 @@ test('parallel toggle checks partition the original controls once and reject a c
 			save: async () => 'shot', reload: () => load(page, 6), loaders: false, limit: 6,
 			openPeer: async () => ({ page: peer, reload: () => load(peer, 6) }) });
 		assert.equal(result.tested, 6);
+		assert.equal(Boolean(result.partitioned), !mismatch);
 		assert.equal(result.timingGap, undefined);
 		assert.equal(peer.isClosed(), true);
 		assert.deepEqual(clicks.map(([, text]) => text).sort(), Array.from({ length: 6 }, (_, i) => 'Open ' + i));

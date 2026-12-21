@@ -109,6 +109,36 @@ test('the UI walk leaves initial links to navigation and still exercises menu bu
 	}
 });
 
+test('UI discovery separates homepage reloads and theme changes from a short controlled panel', async t => {
+	let loads = 0;
+	const server = http.createServer((req, res) => {
+		if (req.url !== '/') return res.writeHead(404).end();
+		res.setHeader('Content-Type', 'text/html');
+		res.end(`<header><a href="/">Home</a>
+			<button onclick="document.body.style.backgroundColor='black'; document.querySelector('h1').textContent='Updated'">Toggle theme</button>
+			<button aria-controls="info" onclick="const el=document.getElementById('info'); el.hidden=!el.hidden">Details</button>
+			</header><h1>Page ${++loads}</h1><div id="info" hidden>OK</div>`);
+	});
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	t.after(() => { server.closeAllConnections(); server.close(); });
+	const origin = 'http://127.0.0.1:' + server.address().port;
+	const browser = await createQaBrowser({ session: { targetUrl: origin, engine: 'chromium' },
+		env: { NODE_ENV: 'test', QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1' } });
+	t.after(() => browser.close());
+	const stats = {};
+	const views = await discoverViews({ browser, stats, starts: [origin + '/'], inScope: browser.inScope,
+		deadline: Date.now() + 20000, maxScreens: 1, open: async url => {
+			const opened = await browser.openPage(VIEWPORTS.desktop);
+			await browser.goto(opened.page, url, opened.log);
+			return opened;
+		} });
+	assert.equal(loads, 2);
+	assert.equal(stats.clicks, 3);
+	assert.match(stats.observations[0], /Home.*new document/);
+	assert.match(stats.observations[1], /Toggle theme.*changed page colors/);
+	assert.deepEqual(views.map(view => [view.kind, view.label]), [['panel', 'Details']]);
+});
+
 test('navigation-only requests preserve multi-check plans and unrelated workflows', () => {
 	const session = { mode: 'qa', targetUrl: 'https://fixture.test/', selectedTests: ['navigation', 'forms'], scopeSelection: ['navigation', 'forms'] };
 	assert.equal(navigationRequest(session), undefined);

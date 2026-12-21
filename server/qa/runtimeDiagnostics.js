@@ -358,6 +358,7 @@ export function createRuntimeDiagnostics({ session, projectId = createTenantCont
 	}
 	return {
 		attach, policy, state, issue, enabled,
+		pageExpectations: (config.pageExpectations ?? []).filter(rule => rule.origin === policy.origin),
 		markBlocked(request) { blocked.add(request); const action = activeRequests.get(request); if (action) action.blocked = true; },
 		action(page, options) { return sessions.get(page)?.action(options) ?? options.run(); },
 		async flush() { await Promise.allSettled([...tasks]); },

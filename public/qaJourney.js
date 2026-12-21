@@ -18,7 +18,93 @@ export function qaGoalSelection(goal) {
 	return [...new Set(match.slice(1).filter(Boolean).map(name => name === 'navigation' ? name : 'forms'))].sort();
 }
 
-export function createQaJourney({ document, getState, changed, onBlocked }) {
+export function createSignedJourneyEditor(document, changed) {
+	const $ = id => document.getElementById(id);
+	const toggle = $('qa-six');
+	const editor = $('qa-six-editor');
+	const list = $('qa-six-steps');
+	const add = $('qa-six-add');
+	const login = $('qa-account-login-url');
+	const writes = $('qa-allow-test-writes');
+	const active = () => toggle.checked && !$('qa-six-option').hidden;
+
+	function numberSteps() {
+		Array.from(list.children).forEach((row, index) => {
+			row.querySelector('legend').textContent = 'Link ' + (index + 1);
+			row.querySelector('button').hidden = list.children.length === 1;
+		});
+		add.disabled = list.children.length >= 20;
+	}
+
+	function addStep() {
+		const row = $('qa-six-template').content.firstElementChild.cloneNode(true);
+		row.querySelector('button').addEventListener('click', () => {
+			row.remove();
+			numberSteps();
+			add.focus();
+		});
+		list.append(row);
+		numberSteps();
+		return row;
+	}
+
+	function sync(available) {
+		$('qa-six-option').hidden = !available || $('qa-full-review').checked;
+		if ($('qa-six-option').hidden) toggle.checked = false;
+		const enabled = active();
+		$('qa-test-account').querySelector('legend').textContent = enabled ? 'Test account' : 'Test account (optional)';
+		login.previousElementSibling.textContent = enabled ? 'Sign-in page URL' : 'Sign-in page URL (optional)';
+		$('qa-start').classList.toggle('six-view', enabled);
+		editor.hidden = editor.disabled = !enabled;
+		$('qa-six-help').hidden = !enabled;
+		$('journey-coverage-title').textContent = enabled ? 'Signed-in navigation' : 'Browser and checks';
+		writes.disabled = enabled;
+		for (const field of [login, $('qa-account-username'), $('qa-account-password'), $('qa-account-consent')]) {
+			field.required = enabled;
+		}
+		login.setCustomValidity('');
+		if (enabled && !list.children.length) addStep();
+	}
+
+	toggle.addEventListener('change', () => {
+		sync(true);
+		changed();
+	});
+	add.addEventListener('click', () => addStep().querySelector('input').focus());
+	function plan() {
+		const steps = Array.from(list.children, (row, index) => {
+			const fields = Array.from(row.querySelectorAll('[data-step]'), field => [field.dataset.step, field.value.trim()]);
+			return { id: 'step-' + (index + 1), ...Object.fromEntries(fields) };
+		});
+		return { startHeading: $('qa-six-heading').value.trim(), steps, replay: false };
+	}
+
+	function validate(panel) {
+		if (panel === 0) {
+			const target = new URL(normalizeWebsite($('qa-target-url').value));
+			let problem = '';
+			if (login.value && login.validity.typeMismatch === false) {
+				const url = new URL(login.value);
+				if (url.origin !== target.origin || url.href === target.href || url.username || url.password || url.search || url.hash) {
+					problem = 'Use a separate sign-in page on the same site without a query or fragment.';
+				}
+			}
+			login.setCustomValidity(problem);
+			return $('qa-test-account').querySelector(':invalid')?.reportValidity() ?? true;
+		}
+		const invalid = editor.querySelector('input:invalid, select:invalid');
+		if (invalid && !editor.hidden && !editor.closest('[hidden]')) invalid.reportValidity();
+		return !invalid;
+	}
+	login.addEventListener('input', () => login.setCustomValidity(''));
+	return { active, sync, plan, validate,
+		reset(available) { list.replaceChildren(); sync(available); },
+		views: ['chromium', 'firefox'].flatMap(engine => ['desktop', 'tablet', 'mobile'].map(size => ({ engine, size })))
+	};
+}
+
+export function createQaJourney({ document, getState, changed, onBlocked, signedJourney }) {
+	const sixViews = () => signedJourney?.active() === true;
 	const $ = id => document.getElementById(id);
 	const form = $('qa-form');
 	const target = $('qa-target-url');
@@ -45,7 +131,14 @@ export function createQaJourney({ document, getState, changed, onBlocked }) {
 				target.reportValidity(); target.focus();
 				return;
 			}
-			const blocked = getState().coverageBlocked || getState().blocked;
+			if (sixViews()) {
+				if (!signedJourney.validate(0)) { go(0, false); return; }
+				if (next > 1 && !signedJourney.validate(1)) {
+					if (step === 0) { go(1, false); signedJourney.validate(1); }
+					return;
+				}
+			}
+			const blocked = !sixViews() && (getState().coverageBlocked || getState().blocked);
 			if (next > 1 && blocked) {
 				// #17933: never a silent dead click. The footer hint carries
 				// the reason; onBlocked also surfaces it on the form error
@@ -75,10 +168,12 @@ export function createQaJourney({ document, getState, changed, onBlocked }) {
 	}
 	function sync() {
 		const state = getState();
-		const ready = Boolean(state.config?.ready);
-		const blocked = state.coverageBlocked || state.blocked;
+		const six = sixViews();
+		const ready = six || Boolean(state.config?.ready);
+		const blocked = !six && (state.coverageBlocked || state.blocked);
+		if (step === 0) nextButton.textContent = six ? 'Set journey steps' : 'Customize checks';
 		const normalized = normalizeWebsite(target.value);
-		submit.hidden = step === 1;
+		submit.hidden = step === 1 || (six && step === 0);
 		submit.disabled = Boolean(state.busy || !ready || blocked || !normalized);
 		$('journey-review-url').textContent = normalized || 'Add a website';
 		$('journey-review-checks').textContent = state.checkNames?.join(', ') || `${state.checks} selected`;
@@ -95,7 +190,18 @@ export function createQaJourney({ document, getState, changed, onBlocked }) {
 		const workflow = qaGoalSelection(goal) ? '' : goal;
 		$('journey-review-goal-row').hidden = !workflow;
 		$('journey-review-goal').textContent = workflow;
+		if (six) {
+			const { startHeading, steps } = signedJourney.plan();
+			$('journey-review-checks').textContent = 'Sign-in and navigation · Replay off';
+			$('journey-review-devices').textContent = 'Chromium and Firefox · Desktop 1440 × 900, tablet 820 × 1180, mobile 390 × 844';
+			$('journey-review-model').textContent = 'Browser checks only';
+			$('journey-review-access').textContent = 'Read-only · Six independent sign-ins';
+			$('journey-review-goal-row').hidden = false;
+			$('journey-review-goal').textContent = ['Start at “' + startHeading + '”', ...steps.map((link, i) =>
+				(i + 1) + '. ' + link.section + ' · ' + link.label + ' → ' + link.expected + ' · “' + link.heading + '”')].join('\n');
+		}
 		const reason = state.busy ? 'Creating your run…'
+			: six ? 'Six fresh browser views will run in parallel.'
 			: blocked || (!ready ? 'Qase’s model service is unavailable. Your test setup is preserved.'
 				: step === 1 ? 'One browser configuration will run.'
 				: 'Qase will discover the application and save evidence from executed checks.');
@@ -115,6 +221,12 @@ export function createQaJourney({ document, getState, changed, onBlocked }) {
 	$('qa-goal').addEventListener('input', sync);
 	$('qa-allow-test-writes')?.addEventListener('change', sync);
 	form.addEventListener('submit', event => {
+		if (sixViews() && step === 0) {
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			go(1);
+			return;
+		}
 		if (step === 1) {
 			event.preventDefault();
 			event.stopImmediatePropagation();
@@ -130,7 +242,7 @@ export function createQaJourney({ document, getState, changed, onBlocked }) {
 	}, true);
 	form.addEventListener('invalid', event => {
 		if (event.target.closest('[data-journey-panel="1"]') && step !== 1) go(1, false);
-		else if (event.target === target && step !== 0) go(0, false);
+		else if ((event.target === target || (sixViews() && event.target.closest('#qa-test-account'))) && step !== 0) go(0, false);
 	}, true);
 	return {
 		start() { go(0, false); },

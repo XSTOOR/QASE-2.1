@@ -286,12 +286,22 @@ readable; continuing one starts the engine.
 | `QASE_QA_JEV_CALLS` | 40 | JEV caps |
 | `QASE_QA_REASONER`, `QASE_QA_JEV` | true | Set `false` to disable a model |
 | `QASE_REASONER_MODEL`, `QASE_REASONER_BASE_URL`, `QASE_REASONER_VISION` | Opus / Drytis gateway / true | Reasoner endpoint |
+| `QASE_PLAYER_VISION_MODEL` | unset | Opt in to screenshot heading verification for public player runs. Set to a separate image model such as `z-ai/glm-4.6v` on the approved reasoning gateway. Requires vision and reasoning enabled. |
+| `QASE_PLAYER_VISION_PAGES` | 3 | Consider the first 1–30 eligible public pages in each selected viewport. Screenshot reviews remain subject to the shared model call budget. |
 | `QASE_QA_MAX_ARTIFACTS` | 120 | Screenshots saved per run |
 | `QASE_QA_JOURNEYS` | 3 | User journeys the reasoner may plan |
 | `QASE_QA_MAX_SCENARIOS` | 80 | Upper bound on planned scenarios (all revisions) |
 | `QASE_QA_MAX_REAUTH` | 3 | Re-authentications after session expiry per run |
 
 The QA player defaults to `z-ai/glm-5.2` for final review and reporting. JEV makes execution decisions from browser observations. The player keeps screenshots as run evidence and blocks image inputs on both model calls, including when `QASE_REASONER_VISION` is enabled. GLM-5.2 accepts text input only, and the JEV Decisions interface accepts text decisions.
+
+When the separate screenshot reviewer is configured, the player first checks that it can read a random number and background color. Only then does it send masked viewport images and heading close-ups for final review. The reviewer uses the existing gateway key and shares the reasoning call and token limits. Account runs, login walls and password forms are excluded. Only enable this for approved public content. Form masking cannot remove sensitive information displayed elsewhere on the page.
+
+The reviewer reads the heading in both images and checks visibility. QASE independently locates the close-up by matching text edges in the viewport, then compares its position and size with the browser measurement in CSS pixels. A missing, ambiguous or displaced match requires manual review. The two images must also agree with the browser text. A successful check covers the heading only.
+
+Up to three image pairs run concurrently with finding verification. Each image request allows 2,304 response tokens. Truncation, a timeout or an unusable reply affects that page and leaves later pages eligible within the remaining budget. QASE reserves one shared call for the final report and waits for both reviews before publishing.
+
+Results links the two images to the page check. A visual verification requires an independent transcription, agreement with the measured heading position in the viewport, and a clear visibility result. This check covers heading visibility. The browser still handles layout and interaction checks. Missing evidence or a disagreement leaves a coverage gap. The player never treats an image response alone as a confirmed defect.
 
 ## Testing it
 

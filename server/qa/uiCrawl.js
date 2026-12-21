@@ -88,7 +88,7 @@ function tagPanelControls(labels) {
 }
 
 /** What the screen shows: url, headings, open dialog, and the visible landmark texts. Runs in the page. */
-export function screenSignature() {
+export function screenSignature(controlledId) {
 	const shown = el => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el); return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) > 0.05; };
 	const clean = text => String(text || '').replace(/\s+/g, ' ').trim();
 	const heading = [...document.querySelectorAll('h1, h2, [role=heading]')].filter(shown).map(h => clean(h.innerText)).filter(Boolean).slice(0, 3).join(' · ').slice(0, 160);
@@ -132,7 +132,11 @@ export function screenSignature() {
 		const text = clean(el.getAttribute('aria-label') || el.innerText || el.placeholder).slice(0, 60);
 		if (text.length > 1) dialogMarks.add(el.tagName.toLowerCase() + ':' + text);
 	}
-	return { url: location.href, heading, dialog: dialog ? clean(dialog.getAttribute('aria-label') || dialog.innerText).slice(0, 80) : '', dialogMarks: [...dialogMarks], marks: [...marks], controls: document.querySelectorAll('button, a, input, select, textarea').length };
+	const controlled = controlledId && document.getElementById(controlledId);
+	const style = getComputedStyle(document.body || document.documentElement);
+	return { url: location.href, heading, documentStart: performance.timeOrigin, colors: style.color + ' on ' + style.backgroundColor,
+		controlledVisible: Boolean(controlled && shown(controlled) && controlled.getAttribute('aria-hidden') !== 'true'),
+		dialog: dialog ? clean(dialog.getAttribute('aria-label') || dialog.innerText).slice(0, 80) : '', dialogMarks: [...dialogMarks], marks: [...marks], controls: document.querySelectorAll('button, a, input, select, textarea').length };
 }
 
 /** What appeared on screen between two signatures (new headings first). */
@@ -258,7 +262,7 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 				done.add(`${control.label}|${control.region}`);
 				if (memory && CHROME_REGIONS.has(control.region)) sharedChrome.add(`${control.label}|${control.region}`);
 				await progress(`Exploring "${control.label}" on ${new URL(baseUrl).pathname}`);
-				const before = await page.evaluate(screenSignature).catch(() => undefined);
+				const before = await page.evaluate(screenSignature, control.controls).catch(() => undefined);
 				const target = page.locator(`[data-qase-nav="${control.index}"]`).first();
 				if (!before || !await target.count().catch(() => 0)) continue;
 				await browser.pointAt?.(page, target, control.label);
@@ -271,7 +275,7 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 				await browser.settle(page, { quietMs: 900 }).catch(() => {});
 				// After a navigation the new screen may open with a tour; known pop-ups are cleared anywhere.
 				if (!sameScreen(page.url(), before.url) || (await openOverlays(page)).some(item => knownPopups.has(item.text.slice(0, 50)))) await clear(page);
-				const after = await page.evaluate(screenSignature).catch(() => undefined);
+				const after = await page.evaluate(screenSignature, control.controls).catch(() => undefined);
 				if (!after) { await restore(); continue; }
 				const urlChanged = !sameScreen(after.url, before.url);
 				if (urlChanged && inScope(after.url)) {
@@ -286,11 +290,25 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 					if (!await restore()) break;
 					continue;
 				}
-				const fresh = after.dialog && after.dialog !== before.dialog
+				// A new document or a palette switch can change many animated text
+				// fragments. Keep the actual action without inventing a new panel.
+				const opened = after.controlledVisible && !before.controlledVisible;
+				const newDialog = after.dialog && after.dialog !== before.dialog;
+				if (!urlChanged && !newDialog && !opened) {
+					if (before.url === after.url && before.documentStart !== after.documentStart) {
+						(stats.observations ??= []).push('“' + control.label + '” loaded a new document at the same URL.');
+						continue;
+					}
+					if (/\b(theme|dark mode|light mode|colou?r scheme)\b/i.test(control.label) && before.colors !== after.colors) {
+						(stats.observations ??= []).push('“' + control.label + '” changed page colors from ' + before.colors + ' to ' + after.colors + '.');
+						continue;
+					}
+				}
+				const fresh = newDialog
 					? appeared({ marks: before.dialogMarks }, { marks: after.dialogMarks }) : appeared(before, after);
 				const key = `${baseTemplate}|${control.label}`;
 				// A panel/dialog/menu counts only when something new is on screen.
-				const meaningful = fresh.length >= 2 || Boolean(after.dialog && after.dialog !== before.dialog) || after.marks.some(mark => /^(h\d|\[role=heading\]):/.test(mark) && !before.marks.includes(mark));
+				const meaningful = opened || fresh.length >= 2 || Boolean(newDialog) || after.marks.some(mark => /^(h\d|\[role=heading\]):/.test(mark) && !before.marks.includes(mark));
 				if (!urlChanged && meaningful && !recorded.has(key) && novel(control.label, fresh)) {
 					recorded.add(key);
 					const view = { kind: after.dialog ? 'dialog' : 'panel', url: baseUrl, from: baseUrl, label: control.label, heading: after.dialog || fresh.slice(0, 3).join(' · ').slice(0, 120), appeared: fresh.slice(0, 10) };
@@ -352,7 +370,8 @@ export async function discoverViews({ browser, open, prepare = async () => [], s
 				// Escape, then the same control again (toggles), checked against what had appeared.
 				if (!sameScreen(page.url(), baseUrl)) { await restore(); continue; }
 				const stillOpen = async () => {
-					const now = await page.evaluate(screenSignature).catch(() => undefined);
+					const now = await page.evaluate(screenSignature, control.controls).catch(() => undefined);
+					if (opened) return now?.controlledVisible;
 					if (after.dialog && after.dialog !== before.dialog) return now?.dialog === after.dialog;
 					return Boolean(now && fresh.slice(0, 4).some(text => now.marks.some(mark => mark.endsWith(`:${text}`))));
 				};

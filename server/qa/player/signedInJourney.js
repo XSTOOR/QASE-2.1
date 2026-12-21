@@ -13,6 +13,7 @@ export function validateSignedInJourney(value, { targetUrl, account, views, allo
 		throw new Error('Choose a read-only signed-in journey.');
 	}
 	const { replayFromRunId } = value;
+	if (value.replay === false && replayFromRunId !== undefined) throw new Error('Fresh journeys cannot reuse a previous run.');
 	if (replayFromRunId !== undefined && (typeof replayFromRunId !== 'string'
 		|| !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(replayFromRunId))) {
 		throw new Error('Choose a valid source run for signed-in journey replay.');
@@ -38,6 +39,7 @@ export function validateSignedInJourney(value, { targetUrl, account, views, allo
 		throw new Error('Journey steps must follow links within the signed-in area.');
 	}
 	return { start: base.href, startHeading: start.steps[0].heading, steps: plan.steps,
+		...(value.replay === false ? { replay: false } : {}),
 		...(replayFromRunId ? { replayFromRunId } : {}) };
 }
 

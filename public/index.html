@@ -1594,10 +1594,12 @@
       </label>
       <details class="qa-launch-options">
         <summary>Advanced options</summary>
+        <label id="qa-six-option" class="check" hidden><input type="checkbox" id="qa-six"><span>Run a signed-in journey in six views</span></label>
+        <p id="qa-six-help" hidden>Enter the protected page above and the sign-in URL below. Chromium and Firefox will each sign in at desktop, tablet and mobile sizes. Only the links you specify will be tested.</p>
         <label class="field qa-write-permission"><span><input id="qa-allow-test-writes" type="checkbox"> Allow test data writes</span><small>Use an isolated test account. Qase may submit clearly marked test records, which can persist. Account changes, payments, messages and destructive actions are excluded.</small></label>
         <fieldset class="field qa-test-account" id="qa-test-account">
           <legend>Test account (optional)</legend>
-          <small>Add a test account to include pages behind sign-in. QASE signs in once; the password is stored only in this run's encrypted vault and never reaches a model.</small>
+          <small>Add a test account to include pages behind sign-in. The password is stored only in this run's encrypted vault and never reaches a model.</small>
           <label class="field"><span>Username or email</span><input id="qa-account-username" type="text" autocomplete="off" spellcheck="false"></label>
           <label class="field"><span>Password</span><input id="qa-account-password" type="password" autocomplete="new-password"></label>
           <label class="field"><span>Sign-in page URL (optional)</span><input id="qa-account-login-url" type="url" placeholder="https://example.com/login"></label>
@@ -1607,6 +1609,23 @@
       </section>
       <section class="journey-step" data-journey-panel="1" aria-labelledby="journey-coverage-title" hidden>
       <h2 id="journey-coverage-title" tabindex="-1">Browser and checks</h2>
+      <fieldset id="qa-six-editor" hidden disabled>
+        <legend>Chromium and Firefox</legend>
+        <p>Desktop 1440 × 900 · Tablet 820 × 1180 · Mobile 390 × 844</p>
+        <label class="field"><span>Heading after sign-in</span><input id="qa-six-heading" maxlength="120" required placeholder="Dashboard"></label>
+        <div id="qa-six-steps"></div>
+        <button type="button" id="qa-six-add" class="btn btn-ghost btn-sm">Add link</button>
+      </fieldset>
+      <template id="qa-six-template">
+        <fieldset class="qa-six-step">
+          <legend></legend>
+          <label class="field"><span>Link text</span><input data-step="label" required maxlength="120" placeholder="Orders"></label>
+          <label class="field"><span>Page section</span><select data-step="section"><option value="navigation">Navigation</option><option value="main">Main content</option><option value="header">Header</option><option value="footer">Footer</option></select></label>
+          <label class="field"><span>Expected path</span><input data-step="expected" required pattern="/(?:[A-Za-z0-9_\-]+/)*[A-Za-z0-9_\-]*" title="Use a path such as /orders/ without a domain, query or fragment." placeholder="/orders/" spellcheck="false"></label>
+          <label class="field"><span>Expected heading</span><input data-step="heading" maxlength="120" required placeholder="Your orders"></label>
+          <button type="button" class="link-btn">Remove link</button>
+        </fieldset>
+      </template>
       <details class="qa-agent-status" id="qa-execution-mode-field">
         <summary>Execution settings</summary>
         <input id="qa-execution-mode" type="hidden" name="qaExecutionMode" value="hybrid">

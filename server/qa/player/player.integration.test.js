@@ -82,7 +82,11 @@ test('player: one session tests every page in three views, JEV picks the tools, 
 		const framed = new Set(frames.map(frame => new URL(frame.url).pathname));
 		assert.ok(framed.size >= 3, `the preview followed the pages being tested: ${[...framed].join(', ')}`);
 		assert.equal(typeof record.bridge.getLastFrame, 'function');
-		assert.equal(session.report.summary, 'Simulated executive summary.');
+		const auditedPages = session.hybrid.pages.filter(page => page.toolEvidence?.page_audit?.tested > 0);
+		assert.ok(auditedPages.length >= 4);
+		assert.equal(session.report.coverageGaps, true);
+		assert.ok(session.report.summary.startsWith(`QASE audited ${auditedPages.length} pages across 3 viewports and confirmed ${session.findings.length} findings.`), session.report.summary);
+		assert.match(session.report.summary, /Screenshot interpretation is unavailable/);
 		assert.equal(session.hybrid.architecture, 'player');
 		assert.equal(session.hybrid.views.length, 3, 'desktop, tablet and mobile in one run');
 		assert.ok(session.hybrid.pages.length >= 4, `pages tested: ${session.hybrid.pages.length}`);
@@ -217,11 +221,18 @@ test('player: blog posts that share a layout are fully tested twice, then given 
 	} finally { server.close(); }
 });
 
-test('player: pages past the page limit are a note about scope, not a coverage gap; sitemap.xml is not a page', { timeout: 300_000 }, async () => {
+test('player: selected layouts are measured and pages omitted by the cap appear as gaps, excluding sitemap.xml', { timeout: 300_000 }, async () => {
 	const http = await import('node:http');
 	const page = (title, links = '') => `<!doctype html><html lang="en"><head><title>${title}</title><meta name="viewport" content="width=device-width"></head><body><main><h1>${title}</h1>${links}</main></body></html>`;
 	const sections = ['about', 'pricing', 'careers', 'impact', 'platforms', 'news', 'partners', 'security', 'store', 'contact', 'docs'];
-	const pages = Object.fromEntries([['/', page('Home', `${sections.map(slug => `<a href="/${slug}/">${slug}</a>`).join(' ')} <a href="/sitemap.xml">Sitemap</a>`)], ...sections.map(slug => [`/${slug}/`, page(slug)])]);
+	// A short valid WAV lets the browser prove metadata loading without playback.
+	const wav = Buffer.alloc(844, 128);
+	wav.write('RIFF', 0); wav.writeUInt32LE(836, 4); wav.write('WAVEfmt ', 8);
+	wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+	wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(8000, 28); wav.writeUInt16LE(1, 32);
+	wav.writeUInt16LE(8, 34); wav.write('data', 36); wav.writeUInt32LE(800, 40);
+	const audio = `<audio controls preload="metadata" src="data:audio/wav;base64,${wav.toString('base64')}"></audio>`;
+	const pages = Object.fromEntries([['/', page('Home', `${sections.map(slug => `<a href="/${slug}/">${slug}</a>`).join(' ')} <a href="/sitemap.xml">Sitemap</a> ${audio}`)], ...sections.map(slug => [`/${slug}/`, page(slug)])]);
 	const server = http.createServer((request, response) => {
 		const path = new URL(request.url, 'http://x').pathname;
 		if (path === '/sitemap.xml') { response.writeHead(200, { 'content-type': 'application/xml' }); return response.end('<urlset></urlset>'); }
@@ -232,13 +243,22 @@ test('player: pages past the page limit are a note about scope, not a coverage g
 	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 	const url = `http://127.0.0.1:${server.address().port}/`;
 	try {
-		const { session, runStore, artifactStore } = harness(url, { qaViews: [{ engine: 'chromium', size: 'desktop' }] });
+		const { session, runStore, artifactStore } = harness(url, {
+			selectedTests: ['responsive', 'authentication', 'search', 'media'], scopeSelection: ['desktop-layout', 'mobile-layout']
+		});
 		await runPlayer({ session, runStore, record: {}, env: { ...ENV, QASE_PLAYER_MAX_PAGES: '4', QASE_PLAYER_SUITES: 'false' }, settings: qaModelSettings({}, {}), artifactStore, replay: await tempReplay() });
 		assert.equal(session.status, 'done');
 		assert.ok(!session.hybrid.pages.some(item => /sitemap\.xml/.test(item.url)), 'an XML file is not tested as a page');
-		assert.equal(session.report.coverageGaps, false, JSON.stringify(session.report.notCovered));
-		assert.ok((session.report.notes ?? []).some(line => /more pages than this run tests \(up to 4\)/.test(line)), JSON.stringify(session.report.notes));
-		assert.ok(!(session.report.notCovered ?? []).some(line => /up to 4/.test(line)), 'the page limit is not listed as "not covered"');
+		assert.equal(session.report.coverageGaps, true);
+		assert.equal(session.report.verdict, 'partial');
+		assert.match(session.report.notCovered.join(' '), /4-page plan excluded 8 additional pages/);
+		assert.deepEqual(session.report.qaEngine.selectedCoverage.map(row => row.status), ['Executed', 'No target', 'No target', 'Executed']);
+		assert.equal(session.report.qaEngine.unvisitedPages.length, 8);
+		assert.equal(session.hybrid.pages[0].toolEvidence.media.tested, 2);
+		assert.match(session.hybrid.pages[0].toolEvidence.media.evidence.join(' '), /metadata loaded/);
+		for (const page of session.hybrid.pages) {
+			assert.deepEqual(page.toolEvidence.page_audit.auditedViews.map(view => [view.width, view.height]), [[1440,900],[390,844]]);
+		}
 	} finally { server.close(); }
 });
 
@@ -285,10 +305,12 @@ test('player: a server that refuses the browser (HTTP 403, no sign-in) is a bloc
 	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 	const base = `http://127.0.0.1:${server.address().port}`;
 	try {
-		const blocked = harness(`${base}/`, { qaViews: [{ engine: 'chromium', size: 'desktop' }] });
+		const blocked = harness(`${base}/`, { qaViews: [{ engine: 'chromium', size: 'desktop' }], selectedTests: ['search', 'media'] });
 		await runPlayer({ session: blocked.session, runStore: blocked.runStore, record: {}, env: { ...ENV, QASE_PLAYER_SUITES: 'false' }, settings: qaModelSettings({}, {}), artifactStore: blocked.artifactStore, replay: await tempReplay() });
 		assert.equal(blocked.session.report.verdict, 'blocked', JSON.stringify(blocked.session.report.notCovered));
 		assert.equal(blocked.session.report.coverageGaps, true);
+		assert.doesNotMatch(blocked.session.report.notCovered.join(' '), /matching control was observed/);
+		assert.deepEqual(blocked.session.hybrid.coverage.viewports, []);
 		assert.ok((blocked.session.report.notCovered ?? []).some(line => /refused QASE's browser/.test(line)), JSON.stringify(blocked.session.report.notCovered));
 		assert.equal(blocked.session.hybrid.pages[0].auth, 'refused');
 		assert.deepEqual([].concat(blocked.session.findings?.items ?? blocked.session.findings ?? []).map(item => item.title), [], 'headers of a refusal are not the site\'s headers');

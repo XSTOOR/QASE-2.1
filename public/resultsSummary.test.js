@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resultsSummaryModel } from './resultsSummary.js';
+import { renderResultsSummary, resultsSummaryModel } from './resultsSummary.js';
 
 const run = (overrides = {}) => ({
 	id: 'run-1', status: 'done', report: { verdict: 'fail' },
@@ -14,6 +14,18 @@ const run = (overrides = {}) => ({
 	] } },
 	findings: [{ id: 'f1', title: 'Hero text overlaps the menu', severity: 'high', artifactId: 'a1', scenarioIds: ['page_audit:/'] }],
 	...overrides
+});
+
+test('a heading detail and its screenshot belong to one page check', () => {
+	const session = run({ findings: [], hybrid: { plan: { scenarios: [
+		{ id: 'page-0', unit: 'page', state: 'passed', artifactId: 'viewport', headingArtifactId: 'detail',
+			additionalScreenshots: [{ label: 'Mobile', artifactId: 'phone', headingArtifactId: 'phone-detail' }] }
+	] } } });
+	const model = resultsSummaryModel(session);
+	assert.equal(model.counts.passed, 1);
+	assert.equal(model.checks[0].screenshot, 'viewport');
+	assert.equal(model.checks[0].headingScreenshot, 'detail');
+	assert.equal(model.checks[0].additionalScreenshots[0].headingArtifactId, 'phone-detail');
 });
 
 test('each check gets one result: its persisted verdict survives missing or dismissed findings', () => {
@@ -45,6 +57,22 @@ test('while running, a check with unverified candidates retains its saved state 
 
 test('no plan, no summary', () => {
 	assert.equal(resultsSummaryModel({}).total, 0);
+});
+
+test('a report lists every unvisited path and its reason even if there are no test outcomes', () => {
+	const document = { createElement: tag => ({
+		tag, children: [], setAttribute() {},
+		append(...nodes) { this.children.push(...nodes); }
+	}) };
+	const session = { report: { qaEngine: { unvisitedPages: [
+		{ path: '/about', reason: 'page limit' }, { path: '/pricing', reason: 'time limit' }
+	] } } };
+	const card = renderResultsSummary(session, { document });
+	const panel = card.children.find(node => node.tag === 'details');
+	assert.equal(panel.children[0].textContent, 'Unvisited pages (2)');
+	assert.deepEqual(panel.children[1].children.map(row => row.textContent), [
+		'/about · page limit', '/pricing · time limit'
+	]);
 });
 
 test('recorded Drytis distribution survives a stale live projection and unlinked findings', () => {

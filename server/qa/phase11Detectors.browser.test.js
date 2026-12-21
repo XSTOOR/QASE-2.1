@@ -20,12 +20,18 @@ import { startQaLab } from './fixtureSite.js';
 const ENV = { ...process.env, NODE_ENV: 'test', QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1' };
 
 /** audit one lab page through the real browser layer. */
-async function auditLabPage(lab, browser, path) {
+async function auditLabPage(lab, browser, path, pageExpectations = [], render = false) {
 	const { page, log } = await browser.openPage(VIEWPORTS.desktop);
 	try {
 		await browser.goto(page, lab.url + path.slice(1), log);
+		if (render) await page.evaluate(() => {
+			const total = document.createElement('p');
+			total.id = 'total';
+			total.textContent = 'Widget $9.99';
+			document.querySelector('main').append(total);
+		});
 		const save = async () => ({ artifactId: `ART-${Math.random().toString(16).slice(2, 8)}` });
-		const result = await auditPage(page, { url: page.url(), viewport: VIEWPORTS.desktop.name, touch: false, log, save });
+		const result = await auditPage(page, { url: page.url(), viewport: VIEWPORTS.desktop.name, touch: false, log, save, pageExpectations });
 		return result.candidates.map(item => item.detector);
 	} finally {
 		await page.close().catch(() => {});
@@ -60,8 +66,11 @@ test('scenario 2 — /missing-cart is flagged with snapshot.missing_expected', {
 	const lab = await startQaLab();
 	const browser = await createQaBrowser({ session: { targetUrl: lab.url, engine: 'chromium' }, env: ENV });
 	try {
-		const detectors = await auditLabPage(lab, browser, '/missing-cart');
+		const rule = { id: 'cart-total', origin: new URL(lab.url).origin, page: '/missing-cart', visible: 'main', expectedText: 'Widget $9.99', readySelector: '#continue-payment', timeoutMs: 1000 };
+		const detectors = await auditLabPage(lab, browser, '/missing-cart', [rule]);
 		assert.ok(detectors.includes('snapshot.missing_expected'), `detectors: ${detectors.join(', ')}`);
+		assert.ok(!(await auditLabPage(lab, browser, '/missing-cart')).includes('snapshot.missing_expected'), 'no approved content expectation');
+		assert.ok(!(await auditLabPage(lab, browser, '/missing-cart', [rule], true)).includes('snapshot.missing_expected'), 'visible expected data with an unrelated DOM id');
 	} finally {
 		await browser.close();
 		await lab.close();

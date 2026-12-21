@@ -1,4 +1,5 @@
 'use strict';
+import { qaLimitations } from './qaLimitations.js';
 /**
  * Phase 3.3 (#24829/#24830) — Tool Outcomes, Blockers, Browser Metadata view.
  *
@@ -264,18 +265,8 @@ export const BLOCKER_CATEGORIES = Object.freeze({
 });
 
 export function blockerRows(session, evidence = {}) {
-	const rows = [];
+	const rows = qaLimitations(session).blockers;
 	const state = session?.hybrid ?? {};
-	const limitations = state.limitations ?? session?.report?.qaEngine?.limitations ?? [];
-
-	// AI model unavailable — from the recorded model limitations.
-	for (const item of limitations) {
-		const text = String(item?.message ?? item ?? '');
-		if (!text) continue;
-		if (/model|reasoner|jev|openai|llm|ai/i.test(text) && /unavailable|not (?:be )?(?:available|configured|enabled)|failed|error|disabled|missing/i.test(text)) {
-			rows.push({ category: 'ai_model_unavailable', detail: text.slice(0, 300), checkId: item?.checkId ?? null, evidenceRef: null });
-		}
-	}
 
 	// Unsupported browser — unsupported scenarios + engine fallback notes.
 	for (const scenario of state.plan?.scenarios ?? []) {
@@ -293,15 +284,6 @@ export function blockerRows(session, evidence = {}) {
 			checkId: null,
 			evidenceRef: null
 		});
-	}
-
-	// Permission restriction — geolocation/permission-related limitations and
-	// permission-scenario blockers recorded by the engine.
-	for (const item of limitations) {
-		const text = String(item?.message ?? item ?? '');
-		if (/permission|geolocation|camera|microphone|notification/i.test(text) && /denied|blocked|disabled|not granted|restrict/i.test(text)) {
-			rows.push({ category: 'permission_restriction', detail: text.slice(0, 300), checkId: item?.checkId ?? null, evidenceRef: null });
-		}
 	}
 
 	// Tool execution failure — ERROR check records and failed scenarios.
@@ -501,10 +483,14 @@ function derivePlanSummary(scenarios) {
 
 /** Render the reconciliation card; undefined (renders nothing) without a summary. */
 export function appendPlanReconciliationCard(card, create, session, { findings = [] } = {}) {
-	// Live/persisted runs: hybrid.plan.summary (planSummary via publicQaState).
-	// Finished adaptive reports expose scenarios under report.qaEngine.plan.
-	const summary = session?.hybrid?.plan?.summary
-		?? derivePlanSummary(session?.report?.qaEngine?.plan?.scenarios);
+	// Prefer recorded scenario states so historical summaries with missing counts
+	// agree with the Results table. Some older records only have a summary.
+	const saved = session?.report?.qaEngine?.plan;
+	const live = session?.hybrid?.plan;
+	const plan = Array.isArray(saved?.scenarios) ? saved : live;
+	const summary = Array.isArray(plan?.scenarios)
+		? (derivePlanSummary(plan.scenarios) ?? { total: 0 })
+		: saved?.summary ?? live?.summary;
 	if (!summary) return undefined;
 	const entries = planStateCounts(summary);
 	const total = Number(summary.total ?? 0);

@@ -9,6 +9,7 @@
  *        save, model (app graph), signedIn, isSignInPage(page), origin }
  */
 import { candidate } from './findings.js';
+import { inspectMedia } from './detectors/media.js';
 
 const pathOf = url => { try { const parsed = new URL(url); return `${parsed.pathname}${parsed.search}` || '/'; } catch { return url; } };
 const timeLeft = ctx => Date.now() < ctx.deadline;
@@ -510,23 +511,19 @@ async function i18n(ctx, scenario) {
 async function media(ctx, scenario) {
 	const candidates = [];
 	const evidence = [];
+	let tested = 0;
+	const incomplete = [];
 	for (const url of scenario.targets) {
-		if (!timeLeft(ctx)) break;
+		if (!timeLeft(ctx)) { incomplete.push(pathOf(url) + ': time limit'); continue; }
 		await withPage(ctx, url, {}, async page => {
-			await page.waitForTimeout(1500);
-			const items = await page.evaluate(() => [...document.querySelectorAll('video, audio')].map(el => ({ tag: el.tagName.toLowerCase(), src: (el.currentSrc || el.src || '').slice(0, 200), captions: el.tagName === 'VIDEO' ? [...el.querySelectorAll('track')].some(t => ['captions', 'subtitles'].includes(t.kind)) : true,
-				// A muted autoplaying/looping video, or one with no audio track, is decorative: it has no speech to caption.
-				decorative: el.tagName === 'VIDEO' && ((el.muted && (el.autoplay || el.loop)) || el.audioTracks?.length === 0 || el.mozHasAudio === false || (!el.paused && el.currentTime > 1 && el.webkitAudioDecodedByteCount === 0)), autoplaySound: !el.paused && !el.muted && el.volume > 0, error: el.error?.code }))).catch(() => []);
-			evidence.push(`${pathOf(url)}: ${items.length} media element(s).`);
-			for (const [index, item] of items.entries()) {
-				const base = { url, viewport: ctx.profile.name, category: 'accessibility', selector: `${item.tag}:nth-of-type(${index + 1})` };
-				if (!item.captions && !item.decorative) candidates.push(candidate({ ...base, detector: 'media.no_captions', severity: 'medium', confidence: 0.75, title: 'Video has no captions', actual: `${item.src || 'A video'} has no captions or subtitles track.`, expected: 'Videos with speech have captions (WCAG 1.2.2).', steps: [`Open ${url}`], data: { key: item.src || `${url}|${index}` } }));
-				if (item.autoplaySound) candidates.push(candidate({ ...base, detector: 'media.autoplay_sound', severity: 'medium', confidence: 0.75, title: 'Media autoplays with sound', actual: `${item.src || 'Media'} started playing with sound on load.`, expected: 'No sound plays without a user action (WCAG 1.4.2).', steps: [`Open ${url}`], data: { key: item.src || `${url}|${index}` } }));
-				if (item.error) candidates.push(candidate({ ...base, category: 'functional', detector: 'media.load_error', severity: 'medium', confidence: 0.8, title: 'Media fails to load', actual: `${item.src} failed with MediaError code ${item.error}.`, expected: 'Media loads and plays.', steps: [`Open ${url}`], data: { key: item.src } }));
-			}
+			const result = await inspectMedia(page, { url, viewport: ctx.profile.name });
+			candidates.push(...result.candidates);
+			tested += result.tested;
+			evidence.push(...result.evidence);
+			if (result.inconclusive || !result.observed) incomplete.push(pathOf(url) + ': ' + (result.inconclusive || 'No media element observed.'));
 		});
 	}
-	return { candidates, tested: scenario.targets.length, evidence };
+	return { candidates, tested, evidence, inconclusive: incomplete.length ? incomplete.join('; ') : undefined };
 }
 
 const PERMISSION_PROBE = `(() => {

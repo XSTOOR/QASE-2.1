@@ -28,6 +28,7 @@ import { appendSafariDefectQueueCard } from './safariDefectLadderView.js';
 import { safariBrowserMetadata } from './safariRunProvenance.js';
 import { appendToolOutcomesCard, appendBlockersCard, appendBrowserMetadataCard, appendPlanReconciliationCard } from './toolOutcomesView.js';
 import { renderResultsSummary } from './resultsSummary.js';
+import { qaLimitations } from './qaLimitations.js';
 
 export const isQaEvidenceRun = session => session?.mode === 'qa' && session.hybrid?.version === 2;
 
@@ -831,7 +832,7 @@ function present(root, session, evidence, { api, live, error, retry, onFinding, 
 	}
 
 	// Limitations: everything that was not tested, and why.
-	const limitations = session.report?.notCovered?.length ? session.report.notCovered : (state.limitations ?? []).map(item => item.message);
+	const { limitations } = qaLimitations(session);
 	if (limitations.length) {
 		const card = create('section', 'qe-card');
 		card.append(create('h3', '', 'Limitations'));
@@ -846,9 +847,14 @@ function present(root, session, evidence, { api, live, error, retry, onFinding, 
 	if (models) {
 		const card = details('Models used');
 		const list = create('ul', 'qe-list');
-		const reasoner = models.reasoner ?? {}, jev = models.jev ?? {};
-		list.append(create('li', '', `Reasoning model ${reasoner.model ?? ''}: ${reasoner.enabled === false ? 'not configured' : `${reasoner.calls ?? 0} calls${reasoner.failures ? `, ${reasoner.failures} failed` : ''}`}`));
-		list.append(create('li', '', `JEV ${jev.model ?? ''}: ${jev.enabled === false ? 'not configured' : `${jev.calls ?? 0} verification calls${jev.failures ? `, ${jev.failures} failed` : ''}`}`));
+		const entries = [['Reasoning model', models.reasoner], ['JEV', models.jev]];
+		if (models.vision) entries.push(['Screenshot reviewer', models.vision]);
+		for (const [label, model] of entries) {
+			const calls = model?.calls ?? 0;
+			const usage = model?.enabled === false ? 'not configured'
+				: `${calls} ${calls === 1 ? 'call' : 'calls'}${model?.failures ? `, ${model.failures} failed` : ''}`;
+			list.append(create('li', '', `${label} ${model?.model ?? ''}: ${usage}`));
+		}
 		card.append(list);
 		workspace.append(card);
 	}
@@ -1016,7 +1022,7 @@ function presentPlan(root, session, { error, retry, onFindings }) {
 	if (coverageView) plan.append(coverageView);
 
 	// What could not be covered, as soon as it is known.
-	const gaps = (session.report?.notCovered?.length ? session.report.notCovered : (state.limitations ?? []).map(item => item.message));
+	const { gaps } = qaLimitations(session);
 	if (gaps.length) {
 		const callout = create('section', 'qp-gaps');
 		callout.append(create('h3', '', `Not covered (${gaps.length})`));
@@ -1208,6 +1214,7 @@ export function createQaEvidenceWorkspace({ api, plan, report, ...actions }) {
 			// Dec-15 (#24838): the plan summary joins the signature so a
 			// scenario changing state re-renders the reconciliation strip.
 			(() => { const s = session.hybrid?.plan?.summary ?? session.report?.qaEngine?.plan?.summary; return s ? JSON.stringify(s) : ''; })(),
+			session.report?.notCovered, session.report?.qaEngine?.limitations, session.report?.qaEngine?.models ?? session.hybrid?.models,
 			(evidence?.findings ?? session.findings ?? []).map(finding => [finding.id, finding.engine, finding.severity, finding.status, finding.artifactId, finding.url]).map(String),
 			// Phase XB4 (#23156): filter state is signature-irrelevant on
 			// purpose — filters mutate filterState and call rerender()

@@ -253,6 +253,29 @@ test('blocker rows cover all seven categories from a recorded blocked run', () =
 	}
 });
 
+test('an unavailable feature or failed page action does not imply a model outage', () => {
+	const limitations = [
+		'Screenshot interpretation is unavailable. JEV Decisions uses text inputs only. GLM-5.2 accepts text only.',
+		'Screenshot interpretation is unavailable. Image input has not been verified for the configured reasoning model.',
+		'Email validation failed.', 'JEV selected a link that failed to load.',
+		'JEV decisions were unavailable (JEV action budget reached).',
+		'JEV decisions were unavailable (QASE_QA_JEV_TRIAGE_RESERVE (2) covers the whole JEV call budget).'
+	];
+	assert.deepEqual(blockerRows({ hybrid: { limitations } }), []);
+});
+
+test('a later model failure is still reported once per check after successful calls', () => {
+	const message = 'JEV decisions were unavailable (HTTP 503). Applicable deterministic tools continued.';
+	const hybrid = { models: { jev: { calls: 5, failures: 1 } }, limitations: [
+		{ checkId: 'a', message }, { checkId: 'a', message }, { checkId: 'b', message },
+		'The reasoning model (the brain) was unavailable, so JEV tested without screen reviews.',
+		'AI journeys were skipped: no reasoning model is configured.'
+	] };
+	const rows = blockerRows({ hybrid });
+	assert.deepEqual(rows.map(row => row.checkId), ['a', 'b', null, null]);
+	assert.ok(rows.every(row => row.category === 'ai_model_unavailable'));
+});
+
 test('blocked page control derives from the recorded popup reason', () => {
 	const rows = blockerRows(blockedRun, { findings: blockedRun.findings });
 	const bpc = rows.find(r => r.category === 'blocked_page_control');
@@ -342,6 +365,23 @@ test('reconciliation sums and unaccounted line', () => {
 	const complete = new El('section');
 	appendPlanReconciliationCard(complete, makeCreate(), { hybrid: { plan: { summary: { total: 5, passed: 5 } } } }, { findings: [] });
 	assert.ok(/All 5 planned scenarios/.test(collectText(complete).join(' ')));
+});
+
+test('player reconciliation uses recorded outcomes when the stored count omits an inconclusive check', () => {
+	const recorded = [
+		{ id: 'page-0', state: 'passed' },
+		{ id: 'journey-0', state: 'inconclusive' }
+	];
+	const card = new El('section');
+	appendPlanReconciliationCard(card, makeCreate(), {
+		hybrid: { plan: { summary: { total: 2, passed: 1 } } },
+		report: { qaEngine: { plan: { scenarios: recorded } } }
+	});
+	const text = collectText(card).join(' ');
+	assert.match(text, /1 Passed/);
+	assert.match(text, /1 Inconclusive/);
+	assert.match(text, /All 2 planned scenarios reached a recorded state/);
+	assert.doesNotMatch(text, /unaccounted/);
 });
 
 test('reconciliation renders nothing without a plan summary', () => {

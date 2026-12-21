@@ -26,6 +26,8 @@ import { contextOptionsFor } from '../../deviceProfiles.js';
 import { candidate, severityRank } from '../findings.js';
 import { triage } from '../triage.js';
 import { buildReport, refineWithReasoner } from '../report.js';
+import { selectedCoverage } from '../../../public/qaSelectedCoverage.js';
+import { planSummary } from '../planner.js';
 import { signIn, hasLoginForm, detectAuth, isSignInPage } from '../signin.js';
 import { accountQuestion, waitForAccount } from '../accountQuestion.js';
 import { UNTRUSTED_CONTENT_RULE } from '../../untrustedContent.js';
@@ -33,15 +35,17 @@ import { explore } from '../explorer.js';
 import { requestedWorkflow, workflowInstructions, savesData } from '../workflow.js';
 import { journeyHeading, observeJourneyOutcome, playerJourneyRequest } from './workflowEvidence.js';
 import { createPlayerModels, playerModelSettings } from './models.js';
+import { captureReview, reviewScreenshots, visionChallenge } from './screenshotReview.js';
 import { observePage, describeFeatures, templateGroup } from './observe.js';
 import { chooseTools, prioritizeSignInPages } from './decide.js';
 import { observedJourneys, followObservedJourney } from './observedJourneys.js';
 import { executeSignedInJourney } from './signedInJourney.js';
 import { clearBlockers } from './blockers.js';
-import { PAGE_TOOLS, SITE_TOOLS } from './tools.js';
+import { PAGE_TOOLS, SITE_TOOLS, selectedMedia } from './tools.js';
 import { createReplayStore, settingsKey } from './replay.js';
 import { offlineFallout, polishFindings, compareWithPrevious, identityOf } from './polish.js';
 import { planSuites, runSuites, graphAdapter, suiteTargetsText } from './suites.js';
+import { readDiagnosticConfig } from '../runtimePolicy.js';
 import { routeTemplate } from '../uiCrawl.js';
 
 export const PLAYER_VERSION = 2; // same public shape as the QA engine (session.hybrid.version 2)
@@ -60,7 +64,7 @@ const STAGES = [
 // Tools that change the page (clicks, typing) run last, after everything that only reads it.
 // A page with the same layout as two fully tested siblings: the audit only.
 const LIGHT_TOOLS = ['page_audit'];
-const TOOL_ORDER = ['page_audit', 'ui_walk', 'navigation', 'idle_dom', 'reduced_motion', 'forms', 'hover_menus', 'interactions'];
+const TOOL_ORDER = ['page_audit', 'media', 'ui_walk', 'navigation', 'idle_dom', 'reduced_motion', 'forms', 'hover_menus', 'interactions'];
 const SKIP_LINK = /\/(log-?out|sign-?out|logoff|delete|remove|unsubscribe|cancel)(\/|$|\?)|[?&](logout|delete|action=delete)/i;
 const ASSET = /\.(pdf|zip|png|jpe?g|gif|svg|webp|avif|ico|mp4|mp3|webm|docx?|xlsx?|pptx?|csv|dmg|exe|apk|xml|json|txt|rss|atom|ics|gz|css|js|map|woff2?)(\?|$)/i;
 const DEFAULT_FIX = {
@@ -71,7 +75,7 @@ const DEFAULT_FIX = {
 	functional: 'Reproduce with the steps, fix the cause, and add a regression test.'
 };
 
-const TOOL_LABEL = Object.fromEntries([...PAGE_TOOLS, ...SITE_TOOLS].map(tool => [tool.id, tool.label]));
+const TOOL_LABEL = Object.fromEntries([...PAGE_TOOLS, selectedMedia, ...SITE_TOOLS].map(tool => [tool.id, tool.label]));
 /** Checks that measure overlap from the page's boxes, not from a picture. */
 const MEASURED_OVERLAP = /^page\.(text_overlap|text_obscured|control_obscured|text_clipped|text_overflow_box|horizontal_overflow)$/;
 const MEASURED_CLIP = /^(page\.(text_clipped|text_overflow_box|horizontal_overflow)|motion\.opens_offscreen)$/;
@@ -86,6 +90,18 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const pathOf = url => { try { const u = new URL(url); return `${u.pathname}${u.search}` || '/'; } catch { return url; } };
 const positive = (value, fallback, max) => { const n = Math.round(Number(value)); return Number.isFinite(n) && n > 0 ? Math.min(n, max) : fallback; };
 
+export function pageStartBudget(budgetMs, { suites, maxPages }, startedPages, viewCount = 1) {
+	// When suites are disabled the final planned page can use part of their
+	// reserve. For parallel layouts, leave at least 60s or 20% for the
+	// remaining work. Small budgets keep the original 30% reserve.
+	const lastPage = startedPages > 0 && startedPages + 1 === maxPages;
+	const normal = Math.round(budgetMs * 0.6);
+	if (suites || !lastPage) return normal;
+	const extra = Math.min(30_000, Math.round(budgetMs * 0.1));
+	const additional = viewCount > 1 ? Math.max(0, Math.min(extra, budgetMs - normal - extra - 60_000)) : 0;
+	return normal + extra + additional;
+}
+
 export function playerOptions(env = process.env) {
 	return {
 		budgetMs: positive(env.QASE_QA_MAX_MINUTES, 15, 120) * 60_000,
@@ -94,6 +110,7 @@ export function playerOptions(env = process.env) {
 		toolLimitMs: positive(env.QASE_PLAYER_TOOL_SECONDS, 150, 900) * 1000,
 		pageLimitMs: positive(env.QASE_PLAYER_PAGE_SECONDS, 300, 1800) * 1000,
 		maxPages: positive(env.QASE_PLAYER_MAX_PAGES, 30, 300),
+		visualPages: positive(env.QASE_PLAYER_VISION_PAGES, 3, 30),
 		// Pages tested at the same time; each opens one tab per selected view.
 		// Each page opens one tab per view: 3 at a time on a machine with 8+ cores, 1 on a small server.
 		parallel: positive(env.QASE_PLAYER_PARALLEL, (() => { const cores = os.availableParallelism?.() ?? os.cpus().length; return cores >= 8 ? 3 : cores >= 4 ? 2 : 1; })(), 6),
@@ -107,8 +124,8 @@ export function playerOptions(env = process.env) {
 
 /**
  * The browsers and devices to test, as views. session.qaViews (from the launcher)
- * is a list of { engine, device }; without it the run's own browser is tested at
- * its own device size plus tablet and mobile.
+ * is authoritative. Otherwise keep the launcher's device and add the
+ * complementary layout size only when responsive coverage requests it.
  */
 export function resolveViews(session) {
 	const primary = { ...primaryProfile(session) };
@@ -119,7 +136,7 @@ export function resolveViews(session) {
 		const key = `${engineId}:${profile.viewport.width}x${profile.viewport.height}:${profile.hasTouch ? 't' : 'p'}`;
 		if (seen.has(key) || views.length >= 8) return;
 		seen.add(key);
-		const browserName = { chromium: 'Chrome', firefox: 'Firefox', webkit: 'Safari', msedge: 'Edge' }[engineId] ?? engineId;
+		const browserName = { chromium: session.hybrid?.approvedSignedInJourney ? 'Chromium' : 'Chrome', firefox: 'Firefox', webkit: 'Safari', msedge: 'Edge' }[engineId] ?? engineId;
 		views.push({ key, engine: engineId, profile, name: views.length ? `${profile.name}-${views.length}` : profile.name, label: `${browserName} · ${profile.label}` });
 	};
 	const requested = Array.isArray(session.qaViews) ? session.qaViews : [];
@@ -135,9 +152,17 @@ export function resolveViews(session) {
 		}
 		return views;
 	}
-	// Default: the run's browser at its own size, plus tablet and mobile (a device run adds desktop).
 	add(engine, primary);
-	if (!session.environmentSnapshot) {
+	const scope = session.scopeSelection;
+	const tests = session.selectedTests;
+	if (scope?.length || tests?.length) {
+		if (tests?.length && !tests.includes('responsive')) return views;
+		const desktop = scope?.includes('desktop-layout');
+		const mobile = scope?.includes('mobile-layout');
+		const responsive = tests?.includes('responsive') && !desktop && !mobile;
+		if (primary.isMobile && (desktop || responsive)) add(engine, VIEWPORTS.desktop);
+		if (!primary.isMobile && (mobile || responsive)) add(engine, VIEWPORTS.mobile);
+	} else if (!session.environmentSnapshot) {
 		if (!primary.hasTouch) { add(engine, { ...VIEWPORTS.tablet }); add(engine, { ...VIEWPORTS.mobile }); }
 		else add(engine, { ...VIEWPORTS.desktop });
 	}
@@ -178,9 +203,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	let pausedMs = 0;
 	let budgetMs = options.budgetMs; // grows with the number of views once they are known (below)
 	const deadline = () => started + budgetMs + pausedMs;
-	// Pages share the run with journeys, suites, site checks and verification: they get at most 60% of
-	// it, so every kind of test runs on every site, large or small.
-	const pagesDeadline = () => started + Math.round(budgetMs * 0.6) + pausedMs;
+	const pagesDeadline = () => started + pageStartBudget(budgetMs, options, state.pages.length, views.length) + pausedMs;
 	const stopped = () => Boolean(signal?.aborted || record?.userStopRequested);
 	const host = (() => { try { return new URL(session.targetUrl).host; } catch { return 'site'; } })();
 	const origin = (() => { try { return new URL(session.targetUrl).origin; } catch { return ''; } })();
@@ -189,7 +212,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		if (!bytes || artifacts >= 150) return undefined;
 		try {
 			artifacts++;
-			return artifactStore.save(session, { type: 'screenshot', fileName: 'evidence.jpg', bytes, label: String(text).slice(0, 200), checkId }).artifactId;
+			return artifactStore.save(session, { type: 'screenshot', fileName: bytes[0] === 0x89 ? 'evidence.png' : 'evidence.jpg', bytes, label: String(text).slice(0, 200), checkId }).artifactId;
 		} catch { return undefined; }
 	};
 	// A note says how the run went without anything being left untested ("the click-through stopped
@@ -233,7 +256,9 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	const usage = [];
 	const modelCalls = [];
 	const outageNotes = [];
-	const { execution: models, beginFinalReview } = createPlayerModels({ sessionId: session.id, phase: () => state.phase, trace: modelCalls,
+	const shots = [];
+	let challenge;
+	const { execution: models, beginFinalReview, vision } = createPlayerModels({ sessionId: session.id, phase: () => state.phase, trace: modelCalls,
 		settings, state: state.models, fetchImpl: modelFetch, onUsage: entry => usage.push(entry), log: line => console.warn(`[qa-player] ${line}`),
 		onOutage: ({ role, down, error }) => {
 			const name = role === 'jev' ? 'JEV' : 'The reasoning model';
@@ -262,6 +287,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	const queued = new Set();
 	const allLinks = new Map();
 	const candidates = state.candidates;
+	const pageReviews = new Map();
 	const blocked = { writes: 0, offsite: 0, samples: [] };
 	const noteBlocked = event => {
 		if (event.kind === 'write_blocked') {
@@ -335,12 +361,11 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		const identity = checkRuntimeIdentity(session.environmentSnapshot, session.runtimeFacts);
 		// With a browser × screen choice the views are the device; the catalogue's device check does not apply.
 		if (!identity.ok && !(session.qaViews?.length)) limitation('open', identity.note);
-		state.coverage.viewports = active.map(view => view.label);
-		state.coverage.viewportNames = active.map(view => view.name);
 		state.coverage.engine = [...browsers.values()].map(instance => `${instance.engine} ${instance.version}`).join(', ');
 		state.views = active.map(view => ({ key: view.key, label: view.label, engine: view.engine, viewport: view.profile.viewport }));
 		const fetchGuarded = primaryBrowser.guardedFetch(fetchImpl);
-		limitation('open', `Screenshot interpretation is unavailable. JEV Decisions uses text inputs only. ${models.screenshotReviewReason} Browser measurements and screenshot evidence are still collected.`, settings.reasoner.enabled && settings.reasoner.vision);
+		if (!vision) limitation('open', `Screenshot interpretation is unavailable. JEV Decisions uses text inputs only. ${models.screenshotReviewReason} Browser measurements and screenshot evidence are still collected.`, settings.reasoner.enabled && settings.reasoner.vision);
+		else if (!session.qaAuth?.authorized) challenge = await visionChallenge(primaryBrowser, views[0].profile).catch(() => undefined);
 
 		const focus = ownerFocus(session);
 		enqueue(session.targetUrl);
@@ -395,7 +420,10 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		progressActivity = randomUUID();
 		try { await runStore.addActivity(session, { id: progressActivity, type: 'tool', toolName: 'qa_player', status: 'running', label: 'Testing pages' }); } catch { /* best effort */ }
 		const replaySettings = settingsKey({ views: active, signedIn: state.signedIn });
-		const shared = { checkedNav: new Set(), checkedOnce: new Set(), seenControls: {}, uiMemory: {}, leakBudget: { left: 6 }, enqueue: url => enqueue(url), testedTemplates: () => new Set([...queued].map(routeTemplate)) };
+		let pageExpectations = [];
+		try { pageExpectations = readDiagnosticConfig(env.QASE_QA_RUNTIME_DIAGNOSTICS).pageExpectations ?? []; }
+		catch { if (env.QASE_QA_RUNTIME_DIAGNOSTICS?.includes('pageExpectations')) limitation('pages', 'Configured page expectations could not be read.', true); }
+		const shared = { checkedNav: new Set(), checkedOnce: new Set(), seenControls: {}, uiMemory: {}, leakBudget: { left: 6 }, enqueue: url => enqueue(url), testedTemplates: () => new Set([...queued].map(routeTemplate)), pageExpectations };
 
 		// Lanes: each parallel page slot gets its own browser per engine. Headless Chrome draws every
 		// screenshot in one GPU process per browser; with one browser, parallel pages queued behind it
@@ -429,23 +457,29 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			state.pages.push(pageRecord);
 			void syncTodos().then(() => persist()); // the page shows as running right away
 			const openView = async view => {
+				let openedPage;
 				try {
 					const { page, log } = await view.browser.openPage(view.profile);
+					openedPage = page;
 					const response = await view.browser.goto(page, url, log, { quietMs: 1500 });
 					return { ...view, page, log, status: response?.status?.() ?? log.mainResponse?.status };
-				} catch (error) { return { ...view, error: String(error?.message ?? error).split('\n')[0].slice(0, 200) }; }
+				} catch (error) {
+					await openedPage?.close().catch(() => {});
+					return { ...view, error: String(error?.message ?? error).split('\n')[0].slice(0, 200) };
+				}
 			};
-			// The first view opens first. A page that shares its layout with two fully tested
-			// siblings (/blog/post-3 after post-1 and post-2) gets a light pass in that view only.
-			const opened = [await openView(active[0])];
+			// Only defer secondary views when template sampling could omit them.
 			const group = templateGroup(url);
+			const inspectTemplate = group && (templates.get(group)?.full ?? 0) >= 2;
+			const deferViews = inspectTemplate && !session.selectedTests?.includes('responsive') && !session.qaViews?.length;
+			const opened = await Promise.all((deferViews ? active.slice(0, 1) : active).map(openView));
 			let lightOf;
-			if (group && opened[0].page && (templates.get(group)?.full ?? 0) >= 2) {
+			if (inspectTemplate && opened[0].page) {
 				await clearBlockers(opened[0].page).catch(() => undefined);
 				const peek = await observePage(opened[0].page, { log: opened[0].log, inScope: opened[0].browser.inScope, origin }).catch(() => undefined);
 				if (peek && templates.get(group).layouts.has(peek.layout)) lightOf = templates.get(group);
 			}
-			if (!lightOf) opened.push(...await Promise.all(active.slice(1).map(openView)));
+			if (deferViews && !lightOf) opened.push(...await Promise.all(active.slice(1).map(openView)));
 			const ready = opened.filter(view => view.page && !view.error);
 			const closeAll = () => Promise.all(opened.map(view => view.page?.close().catch(() => {})));
 			try {
@@ -460,12 +494,12 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					pageRecord.state = 'failed';
 					pageRecord.unopened = true;
 					pageRecord.note = opened[0]?.error ?? 'The page could not be opened.';
-					if (url === session.targetUrl) limitation('pages', `${url} could not be opened: ${pageRecord.note}`, true);
+					limitation('pages', `${pathOf(url)} could not be opened in ${opened.map(view => view.label).join(', ')}: ${pageRecord.note}`, true);
 					return;
 				}
 				loaded = true;
 				if (!mainResponse && primary.log.mainResponse) { mainResponse = primary.log.mainResponse; cookies = await primary.page.context().cookies().catch(() => []); }
-				for (const view of opened.filter(item => item.error)) limitation('pages', `${pathOf(url)} could not be opened in ${view.label}: ${view.error}`);
+				for (const view of opened.filter(item => item.error)) limitation('pages', `${pathOf(url)} could not be opened in ${view.label}: ${view.error}`, true);
 				// Pop-ups first: closed, or given a sample value; a page still blocked says so.
 				const cleared = await Promise.all(ready.map(view => clearBlockers(view.page)));
 				const notes = cleared.flatMap(item => [...item.dismissed, ...item.filled]);
@@ -481,9 +515,22 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				pageRecord.heading = obs.headings[0] ?? obs.title;
 				pageRecord.auth = state.signedIn ? 'signed-in' : 'public';
 				pageRecord.login = Boolean(obs.features.passwordFields);
+				if (session.selectedTests?.includes('authentication')) {
+					const authViews = await Promise.all(ready.map(view => detectAuth(view.page)));
+					const auth = authViews[ready.indexOf(primary)];
+					pageRecord.authInspection = {
+						inspected: authViews.every(result => result.inspected) && ready.length === opened.length && obs.status >= 200 && obs.status < 400 && !stillBlocked,
+						detected: authViews.some(result => result.password || result.identifierStep || result.loginLinks.length || result.sso.length || result.logout),
+						loginEntries: [...new Set(authViews.flatMap(result => result.loginLinks).flatMap(href => {
+							try { const entry = new URL(href); return ['http:', 'https:'].includes(entry.protocol) ? [entry.origin + entry.pathname] : []; }
+							catch { return []; }
+						}))]
+					};
+					pageRecord.login ||= auth.identifierStep;
+				}
 				if (obs.features.manifest) state.manifest = true;
 				// Unauthenticated visit to a sign-in wall: ask for an account once.
-				if (!state.signedIn && !askedForAccount && options.askForCredentials && !session.qaAuth?.authorized && (obs.features.passwordFields || await hasLoginForm(primary.page).catch(() => false))) {
+				if (!state.signedIn && !askedForAccount && options.askForCredentials && !session.qaAuth?.authorized && (pageRecord.login || await hasLoginForm(primary.page).catch(() => false))) {
 					state.loginWall = true;
 					// Only this page's slot waits for the answer; other pages keep testing.
 					await askForAccount().catch(error => limitation('signin', `The sign-in question failed: ${String(error?.message ?? error).slice(0, 120)}`));
@@ -553,6 +600,20 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 						steps: [`Open ${url}`], data: { key: String(obs.status) } }));
 				}
 				const errorPage = obs.status >= 500;
+				if (vision && challenge && !stopped() && !errorPage && !state.signedIn && !session.qaAuth?.authorized && !state.loginWall) {
+					const index = state.pages.indexOf(pageRecord);
+					if (index < options.visualPages) {
+						const captures = await Promise.all(ready.map(async view => {
+							if (view.status >= 400 || view.page.url() !== primary.page.url()) return;
+							const record = view === primary ? pageRecord : { auth: pageRecord.auth, login: pageRecord.login };
+							if (view !== primary && await isSignInPage(view.page).catch(() => true)) return;
+							const shot = await captureReview({ page: view.page, record, origin, checkId: 'page-' + index, save }).catch(() => undefined);
+							if (shot && view !== primary) (pageRecord.secondaryReviews ??= []).push({ label: view.label, record });
+							return shot;
+						}));
+						shots.push(...captures.filter(Boolean));
+					}
+				}
 				const context = { views: ready, primary, models, signedIn: state.signedIn, uiWalkDone: uiWalk.barren >= 3 };
 				const choice = errorPage
 					? { run: [], skipped: [], by: 'error page' }
@@ -566,6 +627,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					pageRecord.sampled = { like: lightOf.examples.slice(0, 2) };
 					state.coverage.sampled = (state.coverage.sampled ?? 0) + 1;
 				}
+				if (!errorPage && session.selectedTests?.includes('media')) choice.run.push(selectedMedia);
 				const tools = [...choice.run].sort((a, b) => TOOL_ORDER.indexOf(a.id) - TOOL_ORDER.indexOf(b.id));
 				pageRecord.skipped = choice.skipped.map(item => item.tool.id);
 				const found = [];
@@ -574,6 +636,8 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				// together at most pageLimitMs (300 s) (never under 20 s). A check that runs over is stopped and
 				// noted; the page's other checks and the rest of the run go on.
 				const pageEnds = Date.now() + options.pageLimitMs;
+				const publicReadOnly = !state.allowWrites && !state.signedIn && !session.qaAuth?.authorized && !state.loginWall
+					&& pageRecord.auth === 'public' && !pageRecord.login && !errorPage;
 				const runTool = async tool => {
 					if (stopped()) return;
 					await progress(`${pathOf(url)}: ${tool.label}`);
@@ -582,12 +646,23 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					let timer;
 					try {
 						const result = await Promise.race([
-							tool.run({ url, obs, views: ready, primary, browser: primaryBrowser, models, save, signal, fetchImpl: fetchGuarded, deadline: Math.min(deadline(), toolStarted + limitMs), signedIn: state.signedIn, ...shared }),
+							tool.run({ url, obs, views: ready, primary, browser: primaryBrowser, models, save, signal, fetchImpl: fetchGuarded, deadline: Math.min(deadline(), toolStarted + limitMs), signedIn: state.signedIn,
+								publicReadOnly, ...shared }),
 							new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('timed out'), { timedOut: true })), limitMs); })
 						]);
 						for (const item of result.candidates ?? []) found.push(item);
 						pageRecord.tools.push(tool.id);
-						(pageRecord.toolEvidence ??= {})[tool.id] = { tested: result.tested ?? 0, evidence: (result.evidence ?? []).slice(0, 12) };
+						(pageRecord.toolEvidence ??= {})[tool.id] = { tested: result.tested ?? 0,
+							evidence: tool.id === 'interactions' ? result.evidence ?? [] : (result.evidence ?? []).slice(0, 12),
+								...(tool.id === 'media' ? { observed: result.observed } : {}),
+							...(result.auditedViews ? { auditedViews: result.auditedViews } : {}),
+							...(result.inconclusive ? { inconclusive: result.inconclusive } : {}) };
+						if (tool.id === 'page_audit') {
+							const keys = new Set(state.pages.flatMap(page => page.toolEvidence?.page_audit?.auditedViews?.map(view => view.key) ?? []));
+							const audited = activeViews.filter(view => keys.has(view.key));
+							state.coverage.viewports = audited.map(view => view.label);
+							state.coverage.viewportNames = audited.map(view => view.name);
+						}
 						if (result.inconclusive) limitation('pages', `${tool.label} on ${pathOf(url)}: ${result.inconclusive}`, true);
 						(pageRecord.toolMs ??= {})[tool.id] = Date.now() - toolStarted;
 						if (tool.id === 'forms') pageCoverage.forms += result.tested ?? 0;
@@ -602,20 +677,26 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 						if (error?.timedOut) {
 							(pageRecord.timedOut ??= []).push(tool.id);
 							state.coverage.toolTimeouts = (state.coverage.toolTimeouts ?? 0) + 1;
-							note(`${tool.label} did not finish on ${pathOf(url)} within ${Math.round(limitMs / 1000)} s and was stopped; the page's other checks ran.`);
-						} else limitation('pages', `${tool.label} failed on ${pathOf(url)}: ${String(error?.message ?? error).split('\n')[0].slice(0, 160)}`);
+							limitation('pages', `${tool.label} did not finish on ${pathOf(url)} within ${Math.round(limitMs / 1000)} s.`, true);
+						} else limitation('pages', `${tool.label} failed on ${pathOf(url)}: ${String(error?.message ?? error).split('\n')[0].slice(0, 160)}`, true);
 					} finally { clearTimeout(timer); }
 				};
 				// Tools with their own tabs run alongside; the rest share the page, one after another.
-				const alongside = Promise.all(tools.filter(tool => tool.independent).map(runTool));
-				for (const tool of tools.filter(item => !item.independent)) await runTool(tool);
+				const independent = tool => tool.independent || (publicReadOnly && tool.id === 'forms');
+				const alongside = Promise.all(tools.filter(independent).map(runTool));
+				for (const tool of tools.filter(item => !independent(item))) await runTool(tool);
 				await alongside;
 				// Findings under a pop-up that could not be closed are not trusted.
 				const kept = stillBlocked ? found.filter(item => !['functional', 'navigation', 'forms'].includes(item.category)) : found;
 				candidates.push(...kept);
-				pageRecord.findings = kept.length;
-				pageRecord.state = pageRecord.state === 'failed' || kept.some(item => ['critical', 'high'].includes(item.severity)) ? 'failed'
-					: pageRecord.toolEvidence?.page_audit?.tested === ready.length ? 'passed' : 'inconclusive';
+				pageRecord.candidates = kept.length;
+				const audit = pageRecord.state === 'failed' ? 'failed'
+					: pageRecord.toolEvidence?.page_audit?.tested === opened.length ? 'passed' : 'inconclusive';
+				pageRecord.state = audit;
+				if (kept.length || pageRecord.timedOut?.length || Object.values(pageRecord.toolEvidence ?? {}).some(tool => tool.inconclusive)) {
+					pageReviews.set(pageRecord, { audit, kept });
+					if (audit === 'passed' && kept.some(item => ['critical', 'high'].includes(item.severity))) pageRecord.state = 'inconclusive';
+				}
 				state.coverage.pages++;
 				if (group && !lightOf) {
 					const entry = templates.get(group) ?? { full: 0, layouts: new Set(), examples: [] };
@@ -637,14 +718,17 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		const drain = async () => {
 			const running = new Set();
 			while ((queue.length || running.size) && !stopped()) {
-				while (queue.length && running.size < options.parallel && Date.now() < pagesDeadline() && !stopped()) {
+				while (queue.length && freeLanes.length && Date.now() < pagesDeadline() && !stopped()) {
 					const url = queue.shift();
 					const lane = freeLanes.shift() ?? 0;
 					// Backstop for a page that hangs outside its checks (opening it, closing it): its lane is
 					// freed after the page limit plus a margin, and the page is noted.
 					let pageTimer;
 					const guarded = Promise.race([testPage(url, lane), new Promise((_, reject) => { pageTimer = setTimeout(() => reject(Object.assign(new Error('page timed out'), { timedOut: true })), options.pageLimitMs + 90_000); })]).finally(() => clearTimeout(pageTimer));
-					const task = guarded.catch(error => { if (error?.timedOut) note(`${pathOf(url)} did not finish within ${Math.round((options.pageLimitMs + 90_000) / 60_000)} min and was left; the other pages were tested.`); else limitation('pages', `${pathOf(url)} failed: ${String(error?.message ?? error).slice(0, 160)}`); })
+					const task = guarded.catch(error => {
+						const reason = error?.timedOut ? 'Page execution timed out.' : String(error?.message ?? error).slice(0, 160);
+						limitation('pages', `${pathOf(url)} failed: ${reason}`, true);
+					})
 						.finally(async () => {
 							preview.running.delete(lane);
 							// This page closed: show the most recently started page still running.
@@ -662,21 +746,9 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		await drain();
 		const notReached = queue.splice(0);
 		if (notReached.length) {
-			// A sample of the site's pages is the run's scope once enough of it, the start page included,
-			// was tested: the rest is a note. A run that could not test even that has a real gap.
-			const tested = state.pages.filter(page => !page.unopened).length;
-			const sampled = tested >= Math.min(8, options.maxPages) && state.pages.some(page => page.url === session.targetUrl && !page.unopened);
-			const text = `${plural(tested, 'page')} tested; ${plural(notReached.length, 'more page')} found ${notReached.length === 1 ? 'was' : 'were'} left for another run so the journeys and suites had time (${notReached.slice(0, 6).map(pathOf).join(', ')}${notReached.length > 6 ? '…' : ''}). Raise QASE_QA_MAX_MINUTES to test more pages per run.`;
-			if (sampled) note(text); else limitation('pages', text, true);
-		}
-		if (overflow.size) {
-			// Links past the page limit whose layout was already tested in full (more blog posts, more
-			// products) are not missing coverage; links to a kind of page never tested are.
-			const covered = [...overflow].filter(url => (templates.get(templateGroup(url))?.full ?? 0) >= 2);
-			const missing = [...overflow].filter(url => !covered.includes(url));
-			// The page limit is the run's chosen scope, not a failure: what it left out is a note.
-			if (missing.length) note(`The site links to more pages than this run tests (up to ${options.maxPages}); ${plural(missing.length, 'page')} of kinds not tested yet ${missing.length === 1 ? 'was' : 'were'} left for another run (${missing.slice(0, 4).map(pathOf).join(', ')}${missing.length > 4 ? '…' : ''}). Raise QASE_PLAYER_MAX_PAGES to test more.`);
-			if (covered.length) note(`${plural(covered.length, 'more page')} past the limit of ${options.maxPages} share the layout of pages tested in full (${[...new Set(covered.map(url => templateGroup(url)))].slice(0, 3).join(', ')}), so they were not opened.`);
+			const paths = notReached.slice(0, 6).map(url => new URL(url).pathname).join(', ');
+			const text = `${stopped() ? 'Run stopped' : 'Page execution time limit reached'} before checking ${paths}${notReached.length > 6 ? ' and other queued pages' : ''}.`;
+			limitation('pages', text, true);
 		}
 		if (state.uiWalkStopped) note(state.uiWalkStopped);
 		for (const [text, paths] of Object.entries(blockedBy)) limitation('pages', `A pop-up ("${text}") could not be closed on ${plural(paths.length, 'page')} (${paths.slice(0, 4).join(', ')}${paths.length > 4 ? '…' : ''}); checks under it may be incomplete, and features it covered were not reported as broken.`, paths.length > 2);
@@ -749,6 +821,20 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			for (const url of late) enqueue(url);
 			await drain();
 		}
+		// A shared layout cannot establish the behaviour of an unopened route.
+		if (overflow.size) {
+			const missing = [...overflow];
+			limitation('pages', `The ${options.maxPages}-page plan excluded ${plural(missing.length, 'additional page')}: ${missing.slice(0, 30).map(url => new URL(url).pathname).join(', ')}${missing.length > 30 ? ', and other pages' : ''}.`, true);
+		}
+		// Journey discovery can add new routes after the initial crawl.
+		if (queue.length) {
+			limitation('pages', `The page time limit left ${plural(queue.length, 'journey-discovered page')} unchecked: ${queue.slice(0, 30).map(url => new URL(url).pathname).join(', ')}.`, true);
+		}
+		state.unvisitedPages = [...new Map([
+			...notReached.map(url => [url, { path: new URL(url).pathname, reason: 'time limit' }]),
+			...queue.map(url => [url, { path: new URL(url).pathname, reason: 'time limit' }]),
+			...[...overflow].map(url => [url, { path: new URL(url).pathname, reason: 'page limit' }])
+		]).values()];
 
 		// ── Specialised suites (executors.js), aimed at the pages where they mean something ──
 		if (!options.suites) state.phases.suites = { status: 'skipped', detail: 'Turned off (QASE_PLAYER_SUITES=false)' };
@@ -886,15 +972,40 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	}
 	await stage('triage', 'running');
 	const reviewModels = beginFinalReview();
+	// Both reviewers start after browser execution and share the same final review window.
+	const reviewDeadline = Date.now() + 240_000;
+	// Screenshot checks write page evidence only. Candidate triage can proceed
+	// independently, but publishing requires both sets of results.
+	let imageReview;
+	if (vision) {
+		if (state.signedIn || session.qaAuth?.authorized || state.loginWall) {
+			limitation('triage', 'Screenshot interpretation is restricted to public runs. No account screenshots were sent.', true);
+		} else {
+			imageReview = reviewScreenshots({ vision, challenge, shots, signal, stopped, deadline: () => reviewDeadline, coverage: state.coverage, limitation })
+				.catch(() => limitation('triage', 'Screenshot interpretation is incomplete. The image review was interrupted.', true));
+			const expectedShots = state.pages.length * (state.views?.length ?? 0);
+			if (shots.length && shots.length < expectedShots) {
+				limitation('triage', `Screenshot interpretation is incomplete. Captured ${shots.length} of ${expectedShots} page and viewport combinations.`, true);
+			}
+		}
+	}
 	let result;
 	try {
-		result = await triage({ candidates, models: reviewModels, context: { target: session.targetUrl, pages: state.coverage.pages, viewports: state.coverage.viewports, blocked: blocked.writes ? `${blocked.writes} write requests were blocked during testing.` : '' }, deadline: Date.now() + 240_000, threshold: models.threshold ?? 0.7 });
+		result = await triage({ candidates, models: reviewModels, context: { target: session.targetUrl, pages: state.coverage.pages, viewports: state.coverage.viewports, blocked: blocked.writes ? `${blocked.writes} write requests were blocked during testing.` : '' }, deadline: reviewDeadline, threshold: models.threshold ?? 0.7 });
+		await imageReview;
 		await stage('triage', 'done', `${result.findings.length} confirmed of ${result.stats.merged ?? candidates.length}`);
 	} catch (error) {
+		await imageReview;
 		console.warn('[qa-player] triage failed:', error);
 		result = { findings: candidates.filter(item => item.source === 'detector' && item.confidence >= 0.7), dismissed: [], stats: { candidates: candidates.length, verifiedBy: [] } };
 		limitation('triage', 'Verification failed; findings were selected by detector confidence only.');
 		await stage('triage', 'failed', 'Detector confidence used');
+	}
+	shots.length = 0;
+	// Do not freeze provisional detector failures into the final plan before
+	// the verifier has had the chance to dismiss or regrade them.
+	for (const [page, { audit, kept }] of pageReviews) {
+		finalizePageReview(page, audit, kept, result);
 	}
 	// A journey marked failed because of a problem it found stays failed only if verification kept that problem.
 	for (const record of state.journeys ?? []) {
@@ -913,7 +1024,30 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	if (previousStored && !previousRun) note(`Not compared with the last run of ${host}: that run was ${previousStored.ai ? 'verified by AI' : 'not verified by AI'} and this one ${verifiedByAi ? 'was' : 'was not'}, so their findings are not comparable.`);
 	await stage('publish', 'running');
 	try {
-		const refined = await refineWithReasoner({ models: reviewModels, target: session.targetUrl, findings: result.findings, checks: publicPlayerState(session).plan.scenarios, coverage: state.coverage, limitations: state.limitations, signal: AbortSignal.timeout(150_000) }).catch(() => ({}));
+		const { plan } = publicPlayerState(session);
+		const selections = selectedCoverage({
+			selectedTests: session.selectedTests, scenarios: plan.scenarios, signedIn: state.signedIn,
+			playerViews: views.map(view => ({ key: view.key, viewport: view.profile.viewport })),
+			findings: result.findings, loaded,
+			graph: {
+				pages: state.pages,
+				auth: {
+					detected: state.pages.some(page => page.authInspection?.detected || ['protected', 'refused'].includes(page.auth))
+						? true : state.pages.length > 0 && state.pages.every(page => page.authInspection?.inspected) ? false : undefined,
+					blockedReason: !state.signedIn && state.phases.signin?.status === 'failed' ? state.phases.signin.detail : undefined,
+					loginEntries: [...new Set(state.pages.flatMap(page => page.authInspection?.loginEntries ?? []))]
+				},
+				features: Object.fromEntries(['forms', 'media', 'search'].map(id => [id, state.pages.some(page => page.featuresRaw?.[id] > 0)]))
+			}
+		});
+		for (const row of selections.filter(row => row.gap)) {
+			if (row.id === 'search' && !options.suites && row.status === 'Not run'
+				&& state.pages.some(page => page.featuresRaw?.[row.id] > 0)) {
+				row.reason = 'A matching control was observed, but specialized suites were disabled for this run.';
+			}
+			limitation('pages', row.title + ': ' + row.reason, true);
+		}
+		const refined = await refineWithReasoner({ models: reviewModels, target: session.targetUrl, findings: result.findings, checks: plan.scenarios, coverage: state.coverage, limitations: state.limitations, signal: AbortSignal.timeout(150_000) }).catch(() => ({}));
 		if (!refined.summary) note('The final reasoning summary was unavailable. The report was generated from the recorded checks and findings.');
 		const published = [];
 		// Each finding belongs to the page steps it was found on; the rest to the site-wide step.
@@ -943,10 +1077,30 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		}
 		const report = redact(session.id, buildReport({ session, findings: published, dismissed: result.dismissed, coverage: state.coverage, limitations: state.limitations, notes: state.notes, models, triageStats: result.stats, loaded, refined,
 			runtime: { engine: session.runtimeFacts?.launchedEngineId, version: session.runtimeFacts?.browserVersion } }));
+		report.qaEngine.plan = redact(session.id, plan);
+		report.qaEngine.selectedCoverage = redact(session.id, selections);
+		report.qaEngine.unvisitedPages = redact(session.id, state.unvisitedPages ?? []);
+		if (vision) {
+			report.qaEngine.models.vision = { ...state.models.vision };
+			report.qaEngine.models.vision.verified = state.coverage.visualReviews;
+		}
 		report.notes = redact(session.id, state.notes ?? []);
 		report.coverageGaps = state.limitations.some(item => item.affectsCoverage);
-		const completedTools = new Set(state.pages.filter(page => !page.replayed).flatMap(page => page.tools));
+		if (report.coverageGaps && loaded) {
+			const incomplete = selections.filter(row => row.gap).map(row => row.title);
+			const audited = state.pages.filter(page => page.toolEvidence?.page_audit?.tested > 0).length;
+			const remaining = state.limitations.filter(item => item.affectsCoverage).map(item => item.message);
+			report.summary = [
+				`QASE audited ${plural(audited, 'page')} across ${plural(state.coverage.viewports.length, 'viewport')} and confirmed ${plural(published.length, 'finding')}.`,
+				incomplete.length ? 'Incomplete selections include ' + incomplete.join(', ') + '.' : '',
+				remaining.find(message => message.startsWith('Page execution time limit')),
+				remaining.find(message => message.includes('-page plan excluded')) ?? remaining.find(message => !message.startsWith('Page execution time limit'))
+			].filter(Boolean).join(' ');
+		}
+		const completedTools = new Set(state.pages.filter(page => !page.replayed).flatMap(page =>
+			page.tools.filter(id => page.toolEvidence?.[id]?.tested > 0)));
 		report.covered = [
+			...(state.coverage.visualReviews ? [`Screenshot heading, position and visibility verified on ${plural(state.coverage.visualReviews, 'page view')}`] : []),
 			...Array.from(completedTools, tool => TOOL_LABEL[tool] ?? tool),
 			...(state.suites ?? []).filter(suite => suite.state === 'passed' || suite.state === 'failed').map(suite => suite.label),
 			...(state.phases.site?.status === 'done' && state.coverage.linksChecked ? ['Site-wide link checks'] : [])
@@ -1028,7 +1182,7 @@ async function runSignedInPlayer({ session, runStore, env, signal, artifactStore
 	session.qaAuth = state.auth;
 	const views = resolveViews(session);
 	const startedAt = Date.now();
-	const replayEnabled = env.QASE_REPLAY === 'true';
+	const replayEnabled = env.QASE_REPLAY === 'true' && plan.replay !== false;
 	Object.assign(state, { version: PLAYER_VERSION, architecture: PLAYER_ARCHITECTURE, engine: 'qase-player',
 		status: 'running', phase: 'signin', startedAt, phases: {}, limitations: [], replayEnabled, replayed: 0,
 		views: views.map(view => ({ key: view.key, label: view.label, engine: view.engine, viewport: view.profile.viewport })),
@@ -1107,6 +1261,19 @@ async function runSignedInPlayer({ session, runStore, env, signal, artifactStore
 	}
 }
 
+export function finalizePageReview(page, audit, kept, { findings, dismissed }) {
+	const matches = (review, original) => review.fingerprint && review.fingerprint === original.fingerprint
+		|| (original.source === 'detector' && review.detector === original.detector && review.engine === original.engine
+			&& review.title === original.title && review.urls?.includes(original.url));
+	const confirmed = findings.filter(item => kept.some(original => matches(item, original)));
+	const serious = item => ['critical', 'high'].includes(item.severity);
+	const unresolved = kept.some(original => serious(original) && !confirmed.some(item => matches(item, original))
+		&& !dismissed.some(item => item.verification && matches(item, original)));
+	page.findings = confirmed.length;
+	page.state = audit === 'failed' || confirmed.some(serious) ? 'failed'
+		: unresolved || page.timedOut?.length || Object.values(page.toolEvidence ?? {}).some(tool => tool.inconclusive) ? 'inconclusive' : audit;
+}
+
 /** The dashboard projection: the same shape as the QA engine's, so the existing views render it. */
 export function publicPlayerState(session) {
 	const state = session.hybrid ?? {};
@@ -1114,11 +1281,26 @@ export function publicPlayerState(session) {
 	const scenarios = pages.slice(0, 120).map((page, index) => ({
 		id: `page-${index}`, unit: 'page', page: page.url, title: `${pathOf(page.url)}${page.title ? ` — ${page.title}` : ''}`,
 		state: page.state ?? 'inconclusive',
+		...(page.screenshotReview ? { artifactId: page.screenshotReview.artifactId, headingArtifactId: page.screenshotReview.detailId, screenshotVerified: page.screenshotReview.verified } : {}),
 		...(page.toolEvidence ? { toolEvidence: redact(session.id, page.toolEvidence) } : {}),
+		...(page.featuresRaw ? { mediaObserved: page.toolEvidence?.media?.observed ?? page.featuresRaw.media ?? 0 } : {}),
+		...(page.authInspection ? { authInspection: redact(session.id, page.authInspection) } : {}),
 		reason: page.replayed ? 'Unchanged since the last run: result replayed.' : page.sampled ? 'Same layout as pages already fully tested: audit only.' : [page.features, page.note].filter(Boolean).join(' · '),
 		evidence: [page.replayed ? 'Unchanged since the last run, so the stored result was reused.' : '', page.sampled ? `Same layout as ${page.sampled.like.map(pathOf).join(' and ')}, which were fully tested: this page got the page audit in the first view.` : '', page.heading ? `Observed heading: ${redact(session.id, page.heading)}` : '', page.features ? `Contains: ${page.features}` : '', page.decision?.by === 'jev' ? 'JEV selected the tools from this page.' : page.decision?.reason ?? '', page.tools?.length ? `Checks run: ${page.tools.map(id => TOOL_LABEL[id] ?? id).join(', ')}` : '', page.skipped?.length ? `Checks JEV judged unnecessary here: ${page.skipped.map(id => TOOL_LABEL[id] ?? id).join(', ')}` : '', page.popups?.length ? `Pop-ups handled: ${page.popups.join('; ')}` : '', page.panels?.length ? `Found by clicking: ${page.panels.join(', ')}` : ''].filter(Boolean),
-		priority: index, origin: 'crawl', revision: 0, findings: page.findings ?? 0, candidates: page.findings ?? 0, startedAt: page.startedAt, endedAt: page.endedAt
+		priority: index, origin: 'crawl', revision: 0, findings: page.findings ?? 0, candidates: page.candidates ?? page.findings ?? 0, startedAt: page.startedAt, endedAt: page.endedAt
 	}));
+	for (const [index, scenario] of scenarios.entries()) {
+		const review = pages[index].screenshotReview;
+		if (review) scenario.evidence.push(redact(session.id, review.evidence));
+		for (const view of pages[index].secondaryReviews ?? []) {
+			const secondary = view.record.screenshotReview;
+			if (!secondary) continue;
+			(scenario.additionalScreenshots ??= []).push({ label: view.label, artifactId: secondary.artifactId,
+				headingArtifactId: secondary.detailId, verified: secondary.verified });
+			scenario.evidence.push(redact(session.id, view.label + ' · ' + secondary.evidence));
+		}
+		scenario.evidence.push(...(scenario.toolEvidence?.page_audit?.evidence ?? []));
+	}
 	for (const view of state.signedInJourney?.views ?? []) {
 		scenarios.push({ id: view.id, unit: 'signed_in_view', title: view.label, state: view.state === 'queued' ? 'pending' : view.state,
 			reason: view.reason, signedInView: view, startedAt: view.startedAt, endedAt: view.endedAt });
@@ -1126,12 +1308,13 @@ export function publicPlayerState(session) {
 	const journeyState = item => item.outcome === 'failed' ? 'failed' : item.outcome === 'passed' ? 'passed' : item.outcome === 'blocked' ? 'blocked' : item.outcome === 'not_executed' ? 'not_executed' : item.outcome ? 'inconclusive' : 'running';
 	const journeys = state.journeys ?? (state.journey ? [{ ...state.journey, id: 'journey', owner: true }] : []);
 	scenarios.unshift(...journeys.map((item, index) => ({ id: item.id ?? `journey-${index}`, unit: 'explore', workflow: Boolean(item.owner), title: `${item.owner ? 'Your journey' : 'Journey'}: ${item.goal}`, state: journeyState(item), reason: item.reason, evidence: item.evidence ?? [], artifactId: item.artifactId, priority: -1, origin: item.owner ? 'owner' : 'observed', revision: 0, findings: 0, candidates: 0 })));
-	for (const suite of state.suites ?? []) scenarios.push({ id: `suite-${suite.id}`, unit: suite.id, title: suite.label, state: suite.state === 'error' ? 'inconclusive' : suite.state === 'pending' ? 'pending' : suite.state, reason: suite.reason, evidence: [suite.targets?.length ? `Pages: ${suite.targets.slice(0, 6).map(pathOf).join(', ')}` : 'Whole site', ...(suite.evidence ?? [])], priority: scenarios.length, origin: 'suite', revision: 0, findings: suite.findings ?? 0, candidates: suite.findings ?? 0 });
+	for (const suite of state.suites ?? []) scenarios.push({ id: `suite-${suite.id}`, unit: suite.id, title: suite.label, state: suite.state === 'error' ? 'inconclusive' : suite.state, tested: suite.tested, reason: suite.reason, evidence: [suite.targets?.length ? `Pages: ${suite.targets.slice(0, 6).map(pathOf).join(', ')}` : 'Whole site', ...(suite.evidence ?? [])], priority: scenarios.length, origin: 'suite', revision: 0, findings: suite.findings ?? 0, candidates: suite.findings ?? 0 });
 	if (state.phases?.site) scenarios.push({ id: 'site', unit: 'site', title: 'Site-wide link checks',
 		state: state.phases.site.status === 'running' ? 'running' : state.siteLinks?.state ?? 'inconclusive',
+		tested: state.coverage?.linksChecked ?? 0,
 		reason: state.siteLinks?.reason ?? state.phases.site.detail, evidence: state.siteLinks?.evidence ?? [],
 		priority: scenarios.length, origin: 'crawl', revision: 0, findings: 0, candidates: 0 });
-	const counts = value => scenarios.filter(item => item.state === value).length;
+	const plan = { revisions: [], scenarios };
 	return {
 		version: PLAYER_VERSION, architecture: PLAYER_ARCHITECTURE, engine: 'qase-player', status: state.status, phase: state.phase,
 		phases: STAGES.filter(([id]) => !state.approvedSignedInJourney || ['signin', 'journey', 'publish'].includes(id))
@@ -1141,6 +1324,6 @@ export function publicPlayerState(session) {
 		signedIn: Boolean(state.signedIn), awaitingCredentials: Boolean(state.awaitingCredentials), loginWall: Boolean(state.loginWall),
 		views: state.views, replayEnabled: state.replayEnabled, replayed: state.replayed ?? 0, decisions: state.decisions,
 		signedInJourney: state.signedInJourney,
-		plan: { summary: { total: scenarios.length, revisions: 0, passed: counts('passed'), failed: counts('failed'), running: counts('running'), pending: counts('pending') }, revisions: [], scenarios }
+		plan: { ...plan, summary: planSummary(plan) }
 	};
 }

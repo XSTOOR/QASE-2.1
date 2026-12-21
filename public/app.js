@@ -67,7 +67,7 @@ import { runCompletedAtOf, finishedRunMs } from './runTiming.js';
 import { formatTokens, hostOf, list, markdown, miniSummaryText, paragraph, relativeTime, section, tokenSummaryText, truncate } from './uiPrimitives.js';
 import { createPageRouter, routeHash } from './pageRouter.js';
 import { blockedRunReason, preferredResultTab, runPresentationLabel, runPresentationStatus } from './runPresentation.js';
-import { createQaJourney, normalizeWebsite, qaGoalSelection } from './qaJourney.js';
+import { createQaJourney, createSignedJourneyEditor, normalizeWebsite, qaGoalSelection } from './qaJourney.js';
 import { createQaEvidenceWorkspace, isQaEvidenceRun } from './qaEvidenceView.js';
 import { isQaConversationMessage, renderQaMessageBody } from './qaConversation.js';
 import { complianceBadge, isSqaComplianceRun, renderComplianceView, fillA11yScans } from './sqaComplianceView.js';
@@ -76,7 +76,7 @@ import { workflowStatus } from './workflowStatus.js';
 import { renderJevExecution } from './jevExecutionView.js';
 import { planPresentation } from './planPresentation.js';
 import { qaPlanProgress, qaExecutionModeLabel, qaLauncherModeLabel, qaLauncherSelectionProblem } from './qaExecutionView.js';
-import { renderHybridQa, hybridLaunchOptions, hybridScenarioProgress, hybridAvailabilityMessage, holdPrimaryPreview, viewportStatusText } from './hybridQaView.js';
+import { renderHybridQa, hybridLaunchOptions, hybridScenarioProgress, playerPlanProgress, hybridAvailabilityMessage, holdPrimaryPreview, viewportStatusText } from './hybridQaView.js';
 import { renderModeReasoning } from './modeReasoningView.js';
 import { focusedBrowserConfiguration, qaBrowserStatus, renderQaBrowserStatus } from './qaBrowserStatus.js';
 // P13-2 (#24990): Edge release channel selection (installed-only, honest).
@@ -1901,7 +1901,7 @@ async function startRun() { openQaStart(); }
 
 async function createQaRun({
 	targetUrl, device, deviceLandscape, selectedTests, securityAuthorization,
-	kickoffText, engine = 'chromium', coreFlowsOnly = false, environmentId, scopeSelection, domModuleSelection, networkRuntimeSelection, edgeDynSelection, edgeDynRunOptions, networkRuntimeRunOptions, backendDbSelection, apiExpectations, qaExecutionMode, testCaseId, allowTestWrites = false, testAccount, crossBrowserEngines, browserChannel
+	kickoffText, engine = 'chromium', coreFlowsOnly = false, environmentId, scopeSelection, domModuleSelection, networkRuntimeSelection, edgeDynSelection, edgeDynRunOptions, networkRuntimeRunOptions, backendDbSelection, apiExpectations, qaExecutionMode, testCaseId, allowTestWrites = false, testAccount, crossBrowserEngines, browserChannel, qaSignedInJourney, qaViews
 }) {
 	void markOnboarded();
 	const session = await api('/sessions', {
@@ -1912,6 +1912,7 @@ async function createQaRun({
 			engine,
 			selectedTests,
 			...(qaExecutionMode ? { qaExecutionMode } : {}),
+			...(qaSignedInJourney ? { targetUrl, qaSignedInJourney, qaViews } : {}),
 			...(allowTestWrites ? { allowTestWrites: true } : {}),
 			...(testAccount ? { testAccount } : {}),
 			...(testCaseId ? { testCaseId } : {}),
@@ -3896,7 +3897,7 @@ function upsertActivity(activity) {
 
 function renderTodos() {
 	const todos = state.session.todos || [];
-	const progress = hybridScenarioProgress(state.session) || qaPlanProgress(state.session);
+	const progress = playerPlanProgress(state.session) || hybridScenarioProgress(state.session) || qaPlanProgress(state.session);
 	const total = progress?.total ?? todos.length;
 	const done = progress?.done ?? todos.filter(todo => todo.status === 'completed').length;
 	el.countPlan.textContent = total > 0 ? `${done}/${total}` : '';
@@ -4851,7 +4852,8 @@ function renderReport() {
 	}
 	reportContent.append(stats, renderCoverageSelection(state.session));
 	if (report.covered?.length) reportContent.append(section('Covered', list(report.covered)));
-	if (report.notCovered?.length) reportContent.append(section('Not covered', list(report.notCovered)));
+	// The QA evidence workspace already presents these in Blockers and Limitations.
+	if (!isQaEvidenceRun(session) && report.notCovered?.length) reportContent.append(section('Not covered', list(report.notCovered)));
 	el.reportView.append(exportBar);
 	void renderEvidenceSection(state.sessionId);
 
@@ -6267,6 +6269,7 @@ function qaLaunchBlockedReason() {
 	const target = qaUi.targetUrl?.value?.trim() ?? '';
 	if (!target) return 'Enter a website URL to start.';
 	if (!normalizeWebsite(target)) return 'Enter a valid http(s) website URL.';
+	if (signedJourney?.active()) return null;
 	const agentChoice = qaLauncherSelectionProblem(qaUi.executionMode?.value, state.config); if (agentChoice) return agentChoice;
 	if (!state.qaTestCatalog) return state.qaTestCatalogFailed ? 'The standard checks could not be loaded. Retry the check catalog.' : 'Loading recommended checks…';
 	if (qaUi.selectedTests.size === 0) return 'Select at least one check.';
@@ -6617,6 +6620,8 @@ async function openQaStart() {
 	return pageRouter.navigate({ name: 'new-run' });
 }
 
+let signedJourney;
+
 function showQaStartPage() {
 	if (!qaUi.dialog) return;
 	// A tab left open across an update still runs the old launcher: check the server's
@@ -6624,7 +6629,8 @@ function showQaStartPage() {
 	void api('/config').then(ensureUiVersionFresh).catch(() => {});
 	qaJourneySelectionMode = 'quick';
 	syncJourneyPreset();
-	qaJourney ??= createQaJourney({ document, changed: syncQaSubmitState, onBlocked: reason => {
+	signedJourney ??= createSignedJourneyEditor(document, syncQaSubmitState);
+	qaJourney ??= createQaJourney({ document, signedJourney, changed: syncQaSubmitState, onBlocked: reason => {
 		// #17933: a blocked advance must never be silent. The journey writes
 		// the footer hint; we ALSO surface it on the form error element with
 		// a retry action when the catalog fetch failed.
@@ -6663,6 +6669,7 @@ function showQaStartPage() {
 	const draftChecks = [...qaUi.selectedTests];
 	const draftScope = selectedQaScopeValues();
 	qaUi.form.reset();
+	signedJourney.reset(state.config?.signedInJourneyAvailable);
 	const selectedMode = $('qa-selected-agent'); if (selectedMode) selectedMode.textContent = qaLauncherModeLabel(qaUi.executionMode?.value, state.config);
 	if (draft.url) qaUi.targetUrl.value = draft.url;
 	if (draft.goal) $('qa-goal').value = draft.goal;
@@ -7041,6 +7048,7 @@ if (qaUi.dialog) {
 	// It is chosen from the mode picker (the fourth card) or under Optional choices; both stay in step.
 	function applyFullReviewMode() {
 		const on = $('qa-full-review').checked;
+		signedJourney?.sync(state.config?.signedInJourneyAvailable);
 		$('qa-full-review-options').hidden = !on;
 		for (const id of ['qa-founder-mode', 'qa-compliance']) { const box = $(id); if (box) { box.disabled = on; if (on) box.checked = false; } }
 		qaUi.submit.textContent = on ? 'Start Full review' : 'Start QA test';
@@ -7070,6 +7078,34 @@ if (qaUi.dialog) {
 		if (qaUi.submit.dataset.busy === 'true') return;
 		setQaFormError();
 		if (!qaUi.form.reportValidity()) return;
+		if (signedJourney.active()) {
+			const targetUrl = normalizeWebsite(qaUi.targetUrl.value);
+			if (!targetUrl || !signedJourney.validate(0) || !signedJourney.validate(1)) return;
+			qaUi.submit.dataset.busy = 'true';
+			syncQaSubmitState();
+			try {
+				await createQaRun({
+					targetUrl, selectedTests: ['navigation'], scopeSelection: ['navigation'],
+					qaViews: signedJourney.views, qaSignedInJourney: signedJourney.plan(),
+					testAccount: {
+						username: $('qa-account-username').value.trim(), password: $('qa-account-password').value,
+						authorized: $('qa-account-consent').checked, loginUrl: $('qa-account-login-url').value.trim(), expectedUrl: targetUrl
+					},
+					kickoffText: 'Test the approved signed-in journey on ' + targetUrl
+				});
+				for (const id of ['qa-account-username', 'qa-account-password', 'qa-account-login-url', 'qa-goal']) $(id).value = '';
+				$('qa-account-consent').checked = false;
+				qaUi.targetUrl.value = '';
+				closeQaStart({ updateRoute: false });
+				toast('Signed-in journey started in six views.');
+			} catch (error) {
+				setQaFormError(error instanceof Error ? error.message : String(error));
+			} finally {
+				qaUi.submit.dataset.busy = 'false';
+				syncQaSubmitState();
+			}
+			return;
+		}
 		const agentChoice = qaLauncherSelectionProblem(qaUi.executionMode?.value, state.config);
 		if (agentChoice) { setQaFormError(agentChoice); qaJourney?.showCoverage(); return; }
 		if (!ensureModelConfigured('QA launcher')) return;
@@ -7613,6 +7649,7 @@ function fillModelOptions(models = [], selected = '') {
 
 function paintConfig(config) {
 	state.config = config;
+	signedJourney?.sync(config.signedInJourneyAvailable);
 	const modeField = $('qa-execution-mode-field');
 	if (modeField) modeField.dataset.state = config.hybridQa?.available ? 'ready' : 'attention';
 	const hybridStatus = $('qa-hybrid-availability');

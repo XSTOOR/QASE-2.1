@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { hybridAvailabilityMessage, hybridLaunchOptions, hybridScenarioProgress } from './hybridQaView.js';
+import { hybridAvailabilityMessage, hybridLaunchOptions, hybridScenarioProgress, playerPlanProgress } from './hybridQaView.js';
+
+test('the player Plan badge counts scenarios even when eight engine phases finished', () => {
+	const session = { mode: 'qa', hybrid: { version: 2, architecture: 'player', phases: Array(8).fill({ status: 'done' }) } };
+	assert.deepEqual(playerPlanProgress(session), { total: 0, done: 0 });
+	session.hybrid.plan = { summary: { total: 6, running: 1, pending: 2 } };
+	assert.deepEqual(playerPlanProgress(session), { total: 6, done: 3 });
+	session.hybrid.plan.summary = { total: 6, passed: 6, running: 0, pending: 0 };
+	assert.deepEqual(playerPlanProgress(session), { total: 6, done: 6 });
+	assert.equal(hybridScenarioProgress(session).done, 8);
+});
 
 test('availability describes which models assist the engine', () => {
 	assert.match(hybridAvailabilityMessage({ hybridQa: { reasoner: 'opus', classifier: 'jev', reasonerConfigured: true, classifierConfigured: false } }), /opus explores.*no JEV key/);

@@ -22,6 +22,14 @@ export function viewportStatusText() {
 	return '';
 }
 
+/** The Plan tab counts scenario outcomes. The run header tracks engine phases. */
+export function playerPlanProgress(session) {
+	if (session?.mode !== 'qa' || session.hybrid?.architecture !== 'player') return null;
+	const plan = session.hybrid.plan?.summary ?? session.report?.qaEngine?.plan?.summary;
+	const total = plan?.total ?? 0;
+	return { total, done: Math.max(0, total - (plan?.pending ?? 0) - (plan?.running ?? 0)) };
+}
+
 /** Progress for the header card: completed engine phases out of all phases. */
 export function hybridScenarioProgress(session) {
 	if (session?.mode !== 'qa' || session.hybrid?.version !== 2) return null;

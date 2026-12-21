@@ -14,6 +14,16 @@ test('followUpSuggestions merges notCovered and recommendations, dedupes, keeps 
 	]);
 });
 
+test('model notices are not offered as browser tests alongside actionable gaps', () => {
+	const text = 'Screenshot interpretation is unavailable. JEV Decisions uses text inputs only.';
+	const report = {
+		notCovered: [text, 'The reasoning model was unavailable.', 'Checkout flow behind login',
+			'Your journey "Open About": QASE recorded the actions, but the journey did not specify an outcome it can verify.'],
+		recommendations: [text, 'Manually review the collected screenshots.', 'Test the screenshot upload form', 'Check the AI model selector']
+	};
+	assert.deepEqual(followUpSuggestions(report), ['Checkout flow behind login', 'Test the screenshot upload form', 'Check the AI model selector']);
+});
+
 test('followUpSuggestions tolerates missing report fields', () => {
 	assert.deepEqual(followUpSuggestions(undefined), []);
 	assert.deepEqual(followUpSuggestions({}), []);

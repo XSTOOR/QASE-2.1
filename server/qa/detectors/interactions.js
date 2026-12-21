@@ -706,7 +706,7 @@ export async function testInteractions(page, options) {
 					const failed = batches.find(b => b.status === 'rejected');
 					if (failed) throw failed.reason;
 					const [a, b] = batches.map(batch => batch.value);
-					return { candidates: [...initial, ...a.candidates, ...b.candidates], tested: a.tested + b.tested,
+					return { candidates: [...initial, ...a.candidates, ...b.candidates], tested: a.tested + b.tested, partitioned: true,
 						filmstrips: [...a.filmstrips, ...b.filmstrips], timings: [...a.timings, ...b.timings],
 						timingGap: a.timingGap ?? b.timingGap ?? (a.tested + b.tested < triggers.length
 							? 'Some planned controls changed or could not be activated in their original state.' : undefined) };

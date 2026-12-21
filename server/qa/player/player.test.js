@@ -7,13 +7,111 @@ import { chromium } from 'playwright';
 import { sampleValue, clearBlockers } from './blockers.js';
 import { chooseTools, candidateTools, RUN_THRESHOLD } from './decide.js';
 import { createReplayStore, settingsKey } from './replay.js';
-import { resolveViews, publicPlayerState } from './engine.js';
+import { resolveViews, publicPlayerState, finalizePageReview, pageStartBudget } from './engine.js';
 import { describeFeatures } from './observe.js';
 import { PAGE_TOOLS } from './tools.js';
 import { qaEngineFor, validateQaViews } from '../index.js';
 
 const obs = (features = {}, extra = {}) => ({ url: 'https://shop.test/', title: 'Shop', headings: ['Shop'], internal: [], external: [], forms: [], api: [], features: { forms: 0, inputs: 0, navigation: 0, links: 0, disclosures: 0, dialogs: 0, menus: 0, carousels: 0, search: 0, passwordFields: 0, media: 0, animated: false, queryParams: 0, apiCalls: 0, ...features }, ...extra });
 const ctx = { views: [{ profile: { hasTouch: false } }], primary: { profile: { hasTouch: false } }, models: { visionAvailable: () => false }, signedIn: false };
+
+test('last page at 191.581 seconds can start with suites off and a bounded reserve', () => {
+	const options = { suites: false, maxPages: 3 };
+	assert.ok(pageStartBudget(300000, options, 2) > 191581);
+	assert.equal(pageStartBudget(300000, options, 2), 210000);
+	assert.equal(pageStartBudget(300000, options, 2, 2), 240000);
+	assert.equal(pageStartBudget(60000, options, 2, 2), 42000);
+	assert.equal(pageStartBudget(300000, { ...options, suites: true }, 2, 2), 180000);
+	assert.equal(pageStartBudget(300000, options, 1), 180000);
+	assert.equal(pageStartBudget(300000, { ...options, suites: true }, 2), 180000);
+	assert.equal(pageStartBudget(60000, options, 2), 42000);
+	assert.equal(pageStartBudget(900000, options, 2), 570000);
+});
+
+test('final page status uses reviewed findings, preserves direct failures and keeps unmatched candidates unresolved', () => {
+	const item = { fingerprint: 'a', url: 'https://example.org/b', source: 'detector', detector: 'missing', title: 'Missing', severity: 'high' };
+	const merged = { ...item, fingerprint: 'b', urls: ['https://example.org/a', item.url], verification: { by: 'reasoner' } };
+	const page = { candidates: 1 };
+	finalizePageReview(page, 'passed', [item], { findings: [], dismissed: [merged] });
+	assert.deepEqual(page, { candidates: 1, findings: 0, state: 'passed' });
+	finalizePageReview(page, 'failed', [item], { findings: [], dismissed: [merged] });
+	assert.equal(page.state, 'failed');
+	finalizePageReview(page, 'passed', [item], { findings: [], dismissed: [{ ...merged, urls: ['https://example.org/a'] }] });
+	assert.equal(page.state, 'inconclusive');
+	finalizePageReview(page, 'passed', [item], { findings: [merged], dismissed: [] });
+	assert.equal(page.state, 'failed');
+	assert.equal(page.findings, 1);
+	page.timedOut = ['forms'];
+	finalizePageReview(page, 'passed', [item], { findings: [], dismissed: [merged] });
+	assert.equal(page.state, 'inconclusive');
+});
+
+test('player splits matching public interaction inventories once, and keeps protected checks in their own tab', { timeout: 90000 }, async t => {
+	const instance = await chromium.launch();
+	t.after(() => instance.close());
+	const tool = PAGE_TOOLS.find(item => item.id === 'interactions');
+	for (const mode of ['public', 'login', 'private']) {
+		const primary = await instance.newPage();
+		let peer;
+		const clicks = [];
+		const browser = {
+			async openPage(profile, options) {
+				assert.equal(profile.name, 'desktop');
+				assert.equal(options.isolated && options.anonymous, true);
+				peer = await instance.newPage();
+				return { page: peer, log: {} };
+			},
+			async goto(page) {
+				const login = mode === 'login' && page === peer;
+				await page.setContent(login ? '<form><input type="email"><input type="password"><button>Sign in</button></form>' :
+					Array.from({ length: 6 }, (_, i) => `<button id="c${i}" onclick="this.dataset.hit='1'">Open ${i}</button>`).join(''));
+				return { status: () => 200 };
+			},
+			interact: fn => fn(),
+			activate: async locator => {
+				clicks.push([locator.page() === peer, await locator.innerText()]);
+				await locator.click();
+			}
+		};
+		const view = { browser, page: primary, profile: { name: 'desktop' }, label: 'Desktop', name: 'desktop', log: {} };
+		const result = await tool.run({ url: primary.url(), views: [view], publicReadOnly: mode !== 'private', seenControls: {},
+			deadline: Date.now() + 25000, save: async () => 'shot' });
+		assert.equal(result.tested, 6);
+		assert.deepEqual(clicks.map(([, name]) => name).sort(), Array.from({ length: 6 }, (_, i) => 'Open ' + i));
+		assert.equal(clicks.filter(([other]) => other).length, mode === 'public' ? 3 : 0);
+		assert.equal(result.evidence.some(line => line.includes('Two tabs')), mode === 'public');
+		if (mode === 'private') assert.equal(peer, undefined);
+		else assert.equal(peer.isClosed(), true);
+		await primary.close();
+	}
+});
+
+test('public player keeps all eight regular controls when a dialog appears', { timeout: 60000 }, async t => {
+	const instance = await chromium.launch();
+	t.after(() => instance.close());
+	const page = await instance.newPage();
+	const clicks = [];
+	const labels = Array.from({ length: 8 }, (_, i) => 'Show details ' + i);
+	const browser = {
+		engine: 'chromium',
+		async goto(tab) {
+			await tab.setContent('<button type="button" id="news" aria-controls="panel" aria-expanded="false">News</button>'
+				+ '<div role="dialog" id="panel" hidden>Today</div>'
+				+ labels.map(label => '<button>' + label + '</button>').join(''));
+		},
+		interact: work => work(),
+		activate: async locator => {
+			clicks.push(await locator.innerText());
+			await locator.click();
+		}
+	};
+	const tool = PAGE_TOOLS.find(item => item.id === 'interactions');
+	const view = { browser, page, profile: { name: 'desktop' }, label: 'Desktop', name: 'desktop', log: {} };
+	const result = await tool.run({ url: page.url(), views: [view], publicReadOnly: true, seenControls: {},
+		deadline: Date.now() + 40000, save: async () => 'shot' });
+	assert.deepEqual(clicks.sort(), ['News', ...labels]);
+	assert.equal(result.tested, 9);
+});
 
 test('pop-up fields get a neutral sample value that fits the question', () => {
 	assert.equal(sampleValue({ label: 'Enter your city or location' }), 'New York');
@@ -93,6 +191,18 @@ test('replay returns a stored page only while its structure and the run settings
 	assert.equal(await fresh.lookup('shop.test', 'https://shop.test/', { fingerprint: 'abc', settings }), undefined, 'old results expire');
 });
 
+test('player keeps the selected environment and adds only the requested layout', () => {
+	const session = { engine: 'chromium', environmentSnapshot: { device: 'Surface Laptop 5', platform: 'Windows', browserCode: 'CHR' },
+		scopeSelection: ['desktop-layout', 'mobile-layout'], selectedTests: ['responsive'] };
+	const chosen = resolveViews(session);
+	assert.equal(chosen.length, 2);
+	assert.match(chosen[0].profile.label, /Surface Laptop 5/);
+	assert.deepEqual(chosen[1].profile.viewport, { width: 390, height: 844 });
+	assert.deepEqual(resolveViews({ ...session, selectedTests: ['navigation'] }), [chosen[0]]);
+	assert.deepEqual(resolveViews({ ...session, scopeSelection: ['desktop-layout'] }), [chosen[0]]);
+	assert.equal(resolveViews({ ...session, qaViews: [{ engine: 'firefox', size: 'mobile' }] }).length, 1);
+});
+
 test('views: the run browser at three sizes by default, or the browsers and devices the owner chose', () => {
 	const standard = resolveViews({ engine: 'chromium', device: 'desktop' });
 	assert.equal(standard.length, 3);
@@ -123,10 +233,19 @@ test('the dashboard sees each page as a step with its tools, and a plain feature
 	], coverage: {}, limitations: [] } });
 	assert.equal(state.version, 2);
 	assert.equal(state.phases.find(phase => phase.id === 'pages').status, 'running');
-	assert.deepEqual(state.plan.summary, { total: 3, revisions: 0, passed: 2, failed: 0, running: 1, pending: 0 });
+	assert.deepEqual(state.plan.summary, { total: 3, revisions: 0, passed: 2, failed: 0, running: 1, pending: 0,
+		blocked: 0, inconclusive: 0, not_applicable: 0, unsupported: 0, not_executed: 0 });
 	assert.ok(state.plan.scenarios[0].evidence.some(line => /Form validation/.test(line)), 'the checks that ran are listed in plain words');
 	assert.match(state.plan.scenarios[1].reason, /replayed/);
 	assert.equal(describeFeatures(obs().features), 'static content');
+});
+
+test('the player plan counts unsuccessful and unfinished outcomes', () => {
+	const outcomes = ['inconclusive', 'blocked', 'not_executed'];
+	const { plan } = publicPlayerState({ hybrid: { journeys: outcomes.map(outcome => ({ goal: outcome, outcome })) } });
+	assert.equal(plan.summary.total, outcomes.length);
+	for (const outcome of outcomes) assert.equal(plan.summary[outcome], 1);
+	assert.equal(plan.summary.passed, 0);
 });
 
 test('one issue in several places is published once, with every example', async () => {

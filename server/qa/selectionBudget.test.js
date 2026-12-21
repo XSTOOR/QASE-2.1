@@ -1,6 +1,57 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { selectedCoverage } from '../../public/qaSelectedCoverage.js';
+
+test('the same recorded viewport twice cannot establish responsive coverage', () => {
+	const playerViews = [{ key: 'wide', viewport: { width: 1504, height: 1003 } },
+		{ key: 'phone', viewport: { width: 390, height: 844 } }];
+	const auditedViews = [{ key: 'wide' }, { key: 'wide' }];
+	const scenarios = [{ id: 'page-0', unit: 'page', toolEvidence: { page_audit: { tested: 2, auditedViews } } }];
+	const check = () => selectedCoverage({ selectedTests: ['responsive'], playerViews, scenarios })[0];
+	assert.equal(check().gap, true);
+	auditedViews[1] = { key: 'phone' };
+	assert.equal(check().gap, false);
+	scenarios.push({ id: 'page-1', unit: 'page', toolEvidence: { page_audit: { tested: 0 } } });
+	assert.equal(check().status, 'Partial');
+	assert.equal(check().gap, true);
+	scenarios[1].toolEvidence.page_audit = { tested: 2 };
+	assert.equal(check().gap, true);
+});
+
+test('player reports unverified media and a discovered sign-in as coverage gaps', () => {
+	const playerViews = [{ key: 'desktop', viewport: { width: 1440, height: 900 } }];
+	const graph = { pages: [{ status: 200 }], auth: { detected: true }, features: { media: true } };
+	const scenarios = [
+		{ id: 'page-0', unit: 'page', mediaObserved: 1, toolEvidence: { media: { tested: 1 } } },
+		{ id: 'page-1', unit: 'page', mediaObserved: 1, toolEvidence: { media: { tested: 0, inconclusive: 'Media metadata did not load.' } } }
+	];
+	const rows = selectedCoverage({ selectedTests: ['media', 'authentication'], playerViews, graph, scenarios });
+	assert.deepEqual(rows.map(row => row.status), ['Partial', 'Blocked']);
+	assert.ok(rows.every(row => row.gap));
+	scenarios[1].toolEvidence.media = { tested: 1 };
+	assert.equal(selectedCoverage({ selectedTests: ['media'], playerViews, graph, scenarios })[0].status, 'Executed');
+});
+
+test('player selection coverage reflects individual tools without counting another page pass', () => {
+	const scenarios = [
+		{ id: 'page-0', unit: 'page', state: 'passed', toolEvidence: {
+			page_audit: { tested: 1 }, navigation: { tested: 3 }, forms: { tested: 0 }
+		} },
+		{ id: 'page-1', unit: 'page', state: 'failed', toolEvidence: {
+			page_audit: { tested: 1 }, navigation: { tested: 1, inconclusive: 'Link response unavailable.' }
+		} },
+		{ id: 'site', unit: 'site', state: 'passed', tested: 3 }
+	];
+	const selectedTests = ['navigation', 'forms', 'responsive', 'console_health', 'broken_links', 'search'];
+	const playerViews = [{ viewport: { width: 1440, height: 900 } }];
+	const rows = selectedCoverage({ selectedTests, scenarios, playerViews });
+	assert.deepEqual(rows.map(row => row.status), ['Partial', 'Not run', 'Limited', 'Monitored', 'Executed', 'Not run']);
+	assert.deepEqual(rows[0].checkIds, ['page-0', 'page-1']);
+	assert.match(rows[0].reason, /Link response unavailable/);
+	assert.deepEqual(rows[4].checkIds, ['site']);
+	assert.equal(rows[4].gap, false);
+	assert.equal(rows[2].gap, true);
+});
 import { createQaModels, qaModelSettings } from './models.js';
 import { executionQueue, navigationReviewMs, pageDeadline, reviewReserve } from './engine.js';
 import { evaluateCompletion } from './completionGate.js';

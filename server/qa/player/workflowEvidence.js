@@ -1,16 +1,39 @@
 const HEADING_EXPECTATION = /(?:^|\s)Visible heading: ["“]([^"”\r\n]{1,200})["”]\.?$/i;
 
+const VERIFY_HEADING = /(?:[.!]\s+|\s*,?\s+and\s+)(?:verify|confirm|check)\s+(.+?)\s*[.!]?$/i;
+const NAMED_HEADING = /^(?:that\s+)?(?:the\s+)?(.+?)\s+heading(?:\s+is\s+visible)?$/i;
+const HEADING_EQUALS = /^(?:that\s+)?(?:the\s+)?(?:visible\s+)?heading\s+(?:is|reads|says)\s+(.+?)(?:\s+is\s+visible)?$/i;
+const QUOTED_HEADING = /^(?:"([^"\r\n]{1,200})"|“([^”\r\n]{1,200})”|'([^'\r\n]{1,200})'|‘([^’\r\n]{1,200})’)$/;
+const UNSPECIFIED_HEADING = /^(?:a|an|any|the|a .+|an .+|any .+|the .+|visible|correct|expected|page|main|appropriate|matching|new|same|first|next)(?:\s+(?:heading|text|title|one))?$/i;
+
+function naturalHeading(text) {
+	const equality = HEADING_EQUALS.exec(text);
+	const named = (equality ?? NAMED_HEADING.exec(text))?.[1]?.trim();
+	if (!named) return undefined;
+	const quoted = QUOTED_HEADING.exec(named);
+	if (quoted) return quoted.slice(1).find(value => value !== undefined)?.trim();
+	// In “the About heading”, a name must be distinguishable from a description.
+	if (!equality && !/^\p{Lu}/u.test(named)) return undefined;
+	if (UNSPECIFIED_HEADING.test(named) || /\s+(?:or|and|contains|matches)\s+/i.test(named)) return undefined;
+	return /^[\p{L}\p{N}][\p{L}\p{N} &'’–-]{0,199}$/u.test(named) ? named : undefined;
+}
+
 /** The same explicit heading expectation can come from a saved case or the launcher. */
 export function playerJourneyRequest(goal, expected) {
 	if (!goal || expected != null) return { goal, expected };
-	const assertion = HEADING_EXPECTATION.exec(goal);
-	const action = assertion && goal.slice(0, assertion.index).trim();
-	return action ? { goal: action, expected: assertion[0].trim() } : { goal, expected };
+	const request = goal.trim();
+	const explicit = HEADING_EXPECTATION.exec(request);
+	if (explicit?.index > 0) return { goal: request.slice(0, explicit.index).trim(), expected: explicit[0].trim() };
+	const verification = VERIFY_HEADING.exec(request);
+	const heading = verification && naturalHeading(verification[1]);
+	const action = verification && request.slice(0, verification.index).trim();
+	if (!heading || !action) return { goal, expected };
+	return { goal: action, expected: `Visible heading: “${heading}”` };
 }
 
 export function journeyHeading(expected) {
 	const assertion = HEADING_EXPECTATION.exec(String(expected ?? '').trim());
-	return assertion?.index === 0 ? assertion[1] : undefined;
+	return assertion?.index === 0 ? assertion[1] : naturalHeading(String(expected ?? '').trim().replace(/[.!]$/, ''));
 }
 
 /** Only an explicit, machine-checkable expectation can verify a free-form journey. */

@@ -17,12 +17,14 @@
  */
 import { candidate } from '../findings.js';
 import { auditPage } from '../detectors/page.js';
+import { inspectMedia } from '../detectors/media.js';
 import { testInteractions, testHoverMenus, testReducedMotion } from '../detectors/interactions.js';
 import { testIdle } from '../detectors/dom.js';
 import { testForms } from '../detectors/forms.js';
 import { checkLinks } from '../crawl.js';
 import { discoverViews, routeTemplate } from '../uiCrawl.js';
 import { dismissOverlays } from '../overlays.js';
+import { isSignInPage } from '../signin.js';
 
 const pathOf = url => { try { const u = new URL(url); return `${u.pathname}${u.search}` || '/'; } catch { return url; } };
 const empty = () => ({ candidates: [], tested: 0, evidence: [] });
@@ -33,16 +35,34 @@ const tagText = (html, tag) => textOf((String(html).match(new RegExp(`<${tag}[^>
 
 const pageAudit = {
 	id: 'page_audit', label: 'Layout, accessibility, console and performance audit', scope: 'views', always: true,
-	async run({ url, views, save }) {
+	async run({ url, views, save, pageExpectations }) {
 		const out = empty();
-		await Promise.all(views.map(async view => {
-			const result = await auditPage(view.page, { url, viewport: view.name, touch: view.profile.hasTouch, log: view.log, save }).catch(() => undefined);
-			if (!result) return;
-			out.candidates.push(...result.candidates);
-			out.tested++;
-			if (result.metrics?.unmeasured?.length) out.evidence.push(`${view.label} does not report ${result.metrics.unmeasured.join(', ')}.`);
+		out.auditedViews = [];
+		const results = await Promise.all(views.map(async view => {
+			const viewport = await view.page.evaluate(() => ({
+				width: screen.width, height: screen.height, layoutWidth: innerWidth, layoutHeight: innerHeight,
+				touch: navigator.maxTouchPoints > 0, dpr: devicePixelRatio
+			})).catch(() => undefined);
+			const result = await auditPage(view.page, { url, viewport: view.name, touch: view.profile.hasTouch, log: view.log, save, pageExpectations }).catch(() => undefined);
+			return { view, viewport, result };
 		}));
-		out.evidence.unshift(`Audited ${pathOf(url)} in ${views.map(view => view.label).join(', ')}.`);
+		const missed = [];
+		for (const { view, viewport, result } of results) {
+			if (result) out.candidates.push(...result.candidates);
+			const expected = view.profile.viewport;
+			if (!result || !viewport || viewport.width !== expected.width || viewport.height !== expected.height
+				|| (view.profile.hasTouch && !viewport.touch) || (view.status && view.status >= 400)) {
+				missed.push(view.label);
+				continue;
+			}
+			out.auditedViews.push({ key: view.key, ...viewport });
+			out.evidence.push(`${view.label} · measured screen ${viewport.width}×${viewport.height}, layout ${viewport.layoutWidth}×${viewport.layoutHeight}`);
+			if (result.metrics?.unmeasured?.length) out.evidence.push(`${view.label} does not report ${result.metrics.unmeasured.join(', ')}.`);
+			out.evidence.push(...(result.contentEvidence ?? []));
+			if (result.contentGap) out.inconclusive = result.contentGap;
+		}
+		out.tested = out.auditedViews.length;
+		if (missed.length) out.inconclusive = [out.inconclusive, 'Could not verify the page audit in ' + missed.join(', ') + '.'].filter(Boolean).join(' ');
 		return out;
 	}
 };
@@ -106,7 +126,7 @@ const interactions = {
 	id: 'interactions', label: 'Menus, toggles, tabs, dialogs and carousels', scope: 'page',
 	question: 'Does this page have interactive controls (menus, toggles, tabs, accordions, dialogs, carousels) worth clicking through?',
 	applies: obs => (obs.features.disclosures || 0) + (obs.features.dialogs || 0) + (obs.features.menus || 0) + (obs.features.carousels || 0) > 0,
-	async run({ url, views, browser, save, deadline, seenControls, leakBudget }) {
+	async run({ url, views, browser, save, deadline, seenControls, leakBudget, publicReadOnly }) {
 		const out = empty();
 		// The desktop view and one touch view: touch changes how menus open.
 		const chosen = [views[0], views.find(view => view.profile.hasTouch && view !== views[0])].filter(Boolean);
@@ -118,11 +138,33 @@ const interactions = {
 			await view.browser.goto(view.page, url, view.log, { quietMs: 1000 }).catch(() => {});
 			await dismissOverlays(view.page).catch(() => []);
 			view.browser.setActivePage?.(view.page);
-			const result = await testInteractions(view.page, { url, viewport: view.name, browser: view.browser ?? browser, reload, save, limit: 8, deadline, seen, leakBudget, touch: Boolean(view.profile.hasTouch || view.profile.isMobile) }).catch(() => undefined);
-			if (!result) return;
+			// Only offer a second document to the detector for a single public view.
+			// It partitions identical inventories before the first click, otherwise
+			// the original tab owns every action. Never replay an uncertain click.
+			const openPeer = publicReadOnly && views.length === 1 ? async () => {
+				const peer = await view.browser.openPage(view.profile, { isolated: true, anonymous: true, interaction: true });
+				const load = async quietMs => {
+					const response = await view.browser.goto(peer.page, url, peer.log, { quietMs });
+					if (peer.page.url() !== url || (response?.status?.() ?? peer.log.mainResponse?.status ?? 500) >= 400
+						|| await isSignInPage(peer.page)) throw new Error('Public interaction page unavailable');
+					await dismissOverlays(peer.page);
+				};
+				try {
+					await load(1000);
+					return { page: peer.page, reload: () => load(300) };
+				} catch {
+					await peer.page.close().catch(() => {});
+				}
+			} : undefined;
+			const result = await testInteractions(view.page, { url, viewport: view.name, browser: view.browser ?? browser, reload, openPeer, save,
+				readOnlyPublic: Boolean(publicReadOnly), reserveDialog: Boolean(publicReadOnly),
+				limit: 8, deadline, seen, leakBudget, touch: Boolean(view.profile.hasTouch || view.profile.isMobile) });
+			if (result.timingGap) out.inconclusive ??= result.timingGap;
 			out.candidates.push(...result.candidates);
 			out.tested += result.tested;
 			out.evidence.push(`${view.label}: ${result.tested} control(s) clicked.`);
+			if (result.partitioned) out.evidence.push('Two tabs matched the same control list and split the checks.');
+			if (publicReadOnly) out.evidence.push(...result.timings);
 		}));
 		return out;
 	}
@@ -221,7 +263,10 @@ const uiWalk = {
 				if (view.kind === 'route') { if (enqueue(view.url)) screens++; }
 				else panels.push(`${view.kind} "${view.label}"`);
 			} }).catch(() => []);
-		return { candidates: [], tested: (stats.clicks ?? 0), panels, screens, evidence: [`Clicked ${stats.clicks ?? 0} control(s) on ${pathOf(url)}: ${panels.length} panel/tab/dialog(s)${screens ? `, ${screens} new screen(s) queued` : ''}.`] };
+		return { candidates: [], tested: (stats.clicks ?? 0), panels, screens, evidence: [
+			`Clicked ${stats.clicks ?? 0} control(s) on ${pathOf(url)}: ${panels.length} panel/tab/dialog(s)${screens ? `, ${screens} new screen(s) queued` : ''}.`,
+			...(stats.observations ?? [])
+		] };
 	}
 };
 
@@ -242,6 +287,24 @@ const links = {
 	}
 };
 
+// Explicit media coverage uses the already-open views before tools change the page.
+export const selectedMedia = {
+	id: 'media', label: 'Media loading, autoplay and captions', scope: 'views',
+	async run({ url, views }) {
+		const out = { ...empty(), observed: 0 };
+		for (const view of views) {
+			const result = await inspectMedia(view.page, { url, viewport: view.name }).catch(() => undefined);
+			if (!result) { out.inconclusive = 'Media could not be inspected in ' + view.label; continue; }
+			out.candidates.push(...result.candidates);
+			out.tested += result.tested;
+			out.observed += result.observed;
+			out.evidence.push(view.label + ': ' + (result.observed ? result.evidence.join('; ') : 'No media element observed.'));
+			if (result.inconclusive) out.inconclusive = view.label + ': ' + result.inconclusive;
+		}
+		if (out.observed > 0 && !out.tested && !out.inconclusive) out.inconclusive = 'No media outcome could be verified.';
+		return out;
+	}
+};
 export const PAGE_TOOLS = [pageAudit, navigation, interactions, hoverMenus, forms, idle, reducedMotion, uiWalk];
 export const SITE_TOOLS = [links];
-export const TOOLS = Object.fromEntries([...PAGE_TOOLS, ...SITE_TOOLS].map(tool => [tool.id, tool]));
+export const TOOLS = Object.fromEntries([...PAGE_TOOLS, selectedMedia, ...SITE_TOOLS].map(tool => [tool.id, tool]));

@@ -1314,7 +1314,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 			}
 			const result = light
 				? { candidates: [], metrics: await page.evaluate(() => ({ title: document.title, forms: document.forms.length, controls: document.querySelectorAll('button, input, select, textarea, [role=button]').length, links: [...document.querySelectorAll('a[href]')].slice(0, 400).map(anchor => ({ href: anchor.href, text: (anchor.innerText || anchor.getAttribute('aria-label') || '').trim().slice(0, 80) })) })).catch(() => ({ links: [] })) }
-				: await auditPage(page, { url: finalUrl, viewport: primary.name, touch: primary.hasTouch, log, save });
+				: await auditPage(page, { url: finalUrl, viewport: primary.name, touch: primary.hasTouch, log, save, pageExpectations: diagnostics.pageExpectations });
 			if (review) {
 				review.notes.push(...(result.visualEvidence ?? []));
 				review.gap ??= result.visualGap;
@@ -1893,7 +1893,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 					await progress(`Checking ${pathOf(url)} on ${profile.label}`);
 					const { page, log } = await openPage(url, { profile });
 					try {
-						const audit = await auditPage(page, { url, viewport: profile.name, touch: profile.hasTouch, log, save });
+					const audit = await auditPage(page, { url, viewport: profile.name, touch: profile.hasTouch, log, save, pageExpectations: diagnostics.pageExpectations });
 						addCandidates(audit.candidates);
 						inconclusive ??= audit.visualGap;
 						tested++;

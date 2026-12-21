@@ -244,6 +244,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 				try {
 					const body = await reasonerRequest({
 						messages, max_tokens: maxTokens, temperature,
+						...(settings.reasoner.disableThinking ? { thinking: { type: 'disabled' } } : {}),
 						...(tools?.length ? { tools, tool_choice: 'auto' } : {})
 					}, signal);
 					const usage = body?.usage ?? {};
@@ -258,6 +259,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 					// Charge even an incomplete reply, but never extract a verdict
 					// from an interrupted completion or a provider refusal.
 					if (requireComplete && (choice?.message?.refusal || (choice?.finish_reason != null && choice.finish_reason !== 'stop'))) {
+						if (choice?.finish_reason === 'length') failure = 'Response limit reached';
 						return undefined;
 					}
 					const message = choice?.message ?? {};
