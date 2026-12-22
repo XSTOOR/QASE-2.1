@@ -14,7 +14,7 @@ import { renderReportBrief } from './reportBrief.js';
 export const isQaEvidenceRun = session => session?.mode === 'qa' && session.hybrid?.version === 2;
 
 const PHASE_TONE = { done: 'pass', running: 'active', failed: 'fail', skipped: 'gap', pending: 'neutral' };
-const PHASE_LABEL = { done: 'Done', running: 'In progress', failed: 'Did not complete', skipped: 'Skipped', pending: 'Waiting' };
+const PHASE_LABEL = { waiting: 'Awaiting review', paused: 'Paused', done: 'Done', running: 'In progress', failed: 'Did not complete', skipped: 'Skipped', pending: 'Waiting' };
 const SEVERITY_TONE = { critical: 'fail', high: 'fail', medium: 'gap', low: 'neutral', info: 'neutral' };
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'];
 
@@ -100,6 +100,29 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 	const summaryView = renderResultsSummary(session, { document: doc, onFinding, filter: previous?.querySelector('.rs-filter.is-on')?.dataset.outcome, open: [...(previous?.querySelectorAll('.rs-row details[open]') ?? [])].map(node => node.closest('.rs-row').dataset.checkId) });
 	if (summaryView) workspace.append(summaryView);
 
+	const checks = session.report?.qaEngine?.cases;
+	if (Array.isArray(checks) && checks.length) {
+		const card = create('section', 'qe-card');
+		card.append(create('h3', '', 'Business and form checks'));
+		for (const [state, label] of [['failed', 'Assertion failed'], ['inconclusive', 'Could not verify'], ['passed', 'Passed'], ['observed', 'Observation only']]) {
+			const rows = checks.filter(row => row.state === state);
+			if (!rows.length) continue;
+			const group = details(label + ' (' + rows.length + ')');
+			group.dataset.caseState = state;
+			group.open = root.querySelector('[data-case-state="' + state + '"]')?.open ?? (state === 'failed');
+			const list = create('ul', 'qe-list');
+			for (const row of rows) {
+				const item = create('li', '');
+				item.append(create('strong', '', row.step), create('div', '', row.page + ' · ' + row.view),
+					create('div', '', 'Expected ' + row.expected + ' · Actual ' + row.actual));
+				list.append(item);
+			}
+			group.append(list);
+			card.append(group);
+		}
+		workspace.append(card);
+	}
+
 	// Technical detail stays one click away, so the results read first.
 	const technical = details('Technical details: coverage, plan, stages and models');
 	technical.classList.add('qe-technical-more');
@@ -112,7 +135,7 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 	metric((coverage.viewports ?? []).length, 'viewports');
 	metric(coverage.interactions, 'controls & animations tested');
 	metric(coverage.forms, 'forms tested');
-	metric(coverage.securityChecks, 'security checks');
+	if (!state.publicOnly) metric(coverage.securityChecks, 'security checks');
 	if (coverage.exploration) metric(coverage.exploration, 'AI exploration steps');
 	technical.append(metrics);
 
@@ -202,9 +225,22 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 	if (models) {
 		const card = details('Models used');
 		const list = create('ul', 'qe-list');
-		const reasoner = models.reasoner ?? {}, jev = models.jev ?? {};
-		list.append(create('li', '', `Reasoning model ${reasoner.model ?? ''}: ${reasoner.enabled === false ? 'not configured' : `${reasoner.calls ?? 0} calls${reasoner.failures ? `, ${reasoner.failures} failed` : ''}`}`));
-		list.append(create('li', '', `JEV ${jev.model ?? ''}: ${jev.enabled === false ? 'not configured' : `${jev.calls ?? 0} verification calls${jev.failures ? `, ${jev.failures} failed` : ''}`}`));
+		for (const [name, model] of [['JEV', models.jev], ['Reasoning model', models.reasoner]]) {
+			if (!model) continue;
+			const row = create('li', '');
+			const tokens = model.tokens ?? ((model.inputTokens ?? 0) + (model.outputTokens ?? 0));
+			const usage = model.enabled === false ? 'Not configured' : [
+				(model.calls ?? 0) + ' calls', model.failures ? model.failures + ' failed' : '',
+				tokens ? tokens.toLocaleString('en-US') + ' tokens' : ''
+			].filter(Boolean).join(' · ');
+			row.append(create('strong', '', [name, model.model].filter(Boolean).join(' · ')), create('div', '', usage));
+			for (const [purpose, item] of Object.entries(model.byPurpose ?? {})) {
+				const counts = [item.calls + (item.calls === 1 ? ' call' : ' calls'),
+					item.inputTokens.toLocaleString('en-US') + ' in', item.outputTokens.toLocaleString('en-US') + ' out'];
+				row.append(create('div', '', [purpose, ...counts].join(' · ')));
+			}
+			list.append(row);
+		}
 		card.append(list);
 		technical.append(card);
 	}
@@ -230,6 +266,8 @@ function present(root, session, evidence, { live, error, retry, onFinding, onFin
 
 
 const STEP_STATE = {
+	waiting: { label: 'Awaiting review', icon: '…' },
+	paused: { label: 'Paused', icon: 'Ⅱ' },
 	done: { label: 'Done', icon: '✓' },
 	running: { label: 'In progress', icon: '' },
 	failed: { label: 'Did not finish', icon: '!' },
@@ -307,7 +345,7 @@ function presentPlan(root, session, { error, retry, onFindings }) {
 	for (const [label, value] of [
 		['Viewports', viewports.length ? `${viewports[0]}${viewports.length > 1 ? ` + ${viewports.length - 1} more` : ''}` : 'Desktop, then tablet and mobile'], ['Browser', engine],
 		['Signed in', state.signedIn ? 'Yes, read-only' : state.loginWall ? 'No (public pages)' : 'Not needed'],
-		['AI', [models.reasoner?.enabled ? 'Reasoning model' : '', models.jev?.enabled ? 'JEV verification' : ''].filter(Boolean).join(' + ') || 'Automated checks only']
+		['AI', [models.reasoner?.enabled ? 'Reasoning model' : '', models.jev?.enabled ? 'JEV' : ''].filter(Boolean).join(' + ') || 'Automated checks only']
 	]) {
 		const item = create('li');
 		item.append(create('span', 'qp-meta-label', label), create('span', 'qp-meta-value', value));
@@ -336,7 +374,7 @@ function presentPlan(root, session, { error, retry, onFindings }) {
 	stat((coverage.viewports ?? []).length, 'Viewports');
 	stat(coverage.interactions, 'Controls');
 	stat(coverage.forms, 'Forms');
-	stat(coverage.securityChecks, 'Security checks');
+	if (!state.publicOnly) stat(coverage.securityChecks, 'Security checks');
 	if (!findings.length && state.candidates) stat(state.candidates, 'To verify');
 	plan.append(stats);
 
@@ -457,7 +495,7 @@ export function createQaEvidenceWorkspace({ api, plan, report, ...actions }) {
 
 	function render() {
 		if (!session) return;
-		const snapshot = JSON.stringify([session.id, session.status, session.statusDetail, session.report?.ts, session.findings?.length, session.hybrid?.phases, session.hybrid?.coverage, session.hybrid?.plan?.summary, (session.hybrid?.plan?.scenarios ?? []).map(item => item.state[0]).join(''), session.hybrid?.capabilities, session.hybrid?.gate, session.hybrid?.limitations, session.hybrid?.signedIn, session.hybrid?.candidates, evidence?.dismissed?.length, error]);
+		const snapshot = JSON.stringify([session.id, session.status, session.statusDetail, session.report?.ts, session.hybrid?.models?.jev?.calls, session.hybrid?.models?.reasoner?.calls, session.findings?.length, session.hybrid?.phases, session.hybrid?.coverage, session.hybrid?.plan?.summary, (session.hybrid?.plan?.scenarios ?? []).map(item => item.state[0]).join(''), session.hybrid?.capabilities, session.hybrid?.gate, session.hybrid?.limitations, session.hybrid?.signedIn, session.hybrid?.candidates, evidence?.dismissed?.length, error]);
 		if (snapshot === signature) return;
 		signature = snapshot;
 		const options = { ...actions, error, retry: () => schedule(0) };

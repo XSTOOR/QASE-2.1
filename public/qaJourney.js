@@ -61,8 +61,10 @@ export function createQaJourney({ document, getState, changed, onBlocked }) {
 		nextButton.hidden = step === 2;
 		nextButton.className = step === 1 ? 'btn btn-primary' : 'btn btn-ghost';
 		nextButton.textContent = step === 0 ? 'Customize checks' : 'Review test run';
-		$('qa-start').querySelector('.modal-body').scrollTop = 0;
 		sync(); changed();
+		const body = $('qa-start').querySelector('.modal-body');
+		body.scrollTop = 0;
+		if (body.scrollTo) body.scrollTo({ top: 0, behavior: 'instant' });
 		panels[step].querySelector('h2')?.focus({ preventScroll: true });
 	}
 	function sync() {
@@ -74,7 +76,7 @@ export function createQaJourney({ document, getState, changed, onBlocked }) {
 		submit.disabled = Boolean(state.busy || !ready || blocked || !normalized);
 		$('journey-review-url').textContent = normalized || 'Add a website';
 		$('journey-review-checks').textContent = `${state.checks} selected`;
-		$('journey-review-devices').textContent = state.environmentLabel || state.browserLabel || 'Choose one browser and one device';
+		$('journey-review-devices').textContent = state.viewLabel || state.environmentLabel || state.browserLabel || 'Choose one browser and one device';
 		$('journey-review-model').textContent = state.config?.model || 'Provided by Qase';
 		const writes = $('qa-allow-test-writes');
 		if ($('journey-review-access')) $('journey-review-access').textContent = writes?.checked ? 'Reads, local input checks and marked test records (up to 10 submissions)' : 'Reads and local input checks; no test-record submissions';
@@ -83,7 +85,7 @@ export function createQaJourney({ document, getState, changed, onBlocked }) {
 		$('journey-review-goal').textContent = goal;
 		const reason = state.busy ? 'Creating your run…'
 			: blocked || (!ready ? 'Qase’s model service is unavailable. Your test setup is preserved.'
-				: step === 1 ? 'One browser configuration will run.'
+				: step === 1 ? (state.viewLabel || 'One browser configuration will run.')
 				: 'Qase will discover the application and save evidence from executed checks.');
 		if (reason !== lastAnnouncement) { $('journey-footer-hint').textContent = reason; lastAnnouncement = reason; }
 		nextButton.disabled = Boolean(state.busy) || (step === 1 && Boolean(blocked));

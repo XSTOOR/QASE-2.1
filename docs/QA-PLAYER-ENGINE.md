@@ -4,7 +4,112 @@ The default engine for QA runs since 14 Dec 2026. Code: `server/qa/player/`.
 The earlier adaptive engine (`server/qa/engine.js`) is still there: set
 `QASE_QA_ENGINE=adaptive` to use it for new runs. A run keeps the engine it started with.
 
-## Who does what
+## Page-driven mode
+
+Set `QASE_PLAYER_PAGE_DRIVEN=true` in the server environment for new player runs.
+The mode is saved with the run. Leaving the variable unset keeps the existing
+planner for new runs. The adaptive engine is a separate option.
+
+1. **Discover.** The first visit opens the submitted URL concurrently in the selected
+   views. There is no separate planning visit. Each view supplies navigation,
+   content and login signals. The player keeps query parameters and hash routes
+   such as `#/cart`, drops ordinary anchors and rejects URLs containing credentials.
+   The default budget is 30 distinct URLs. A verified sign-in can trigger a second
+   visit to a protected URL. Reports distinguish replay, sampling and untested links.
+2. **Select checks.** JEV chooses from eligible tools, page categories and observed
+   read-only goals. Required checks always run. Search, media and WebSocket checks
+   can run when the feature appears. The player reuses those results when assembling
+   suite evidence. Origin checks run once. Link checks and cross-page comparisons
+   use the accumulated page list. Specialist suites use the primary profile.
+3. **Handle accounts.** A login gate pauses new work until other page tasks finish.
+   The secure account handler prompts at most once. Skipping leaves public testing
+   active and records a coverage gap. After sign-in each selected view must display
+   a logout control or reach the configured expected URL without another sign-in
+   challenge. Signed-in page checks stay on that verified browser lane. A read-only
+   journey interrupted by a login gate can restart once in the verified session.
+4. **Act together.** The owner's requested journey takes priority. JEV chooses one
+   action per step. Each view matches a unique live control by label, role, input
+   type and link destination. A missing or ambiguous control, timeout or refused
+   navigation stops that view. The others continue. The journey trace records
+   step ID, engine, viewport, timestamps and result. Write-enabled journeys run
+   in one view to avoid repeating submissions. JEV outages leave unsupported
+   journeys unconfirmed while eligible rule-based checks continue.
+5. **Review.** The first reasoning request occurs during verification. A vision
+   probe gates screenshot review. Screenshots queued for layout comparison have
+   a 32 MiB memory budget. A journey needs evidence in every requested view to
+   pass. A save workflow also needs persistence evidence. Partial results cannot
+   replace a complete comparison baseline.
+
+The URL budget controls discovery. Journeys, specialized checks and verification
+may revisit pages. A state change at the same URL is observed within the journey.
+The player does not enumerate every possible client-side state. Repeated layout
+sampling still opens all selected views in page-driven mode.
+
+### Preview and model usage
+
+The preview follows the first selected browser and size. Other views still run their checks.
+Pages enter the preview queue in dispatch order. A background tab cannot take over an
+open page. When that page finishes, the preview follows the oldest active page.
+A journey returns to the primary browser even if another worker finished the last page.
+Actions wait for all participating views before the next decision. The dashboard
+shows the journey as awaiting review while the crawl resumes.
+
+In Results, open **Technical details → Models used** to see calls and reported input
+and output tokens per purpose. JEV handles tool selection, navigation label matching,
+journey actions and candidate verification. The configured reasoning model handles
+the vision check, journey evidence, screenshot comparisons, visual review,
+escalations and report writing when needed. There is no startup planning call in
+page-driven mode. The separate default planner mode below has different timing.
+
+For a public demo, set `QASE_PLAYER_PUBLIC_ONLY=true` and
+`QASE_QA_ASK_CREDENTIALS=false`. The browser blocks HTTP methods other than GET,
+HEAD and OPTIONS. The player excludes active security tests and runs the link check
+as its only site-wide tool. Use a public URL without credentials. Server-side
+changes and authenticated workflows are outside this demo scope.
+
+### Optional dependency evidence
+
+`QASE_PLAYER_DEPENDENCY_REPORT` points to a local JSON file supplied by the
+operator, up to 8 MiB. Set `origin` to the exact scheme, hostname and port of the
+tested site. Set `lockfile` to its npm package-lock v2 or v3 object and
+`advisories` to an array of OSV records with CVE or GHSA IDs. The importer
+compares exact runtime versions with the records' explicit npm
+`affected[].versions` lists. It skips development dependencies, links and
+withdrawn records. A single unambiguous introduced/fixed interval can supply
+fix guidance. Range-only records and unknown versions remain unverified.
+The inventory describes the supplied build. It cannot establish what is deployed
+or whether an affected component is reachable. No advisory lookup runs remotely.
+
+### Local regression checks
+
+Run `node --test server/qa/player/*.test.js` with Playwright's Chromium, Firefox
+and WebKit installed. The integration fixtures use loopback servers and simulated
+model responses. The three-browser Pricing fixture delays Chromium and omits the
+control in WebKit. Inspect the trace and the coverage gap together. The sign-in
+fixture checks skip and authorized paths. The budget fixture offers 31 URLs.
+Before enabling by default, compare both modes on the same fixture with replay
+disabled and check elapsed time, model usage, missed defects and false positives.
+
+### Business and form checks
+
+JEV can select four additional checks in the existing page decision. Each selected
+check runs only in eligible views, in a fresh isolated context with a 15-second
+limit. The player blocks writes during loading and blocks network requests during
+the interaction. A blocked fetch, XHR or navigation makes the result inconclusive.
+These checks exercise local behavior and do not verify persistence on the server.
+
+| Tool | What the player verifies |
+| --- | --- |
+| `case_boundaries` | Up to five eligible empty fields and 20 inputs per view. Required values, lengths, numeric limits, email and URL formats, Unicode and whitespace where applicable. |
+| `case_filter` | A known term narrows a local list, an unmatched term shows feedback and clearing restores the original order. |
+| `case_cart` | A single unambiguous Add to cart, bag or basket control increases the visible count by one. |
+| `case_quantity` | For the first supported row with a matching initial total, increase quantity by one and restore it. Check the line total after each change using integer minor units. |
+
+The results group steps by outcome and show the page, view, expectation and observation.
+A failed assertion enters normal finding verification. An observation alone never
+counts as a pass. Ambiguous controls, discounts and unsupported price formats limit coverage.
+
+## Default planner mode
 
 | Part | Job | Calls per run |
 |---|---|---|
@@ -17,11 +122,11 @@ The earlier adaptive engine (`server/qa/engine.js`) is still there: set
 JEV and the reasoning model only decide; the tools do the work. If JEV is down, each tool's
 prerequisite decides (no form → no form tool), so testing never stops on a model outage.
 
-## The loop
+### The default loop
 
 Three lists drive the run: **pages to visit** (starts with the target; grows with every link
 found), **findings**, and **features** seen on each page. Pages run `QASE_PLAYER_PARALLEL`
-at a time (default 2). For each page:
+at a time (default based on available cores). For each page:
 
 1. Open it in every view at once (one browser per engine, one context per screen).
 2. Clear pop-ups (`blockers.js`): cookie banners and tours are closed with their own
@@ -143,16 +248,20 @@ browser only.
 | Variable | Default | Meaning |
 |---|---|---|
 | `QASE_QA_ENGINE` | `player` | `adaptive` = earlier engine for new runs |
+| `QASE_PLAYER_PAGE_DRIVEN` | off | Enable page-driven discovery and concurrent journey actions |
+| `QASE_PLAYER_DEPENDENCY_REPORT` | unset | Local owner-supplied evidence file for page-driven runs |
+| `QASE_PLAYER_TOOL_SECONDS` | 150 | Per-check time budget |
+| `QASE_PLAYER_PAGE_SECONDS` | 300 | Per-page tool budget |
 | `QASE_QA_MAX_MINUTES` | 15 | Run time limit; pages not reached are listed in the report |
 | `QASE_PLAYER_MAX_PAGES` | 30 | Pages queued per run; more are reported, not tested |
 | `QASE_PLAYER_PARALLEL` | 3 on 8+ cores, 2 on 4–7, 1 below | Pages tested at the same time (each opens one tab per view) |
-| `QASE_PLAYER_JOURNEYS` | 2 | Journeys planned by the reasoning model (0–5), after the owner's |
+| `QASE_PLAYER_JOURNEYS` | 2 | Additional journeys chosen by the planner or JEV (0–5), after the owner’s |
 | `QASE_PLAYER_SUITES` | on | `false` = skip the specialised suites |
 | `QASE_REPLAY` | on | `false` = always test every page |
 | `QASE_REPLAY_DIR` | `.qase/replay` | One JSON file per site |
 | `QASE_REPLAY_MAX_DAYS` | 14 | Stored results older than this are not reused |
 
-There is no per-page time limit: a page is tested completely or the run says it was not reached.
+The report names checks that time out. Page opening and cleanup have a separate allowance.
 
 ## Measured on drytis.com (MacBook, Chrome desktop + mobile, AI models refused with HTTP 402)
 
@@ -264,7 +373,7 @@ engine or the site.
   replay off (`QASE_REPLAY=false`) when a run must re-test everything.
 - The clicking agent has no double-click or drag: in-place editing that opens on double-click (TodoMVC)
   and drag-and-drop journeys end "not confirmed", never as a false pass.
-- Planned journeys need the reasoning model; without it only the owner's journey runs (JEV drives it).
+- In default planner mode, planned journeys need the reasoning model; without it only the owner's journey runs (JEV drives it).
 
 ## Everything the QA agent tests
 

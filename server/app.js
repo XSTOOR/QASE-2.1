@@ -1954,6 +1954,7 @@ export function createApplication(options = {}) {
 			auth: testAccount ? { authorized: true, loginUrl: testAccount.loginUrl, expectedUrl: testAccount.expectedUrl } : undefined });
 		// The engine and the browser × screen choice travel in the QA state, which both stores keep whole.
 		session.hybrid.engineChoice = request.body?.qaEngine ?? (appEnvironment.QASE_QA_ENGINE === 'adaptive' ? 'adaptive' : 'player');
+		if (session.hybrid.engineChoice === 'player') session.hybrid.pageDriven = appEnvironment.QASE_PLAYER_PAGE_DRIVEN === 'true';
 		if (qaViews.length) session.hybrid.requestedViews = qaViews;
 		if (testAccount) {
 			await services.secrets.store(session.id, { QA_USERNAME: testAccount.username, QA_PASSWORD: testAccount.password });

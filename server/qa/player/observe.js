@@ -7,7 +7,8 @@
  * replay to tell whether the page changed since the last run.
  */
 import { createHash } from 'node:crypto';
-import { normalizeUrl } from '../crawl.js';
+import { inspectCases } from './cases.js';
+import { routeUrl } from './discovery.js';
 
 /** Runs in the page. Kept self-contained: Playwright serialises it. */
 function readPage() {
@@ -114,19 +115,21 @@ export function apiCallsFrom(log, origin) {
  * Observes the page. `inScope(url)` limits discovered links to the site under test.
  * Returns the observation; `fingerprint` changes only when the page's structure does.
  */
-export async function observePage(page, { log, inScope, origin }) {
+export async function observePage(page, { log, inScope, origin, discover = false }) {
 	const raw = await page.evaluate(readPage);
 	const internal = [];
 	const external = [];
 	const seen = new Set();
 	for (const link of raw.links) {
-		const url = normalizeUrl(link.href, raw.url);
+		const url = routeUrl(link.href, raw.url);
 		if (!url || seen.has(url)) continue;
 		seen.add(url);
 		(inScope(url) ? internal : external).push({ ...link, url });
 	}
 	const status = log?.mainResponse?.status;
+	const cases = discover ? await page.evaluate(inspectCases) : undefined;
 	const features = {
+		...(cases && { case_boundaries: cases.fields.length, case_filter: cases.filter, case_cart: cases.cart, case_quantity: cases.quantity }),
 		forms: raw.forms.length + (raw.looseInputs ? 1 : 0),
 		inputs: raw.forms.reduce((sum, form) => sum + form.fields.length, 0) + raw.looseInputs,
 		navigation: internal.filter(link => link.region !== 'body').length,
@@ -168,6 +171,10 @@ export function describeFeatures(features) {
 	if (features.dialogs) parts.push(`${features.dialogs} dialogs`);
 	if (features.carousels) parts.push('carousel');
 	if (features.search) parts.push('search box');
+	if (features.case_filter) parts.push('searchable list');
+	if (features.case_boundaries) parts.push(features.case_boundaries + ' constrained fields');
+	if (features.case_cart) parts.push('add button and cart count');
+	if (features.case_quantity) parts.push('editable quantity, unit price and line total');
 	if (features.passwordFields) parts.push('password field');
 	if (features.media) parts.push(`${features.media} audio/video`);
 	if (features.animated) parts.push('animation');

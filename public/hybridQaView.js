@@ -8,17 +8,39 @@ import { browserExecutionEngine } from './qaBrowserStatus.js';
 export function hybridAvailabilityMessage(config) {
 	const qa = config?.hybridQa;
 	if (!qa) return '';
+	if (qa.pageDriven) {
+		const selection = qa.classifierConfigured ? qa.classifier + ' selects checks, drives journeys and verifies findings' : 'Rule-based checks';
+		const review = qa.reasonerConfigured ? qa.reasoner + ' reviews evidence and writes the report' : 'Automated report';
+		return selection + ' · ' + review;
+	}
 	const reasoner = qa.reasonerConfigured ? `${qa.reasoner} explores and reviews visuals` : 'no reasoning-model key configured';
 	const jev = qa.classifierConfigured ? `${qa.classifier} verifies findings` : 'no JEV key configured';
 	return `QA engine ready · ${reasoner} · ${jev}.`;
 }
 
 /** Kept for the live view: engine frames always show the page being tested. */
-export function holdPrimaryPreview() {
+export function holdPrimaryPreview(frame, session) {
+	const pinned = playerPreview(session);
+	if (pinned?.width && pinned.height && frame?.viewport && session?.status === 'running') {
+		return frame.viewport.width !== pinned.width || frame.viewport.height !== pinned.height;
+	}
 	return false;
 }
 
-export function viewportStatusText() {
+export function playerPreview(session) {
+	const h = session?.hybrid;
+	if (h?.engine !== 'qase-player' || !h?.pageDriven || !h.views?.[0]?.label) return;
+	const { label, key } = h.views[0];
+	const match = /:(\d+)x(\d+):/.exec(key ?? '');
+	return { label, count: h.views.length, width: Number(match?.[1]), height: Number(match?.[2]) };
+}
+
+export function viewportStatusText(viewport, session) {
+	const preview = playerPreview(session);
+	if (session?.status === 'running' && preview && ['triage', 'publish'].includes(session.hybrid.phase)) {
+		return session.hybrid.phase === 'triage' ? 'Reviewing saved evidence' : 'Writing the report';
+	}
+	if (session?.status === 'running' && preview?.count > 1) return 'Preview pinned · ' + preview.count + ' views selected';
 	return '';
 }
 

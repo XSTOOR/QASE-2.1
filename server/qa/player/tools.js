@@ -17,6 +17,7 @@
  * are never submitted (the browser blocks writes unless the owner allowed them),
  * and injection probes are the existing harmless reflection/SQL-error probes.
  */
+import { caseTools } from './cases.js';
 import { NOT_DEFECTS } from '../visualRules.js';
 import { candidate } from '../findings.js';
 import { auditPage } from '../detectors/page.js';
@@ -43,7 +44,7 @@ const pageAudit = {
 		const out = empty();
 		await Promise.all(views.map(async view => {
 			const result = await auditPage(view.page, { url, viewport: view.name, touch: view.profile.hasTouch, log: view.log, save }).catch(() => undefined);
-			if (!result) return;
+			if (!result) { (out.gaps ??= []).push(view.label); return; }
 			out.candidates.push(...result.candidates);
 			out.tested++;
 			if (result.metrics?.unmeasured?.length) out.evidence.push(`${view.label} does not report ${result.metrics.unmeasured.join(', ')}.`);
@@ -71,8 +72,8 @@ const layoutReview = {
 	id: 'layout_review', label: 'Visual review of the page on every selected screen (one vision request)', scope: 'page',
 	question: 'Is a visual check of this page on the selected browsers and screens worthwhile (it has visible content, not a redirect or an empty page)?',
 	// Only once the model has read the test image correctly: an unproven model costs screenshots and a failing call per page.
-	applies: (obs, ctx) => Boolean(ctx.models.visionAvailable?.()) && ctx.models.state?.reasoner?.visionOk === true,
-	async run({ url, views, models, save, signal }) {
+	applies: (obs, ctx) => Boolean(ctx.models.visionAvailable?.()) && (ctx.deferReview || ctx.models.state?.reasoner?.visionOk === true),
+	async run({ url, views, models, save, signal, deferReview }) {
 		const shots = [];
 		for (const view of views) {
 			// Other tools may have scrolled the page: a fixed header over scrolled content looks like an
@@ -82,22 +83,31 @@ const layoutReview = {
 			const bytes = await view.page.screenshot({ type: 'jpeg', quality: 60, fullPage: false }).catch(() => undefined);
 			if (bytes) shots.push({ label: view.label, bytes });
 		}
-		if (!shots.length) return empty();
-		const content = [{ type: 'text', text: `Page: ${url}\nScreenshots, in order: ${shots.map((shot, index) => `${index + 1}. ${shot.label}`).join('; ')}` }];
-		for (const shot of shots) content.push({ type: 'text', text: shot.label }, image(shot.bytes));
-		const result = await models.json([{ role: 'system', content: `${LAYOUT_PROMPT}\n${UNTRUSTED_CONTENT_RULE}` }, { role: 'user', content }], { maxTokens: 1500, signal, purpose: 'cross-device layout' }).catch(() => undefined);
-		const out = { candidates: [], tested: 1, evidence: [`Reviewed ${shots.length} screenshot(s) of ${pathOf(url)} (${shots.map(shot => shot.label).join(', ')}) in one request.`] };
-		for (const issue of Array.isArray(result?.issues) ? result.issues.slice(0, 6) : []) {
-			if (!issue?.title || !issue?.actual || Number(issue.confidence) < 0.6) continue;
-			const shot = shots.find(item => item.label === issue.device) ?? shots[0];
-			const artifactId = await save(shot.bytes, `${shot.label}: ${url}`);
-			out.candidates.push(candidate({ source: 'visual', detector: 'player.layout_review', category: 'responsive', severity: ['high', 'low'].includes(issue.severity) ? issue.severity : 'medium',
-				confidence: Math.min(0.75, Number(issue.confidence) || 0.6), title: issue.title, url, viewport: shot.label, actual: `${issue.actual}${issue.element ? ` (element: ${String(issue.element).slice(0, 80)})` : ''}`, expected: issue.expected || 'The page displays correctly on this device.',
-				steps: [`Open ${url} on ${shot.label}`, 'Compare it with the same page on the other devices'], artifactId, data: { key: `${issue.title}|${shot.label}` } }));
-		}
-		return out;
+		const gaps = views.filter(view => !shots.some(shot => shot.label === view.label)).map(view => view.label);
+		if (!shots.length) return { ...empty(), gaps };
+		const review = () => reviewLayout({ url, shots, models, save, signal });
+		if (!deferReview) return review();
+		deferReview(review, shots.reduce((total, shot) => total + shot.bytes.length, 0));
+		return { ...empty(), gaps };
 	}
 };
+
+async function reviewLayout({ url, shots, models, save, signal }) {
+	const content = [{ type: 'text', text: `Page: ${url}\nScreenshots, in order: ${shots.map((shot, index) => `${index + 1}. ${shot.label}`).join('; ')}` }];
+	for (const shot of shots) content.push({ type: 'text', text: shot.label }, image(shot.bytes));
+	const result = await models.json([{ role: 'system', content: `${LAYOUT_PROMPT}\n${UNTRUSTED_CONTENT_RULE}` }, { role: 'user', content }], { maxTokens: 1500, signal, purpose: 'cross-device layout' }).catch(() => undefined);
+	if (!Array.isArray(result?.issues)) return empty();
+	const out = { candidates: [], tested: 1, evidence: [`Reviewed ${shots.length} screenshot(s) of ${pathOf(url)} (${shots.map(shot => shot.label).join(', ')}) in one request.`] };
+	for (const issue of Array.isArray(result?.issues) ? result.issues.slice(0, 6) : []) {
+		if (!issue?.title || !issue?.actual || Number(issue.confidence) < 0.6) continue;
+		const shot = shots.find(item => item.label === issue.device) ?? shots[0];
+		const artifactId = await save(shot.bytes, `${shot.label}: ${url}`);
+		out.candidates.push(candidate({ source: 'visual', detector: 'player.layout_review', category: 'responsive', severity: ['high', 'low'].includes(issue.severity) ? issue.severity : 'medium',
+			confidence: Math.min(0.75, Number(issue.confidence) || 0.6), title: issue.title, url, viewport: shot.label, actual: `${issue.actual}${issue.element ? ` (element: ${String(issue.element).slice(0, 80)})` : ''}`, expected: issue.expected || 'The page displays correctly on this device.',
+			steps: [`Open ${url} on ${shot.label}`, 'Compare it with the same page on the other devices'], artifactId, data: { key: `${issue.title}|${shot.label}` } }));
+	}
+	return out;
+}
 
 /**
  * Navigation: request each header/menu/footer link, then ask JEV in ONE request
@@ -157,10 +167,10 @@ const interactions = {
 	applies: obs => (obs.features.disclosures || 0) + (obs.features.dialogs || 0) + (obs.features.menus || 0) + (obs.features.carousels || 0) > 0,
 	async run({ url, views, browser, save, deadline, seenControls, filmstrips, leakBudget }) {
 		const out = empty();
-		// The desktop view and one touch view: touch changes how menus open.
-		const chosen = [views[0], views.find(view => view.profile.hasTouch && view !== views[0])].filter(Boolean);
+		// Each view can expose a different set of controls.
+		const chosen = views;
 		await Promise.all(chosen.map(async view => {
-			const seen = (seenControls[view.name] ??= new Set());
+			const seen = (seenControls[view.key ?? view.name] ??= new Set());
 			// Restoring the base state between controls: a fresh load, but without waiting out analytics traffic.
 			const reload = async () => { await view.browser.goto(view.page, url, view.log, { quietMs: 300 }).catch(() => {}); await dismissOverlays(view.page).catch(() => []); };
 			// Earlier tools scrolled the page and opened menus: start from a fresh load, as a visitor would.
@@ -168,7 +178,7 @@ const interactions = {
 			await dismissOverlays(view.page).catch(() => []);
 			view.browser.setActivePage?.(view.page);
 			const result = await testInteractions(view.page, { url, viewport: view.name, browser: view.browser ?? browser, reload, save, limit: 8, deadline, seen, leakBudget, touch: Boolean(view.profile.hasTouch || view.profile.isMobile) }).catch(() => undefined);
-			if (!result) return;
+			if (!result) { (out.gaps ??= []).push(view.label); return; }
 			out.candidates.push(...result.candidates);
 			out.tested += result.tested;
 			// Frame-by-frame captures of each animation, reviewed visually after the page loop.
@@ -182,7 +192,7 @@ const interactions = {
 const hoverMenus = {
 	id: 'hover_menus', label: 'Hover sub-menus', scope: 'page',
 	question: 'Does this page have a desktop navigation menu with sub-menus that open on hover?',
-	applies: (obs, ctx) => obs.features.menus > 0 && !ctx.primary.profile.hasTouch,
+	applies: (obs, ctx) => obs.features.menus > 0 && (ctx.discover ? ctx.views.some(view => !view.profile.hasTouch) : !ctx.primary.profile.hasTouch),
 	async run({ url, primary, save, checkedOnce }) {
 		if (checkedOnce.has('hover')) return { ...empty(), evidence: ['Hover menus were checked on an earlier page.'] };
 		checkedOnce.add('hover');
@@ -190,6 +200,25 @@ const hoverMenus = {
 		return { candidates, tested: 1, evidence: [`Hovered the navigation on ${pathOf(url)}.`] };
 	}
 };
+
+export async function runPageTool(tool, context) {
+	const isCase = caseTools.includes(tool);
+	if (!context.perView || !isCase && !['forms', 'hover_menus', 'idle_dom', 'reduced_motion'].includes(tool.id)) return tool.run(context);
+	const eligible = context.views.filter(view => tool.applies(view.observation, { ...context, primary: view, discover: isCase }));
+	const results = await Promise.allSettled(eligible.map(primary => tool.run({
+		...context, primary, obs: primary.observation, browser: primary.browser,
+		checkedOnce: context.viewChecks.get(primary.key)
+	})));
+	const out = empty();
+	for (const [index, result] of results.entries()) {
+		if (result.status === 'rejected') { (out.gaps ??= []).push(eligible[index].label); continue; }
+		out.candidates.push(...result.value.candidates);
+		out.tested += result.value.tested;
+		out.evidence.push(...result.value.evidence);
+		if (result.value.cases) (out.cases ??= []).push(...result.value.cases);
+	}
+	return out;
+}
 
 const forms = {
 	id: 'forms', label: 'Form validation (empty and malformed input, never submitted)', scope: 'page',
@@ -205,7 +234,7 @@ const forms = {
 			await dismissOverlays(page).catch(() => []);
 			const reload = () => primary.browser.goto(page, url, log, { quietMs: 800 }).catch(() => {});
 			const result = await testForms(page, { url, viewport: primary.name, browser: primary.browser, blocked: blockedWrites, reload, save }).catch(() => undefined);
-			if (!result) return empty();
+			if (!result) throw new Error("Form check did not complete");
 			return { candidates: result.candidates, tested: result.tested, evidence: [`${result.tested} form(s) on ${pathOf(url)} tested with empty and malformed input.`] };
 		} finally { await page.close().catch(() => {}); }
 	}
@@ -395,6 +424,6 @@ const adminRoutes = {
 	}
 };
 
-export const PAGE_TOOLS = [pageAudit, pageSecurity, layoutReview, navigation, interactions, hoverMenus, forms, idle, reducedMotion, injection, apiAuthz, uiWalk];
+export const PAGE_TOOLS = [pageAudit, pageSecurity, layoutReview, navigation, interactions, hoverMenus, forms, idle, reducedMotion, injection, apiAuthz, uiWalk, ...caseTools];
 export const SITE_TOOLS = [originSecurity, redirects, links, adminRoutes];
 export const TOOLS = Object.fromEntries([...PAGE_TOOLS, ...SITE_TOOLS].map(tool => [tool.id, tool]));

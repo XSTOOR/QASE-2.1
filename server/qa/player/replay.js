@@ -45,10 +45,10 @@ export function createReplayStore({ dir = process.env.QASE_REPLAY_DIR || path.jo
 			if (!entry || entry.fingerprint !== fingerprint || entry.settings !== settings || now() - entry.ts > maxAgeMs) return undefined;
 			return entry;
 		},
-		async remember(host, url, { fingerprint, settings, candidates, tools, links, coverage, suites }) {
+		async remember(host, url, { fingerprint, settings, candidates, tools, links, coverage, suites, pageType }) {
 			if (!enabled) return;
 			const data = await load(host);
-			data.pages[url] = { fingerprint, settings, ts: now(), tools, coverage, ...(suites ? { suites } : {}), links: links.slice(0, 200), candidates: candidates.map(item => ({ ...item, artifactId: undefined })).slice(0, 80) };
+			data.pages[url] = { fingerprint, settings, ts: now(), tools, coverage, pageType, ...(suites ? { suites } : {}), links: links.slice(0, 200), candidates: candidates.map(item => ({ ...item, artifactId: undefined })).slice(0, 80) };
 			const urls = Object.keys(data.pages);
 			if (urls.length > MAX_PAGES) for (const old of urls.sort((a, b) => data.pages[a].ts - data.pages[b].ts).slice(0, urls.length - MAX_PAGES)) delete data.pages[old];
 		},
@@ -58,9 +58,9 @@ export function createReplayStore({ dir = process.env.QASE_REPLAY_DIR || path.jo
 			const last = (await load(host)).lastRun;
 			return last && now() - last.ts <= maxAgeMs * 4 ? last : undefined;
 		},
-		async rememberFindings(host, items, { ai = false } = {}) {
+		async rememberFindings(host, items, { ai = false, scope } = {}) {
 			if (!enabled) return;
-			(await load(host)).lastRun = { ts: now(), ai, items: items.slice(0, 500) };
+			(await load(host)).lastRun = { ts: now(), ai, scope, items: items.slice(0, 500) };
 		},
 		async save(host) {
 			if (!enabled || !cache.has(host)) return;

@@ -59,7 +59,7 @@ async function verifyWithJev(models, batch, context, signal) {
 		questions[`g${index}`] = { type: 'noul', instructions: `Is this a TRUE defect: correctly observed, present for real users of the website, and something the site owner should fix? Give the probability that it is true. Judge truth, not severity: impact is rated in a separate question, so a real but minor problem (a missing security header, a small contrast shortfall, a cosmetic misalignment) gets a HIGH probability. Answer LOW only for: false positives of automated tooling, intentional design (e.g. an icon button placed inside a field), screenshots taken mid-animation or mid-scroll, and side-effects of the test harness.${MODEL_SOURCES.has(item.source) ? `\nThis one was reported by an AI (from a screenshot or while clicking through the site). ${NOT_DEFECTS}` : ''}\n${HARNESS_NOTE}\n\n${summary(item)}` };
 		questions[`s${index}`] = { type: 'score', instructions: `Rate the user impact of this defect using the criteria. Be conservative: most automated accessibility and header findings are medium or low.\n\n${summary(item)}`, criteria: SEVERITY_RUBRIC };
 	});
-	const answers = await models.decide({ task: 'QA defect triage', target: context.target, pages: context.pages, viewports: context.viewports, harness: HARNESS_NOTE, blockedDuringRun: context.blocked }, questions, { signal });
+	const answers = await models.decide({ task: 'QA defect triage', target: context.target, pages: context.pages, viewports: context.viewports, harness: HARNESS_NOTE, blockedDuringRun: context.blocked }, questions, { signal, purpose: 'finding verification' });
 	if (!answers) return undefined;
 	return batch.map((_, index) => ({
 		probability: answers[`g${index}`]?.noul,

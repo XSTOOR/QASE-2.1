@@ -99,7 +99,7 @@ export function parseModelJson(text) {
  * Creates the per-run model layer. `state` is persisted run state; usage
  * survives restarts so budgets stay honest across a resume.
  */
-export function createQaModels({ settings = qaModelSettings(), state = {}, fetchImpl = fetch, onUsage, log = () => {}, onOutage = () => {}, now = Date.now } = {}) {
+export function createQaModels({ settings = qaModelSettings(), state = {}, fetchImpl = fetch, allowReasoning = () => true, onUsage, log = () => {}, onOutage = () => {}, now = Date.now } = {}) {
 	state.reasoner ??= { model: settings.reasoner.model, calls: 0, failures: 0, inputTokens: 0, outputTokens: 0 };
 	state.jev ??= { model: settings.jev.model, calls: 0, failures: 0, inputTokens: 0, outputTokens: 0 };
 	state.reasoner.enabled = settings.reasoner.enabled;
@@ -128,6 +128,18 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 			down.coolDown = Math.min(down.coolDown * 2, 8 * COOL_DOWN_MS);
 		}
 	};
+	function recordTokens(role, purpose, inputTokens, outputTokens) {
+		const model = state[role];
+		model.inputTokens += inputTokens;
+		model.outputTokens += outputTokens;
+		const totals = model.byPurpose ??= {};
+		const key = purpose || 'decision';
+		if (!Object.hasOwn(totals, key)) totals[key] = { calls: 0, inputTokens: 0, outputTokens: 0 };
+		totals[key].calls++;
+		totals[key].inputTokens += inputTokens;
+		totals[key].outputTokens += outputTokens;
+	}
+
 	const recovered = role => {
 		circuit[role] = 0;
 		const down = outage[role];
@@ -162,7 +174,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 	 * discards valid answers: usage is recorded when present and each answer is
 	 * validated individually, so one malformed answer drops only itself.
 	 */
-	async function jevRequest(context, allQuestions, signal) {
+	async function jevRequest(context, allQuestions, signal, purpose) {
 		// JEV accepts choices between 2 and 30 candidates, and one invalid question fails the whole request:
 		// a choice with one candidate is answered here (there is nothing to choose), an empty one is dropped,
 		// and a longer list keeps its first 30 (callers list the most likely first).
@@ -191,8 +203,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 		const raw = await response.json();
 		const inputTokens = Number(raw?.usage?.input_tokens) || 0;
 		const outputTokens = Number(raw?.usage?.output_tokens) || 0;
-		state.jev.inputTokens += inputTokens;
-		state.jev.outputTokens += outputTokens;
+		recordTokens('jev', purpose, inputTokens, outputTokens);
 		onUsage?.({ model: settings.jev.model, inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, estimated: !raw?.usage });
 		const answers = {};
 		for (const [id, question] of Object.entries(questions)) {
@@ -231,8 +242,9 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 		/** One chat completion: { message, text, toolCalls } or undefined. */
 		async chat(messages, { tools, maxTokens = 4096, temperature = 0.2, signal, purpose = 'chat' } = {}) {
 			messages = withToday(messages, now());
-			for (let attempt = 0; attempt < 3 && reasonerAvailable(); attempt++) {
+			for (let attempt = 0; attempt < 3 && allowReasoning() && reasonerAvailable(); attempt++) {
 				signal?.throwIfAborted();
+				state.reasoner.firstCallAt ??= now();
 				state.reasoner.calls++;
 				try {
 					const body = await reasonerRequest({
@@ -242,8 +254,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 					const usage = body?.usage ?? {};
 					const inputTokens = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0) || 0;
 					const outputTokens = Number(usage.completion_tokens ?? usage.output_tokens ?? 0) || 0;
-					state.reasoner.inputTokens += inputTokens;
-					state.reasoner.outputTokens += outputTokens;
+					recordTokens('reasoner', purpose, inputTokens, outputTokens);
 					onUsage?.({ model: settings.reasoner.model, inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, estimated: !usage.prompt_tokens && !usage.input_tokens });
 					recovered('reasoner');
 					const message = body?.choices?.[0]?.message ?? {};
@@ -270,9 +281,10 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 		async decide(context, questions, { signal, purpose } = {}) {
 			for (let attempt = 0; attempt < 2 && jevAvailable(); attempt++) {
 				signal?.throwIfAborted();
+				state.jev.firstCallAt ??= now();
 				state.jev.calls++;
 				try {
-					const answers = await jevRequest(context, questions, signal);
+					const answers = await jevRequest(context, questions, signal, purpose);
 					recovered('jev');
 					return answers;
 				} catch (error) {

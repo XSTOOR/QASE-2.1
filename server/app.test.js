@@ -1572,3 +1572,14 @@ test('Full review: a catalog device name from the QA launcher does not block the
 		await fixture.close();
 	}
 });
+
+test('QA session creation pins the configured player flow before the first turn', async t => {
+	for (const enabled of [true, false]) {
+		const fixture = await startFixture({ environment: { QASE_PLAYER_PAGE_DRIVEN: String(enabled) } });
+		t.after(() => fixture.close());
+		const created = await body(await fixture.request('/api/sessions', { method: 'POST' }));
+		assert.equal(created.hybrid.engineChoice, 'player');
+		assert.equal(created.hybrid.pageDriven, enabled);
+		assert.ok(created.hybrid.startedAt);
+	}
+});

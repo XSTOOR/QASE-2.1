@@ -201,7 +201,7 @@ export function runtimePlan(session, dependencies) {
 	return resolveRunRuntime({ environment: session.environmentSnapshot, engine: session.engine ?? 'chromium', permissionScenario: session.permissionScenario }, dependencies);
 }
 
-export async function createQaBrowser({ session, allowWrites = false, publishFrame, onBlocked, env = process.env, headless = env.QASE_HEADLESS !== 'false' } = {}) {
+export async function createQaBrowser({ session, allowWrites = false, previewViewport, publishFrame, onBlocked, env = process.env, headless = env.QASE_HEADLESS !== 'false' } = {}) {
 	// One plan for every mode: the engine follows the selected browser, an
 	// unrunnable selection is refused, a branded binary or device farm is used
 	// when available (server/runRuntime.js).
@@ -245,6 +245,10 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 	const recentAims = new Map(); // locator → { aim, at }: pointAt and the press share one measurement
 	const touchContexts = new WeakSet(); // contexts emulating a touch screen
 	let activePage;
+	const previewEligible = page => {
+		const size = page.viewportSize();
+		return !previewViewport || !size || (size.width === previewViewport.width && size.height === previewViewport.height);
+	};
 	let frameTimer;
 	let lastFrameKey;
 	let lastFrame;
@@ -299,12 +303,16 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 				// A blocked top-level navigation answers 204 No Content, so the tab stays on
 				// the current page (with its state) instead of showing a browser error page.
 				const refuse = () => topLevel ? route.fulfill({ status: 204, body: '' }) : route.abort('blockedbyclient');
+				if (env.QASE_PLAYER_PUBLIC_ONLY === 'true' && !SAFE_METHODS.has(request.method())) {
+					noteBlocked({ kind: 'write_blocked', url: request.url(), method: request.method(), navigation: request.isNavigationRequest(), context: created });
+					return refuse();
+				}
 				if (topLevel && !originAllowed(request.url(), origins)) {
-					noteBlocked({ kind: 'offsite_navigation', url: request.url(), method: request.method() });
+					noteBlocked({ kind: 'offsite_navigation', context: created, url: request.url(), method: request.method() });
 					return await refuse();
 				}
 				if (!await policyAllows(request.url(), false)) {
-					noteBlocked({ kind: 'policy', url: request.url(), method: request.method() });
+					noteBlocked({ kind: 'policy', navigation: topLevel, context: created, url: request.url(), method: request.method() });
 					return await refuse();
 				}
 				if (!allowWrites && Date.now() > writesAllowedUntil && !SAFE_METHODS.has(request.method()) && (interacting > 0 || request.isNavigationRequest()) && !isGraphQlQuery(request)) {
@@ -368,7 +376,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 			socket.on('socketerror', error => { if (entry.errors.length < 5) entry.errors.push(String(error).slice(0, 200)); });
 			socket.on('close', () => { entry.closedAt = Date.now(); });
 		});
-		activePage = page;
+		if (!previewViewport || (previewEligible(page) && (!activePage || activePage.isClosed()))) activePage = page;
 		// Isolated pages own their context: closing the page closes it.
 		if (options.isolated) page.once('close', () => { ctx.close().catch(() => {}); });
 		return { page, log };
@@ -630,18 +638,25 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 
 	function startFrames(intervalMs = Number(env.QASE_FRAME_INTERVAL_MS) || 700) {
 		stopFrames();
-		frameTimer = setInterval(async () => {
+		let capturing = false;
+		const timer = frameTimer = setInterval(async () => {
 			const page = activePage;
-			if (!page || page.isClosed() || marking) return;
+			if (!page || page.isClosed() || marking || capturing) return;
+			const url = page.url();
+			if (!/^https?:/.test(url)) return;
+			capturing = true;
 			try {
 				const bytes = await page.screenshot({ type: 'jpeg', quality: Number(env.QASE_FRAME_QUALITY) || 55, timeout: 1500, animations: 'allow' });
+				const title = await page.title().catch(() => '');
+				if (page !== activePage || page.isClosed() || frameTimer !== timer || page.url() !== url) return;
 				const base64 = bytes.toString('base64');
-				const key = `${base64.length}:${base64.slice(-64)}`;
+				const key = `${url}:${base64.length}:${base64.slice(-64)}`;
 				if (key === lastFrameKey) return;
 				lastFrameKey = key;
-				lastFrame = { base64, mimeType: 'image/jpeg', url: page.url(), title: await page.title().catch(() => ''), viewport: page.viewportSize(), ts: Date.now() };
+				lastFrame = { base64, mimeType: 'image/jpeg', url: page.url(), title, viewport: page.viewportSize(), ts: Date.now() };
 				publishFrame?.(lastFrame);
 			} catch { /* frames across navigations fail; the next tick recovers */ }
+			finally { capturing = false; }
 		}, intervalMs);
 		frameTimer.unref?.();
 	}
@@ -717,7 +732,7 @@ export async function createQaBrowser({ session, allowWrites = false, publishFra
 		/** Counts of refused requests by kind, and the most recent refusals. */
 		blocked: () => ({ ...blockedCounts }),
 		recentBlocked: (sinceTs = 0) => recentBlocked.filter(event => event.ts >= sinceTs),
-		setActivePage: page => { activePage = page; },
+		setActivePage: page => { if (!page || previewEligible(page)) activePage = page; },
 		close
 	};
 }

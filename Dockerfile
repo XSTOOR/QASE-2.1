@@ -32,7 +32,7 @@ COPY --from=verified-source --chown=node:node /source/integrations ./integration
 RUN mkdir -p /app/.qase /app/evidence \
     && chown -R node:node /app/.qase /app/evidence
 
-ARG QASE_RELEASE_ID=qase-2026-12-09-full-review-r42
+ARG QASE_RELEASE_ID=qase-2026-12-18-qa-player-r43
 ARG QASE_SOURCE_REVISION=unknown
 LABEL org.opencontainers.image.title="QASE" \
       org.opencontainers.image.version=$QASE_RELEASE_ID \

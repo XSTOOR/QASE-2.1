@@ -30,6 +30,7 @@
 <link rel="stylesheet" href="polish.css?v=20261203-3">
 <link rel="stylesheet" href="tokenMeter.css?v=20261201-1">
 <link rel="icon" type="image/svg+xml" href="qase-mark.svg">
+<link rel="stylesheet" href="runOverview.css?v=20261222-2">
 </head>
 <body class="cli-theme studio-workspace" data-has-run="false">
 
@@ -389,6 +390,11 @@
       </div>
     </section>
 
+    <div id="review-switch" role="group" aria-label="Run workspace" hidden>
+      <button type="button" aria-controls="run-overview" aria-pressed="true">Overview</button>
+      <button type="button" aria-controls="transcript" aria-pressed="false">Conversation</button>
+    </div>
+    <section id="run-overview" aria-label="Run overview" hidden></section>
     <div class="transcript" id="transcript" role="log" aria-label="Agent conversation" aria-live="polite" aria-relevant="additions">
       <div class="exec-target-host" id="execution-target-block" hidden></div>
       <div class="empty-state" id="chat-empty">
@@ -948,7 +954,7 @@
         <span class="route-page-mark" aria-hidden="true">Q</span>
         <div>
         <h1 id="qa-start-title" tabindex="-1">Start testing</h1>
-        <p id="qa-start-description">Choose what you want to learn about your application.</p>
+        <p id="qa-start-description">Choose a review, enter a website and select where to test.</p>
         </div>
       </div>
       <button class="btn btn-ghost btn-sm route-page-back" type="button" id="qa-close"><span aria-hidden="true">←</span> Back to tests</button>
@@ -962,9 +968,9 @@
       <div class="route-page-content" id="qa-page-content">
       <section class="journey-step" data-journey-panel="0" aria-labelledby="journey-website-title">
       <div class="qe-mode-picker" role="group" aria-label="Test mode">
-        <button type="button" class="qe-mode-current" id="qa-launch-qa" aria-pressed="true"><strong>QA test</strong><small>Verify browser workflows</small></button>
-        <button type="button" id="qa-launch-sqa"><strong>Compliance test</strong><small>Standards and laws that apply</small></button>
-        <button type="button" id="qa-launch-founder"><strong>Founder review</strong><small>Business advice to win users</small></button>
+        <button type="button" class="qe-mode-current" id="qa-launch-qa" aria-pressed="true"><strong>QA test</strong><small>Check user journeys</small></button>
+        <button type="button" id="qa-launch-sqa"><strong>Compliance test</strong><small>Review standards</small></button>
+        <button type="button" id="qa-launch-founder"><strong>Founder review</strong><small>Evaluate the product</small></button>
         <button type="button" id="qa-launch-full" aria-pressed="false"><strong>Full review</strong><small>All three in one run</small></button>
       </div>
       <h2 id="journey-website-title" tabindex="-1">Test a user journey</h2>
@@ -983,7 +989,7 @@
       </div>
       <fieldset class="qa-views" id="qa-views">
         <legend>Test on</legend>
-        <p class="qa-views-help">Every combination you tick is tested at the same time in one run.</p>
+        <p class="qa-views-help">Each browser runs at every selected screen size.</p>
         <div class="qa-views-row" role="group" aria-labelledby="qa-views-browsers">
           <span id="qa-views-browsers">Browsers</span>
           <label class="qa-chip"><input type="checkbox" name="qa-view-engine" value="chromium" checked><span>Chrome</span></label>
@@ -996,12 +1002,13 @@
           <label class="qa-chip"><input type="checkbox" name="qa-view-size" value="tablet" checked><span>Tablet</span></label>
           <label class="qa-chip"><input type="checkbox" name="qa-view-size" value="mobile" checked><span>Mobile</span></label>
         </div>
-        <small id="qa-views-count" role="status" aria-live="polite">3 combinations. Chrome also covers Edge and Brave, which use the same engine.</small>
+        <small id="qa-views-count" role="status" aria-live="polite">3 combinations selected</small>
       </fieldset>
       <section class="qe-launch-browser" id="qa-launch-browser" aria-label="Browser for this run" aria-live="polite">
         <div><strong id="qa-launch-browser-title">Checking browsers…</strong><p id="qa-launch-browser-detail"></p></div>
         <button class="btn btn-ghost btn-sm" id="qa-launch-browser-action" type="button" hidden></button>
       </section>
+      <p id="qa-read-only" hidden>Read-only QA · Test data writes and active security checks are off.</p>
       <details class="qa-launch-options">
         <summary>Advanced options</summary>
         <label class="field qa-write-permission"><span><input id="qa-allow-test-writes" type="checkbox"> Allow test data writes</span><small>Use an isolated test account. Qase may submit clearly marked test records, which can persist. Account changes, payments, messages and destructive actions are excluded.</small></label>
@@ -1020,12 +1027,12 @@
       <details class="qa-agent-status" id="qa-execution-mode-field">
         <summary>Execution settings</summary>
         <input id="qa-execution-mode" type="hidden" name="qaExecutionMode" value="hybrid">
-        <strong id="qa-selected-agent">QA engine · QASE checks every page, JEV picks the checks, the reasoning model plans and writes the report</strong>
+        <strong id="qa-selected-agent">QA engine · Loading available models…</strong>
         <small id="qa-hybrid-availability" role="status" aria-live="polite"></small>
       </details>
       <div class="journey-presets" role="group" aria-label="Test environment"><button type="button" id="journey-focused" aria-pressed="true"><strong>Recommended browser</strong><small>Use an available browser configuration.</small></button><button type="button" id="journey-custom" aria-pressed="false"><strong>Choose browser and device</strong><small>Test one configuration per run.</small></button></div>
       <section class="qa-browser-status" id="qa-browser-status" data-state="loading" aria-label="Browser for this run" aria-live="polite" aria-atomic="true">
-        <div class="qa-browser-status-copy"><p class="qa-browser-status-label">BROWSER FOR THIS RUN <span id="qa-browser-status-badge">Checking</span></p>
+        <div class="qa-browser-status-copy"><p class="qa-browser-status-label">TEST ENVIRONMENT <span id="qa-browser-status-badge">Checking</span></p>
           <h3 id="qa-browser-status-title" tabindex="-1">Finding your browser…</h3>
           <p id="qa-browser-status-detail">Checking available browsers and devices.</p>
         </div>
@@ -1836,6 +1843,6 @@
   </div>
 </dialog>
 <script src="entry.js?v=20261014-6" type="module"></script>
-<script src="app.js?v=20261217-3" type="module"></script>
+<script src="app.js?v=20261222-2" type="module"></script>
 </body>
 </html>

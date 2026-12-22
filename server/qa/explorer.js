@@ -138,14 +138,17 @@ export async function observe(page, log) {
 			const tag = element.tagName.toLowerCase();
 			const role = element.getAttribute('role') ?? '';
 			const editable = (tag === 'input' && !['checkbox', 'radio', 'submit', 'button', 'reset', 'file', 'image', 'range', 'color'].includes(element.type)) || tag === 'textarea' || element.isContentEditable;
-			const meta = { ref: id, tag, type: tag === 'input' ? element.type : '', role, name, fresh, inView, covered: Boolean(covered), disabled: Boolean(element.disabled || element.getAttribute('aria-disabled') === 'true'),
+			const sensitive = tag === 'input' && (element.type === 'password' || /password|one-time-code|cc-|username/i.test(element.autocomplete) || /otp|passcode|cvv/i.test(element.name));
+			const plainLink = tag === 'a' && !role && !element.hasAttribute('download') && !element.hasAttribute('onclick') &&
+				(!element.target || element.target === '_self') && element.href.length <= 200 && /^https?:$/.test(element.protocol);
+			const meta = { sensitive, plainLink, ref: id, tag, type: tag === 'input' ? element.type : '', role, name: sensitive ? '' : name, fresh, inView, covered: Boolean(covered), disabled: Boolean(element.disabled || element.getAttribute('aria-disabled') === 'true'),
 				editable, href: tag === 'a' ? (element.getAttribute('href') ?? '').slice(0, 200) : '', expanded: element.getAttribute('aria-expanded') ?? '',
-				value: 'value' in element && tag !== 'button' ? String(element.value ?? '').slice(0, 40) : '',
+				value: !sensitive && 'value' in element && tag !== 'button' ? String(element.value ?? '').slice(0, 40) : '',
 				options: tag === 'select' ? [...element.options].map(option => option.label || option.text).filter(Boolean).slice(0, 12) : [],
 				placeholder: element.getAttribute('placeholder') ?? '', required: Boolean(element.required),
 				// Site-wide chrome (header, navigation, footer) repeats on every page.
 				chrome: Boolean(element.closest('header, nav, footer, [role=banner], [role=navigation], [role=contentinfo]')) };
-			items.push({ meta, rank: (fresh ? 0 : 10) + (covered ? 4 : 0) + (inView ? 0 : 2), line: `${fresh ? 'NEW ' : ''}${id} ${element.tagName.toLowerCase()}${element.type && element.tagName === 'INPUT' ? `[${element.type}]` : ''}${element.getAttribute('role') ? `(${element.getAttribute('role')})` : ''} "${name}"${where}${element.tagName === 'A' ? ` → ${element.getAttribute('href')?.slice(0, 80)}` : ''}${element.disabled ? ' [disabled]' : ''}${element.getAttribute('aria-expanded') ? ` [expanded=${element.getAttribute('aria-expanded')}]` : ''}${element.checked ? ' [checked]' : ''}${'value' in element && element.value && element.tagName !== 'BUTTON' ? ` value="${String(element.value).slice(0, 40)}"` : ''}${inView ? '' : ' (off-screen)'}${covered ? ' (covered)' : ''}` });
+			items.push({ meta, rank: (fresh ? 0 : 10) + (covered ? 4 : 0) + (inView ? 0 : 2), line: `${fresh ? 'NEW ' : ''}${id} ${element.tagName.toLowerCase()}${element.type && element.tagName === 'INPUT' ? `[${element.type}]` : ''}${element.getAttribute('role') ? `(${element.getAttribute('role')})` : ''} "${sensitive ? 'private field' : name}"${where}${element.tagName === 'A' ? ` → ${element.getAttribute('href')?.slice(0, 80)}` : ''}${element.disabled ? ' [disabled]' : ''}${element.getAttribute('aria-expanded') ? ` [expanded=${element.getAttribute('aria-expanded')}]` : ''}${element.checked ? ' [checked]' : ''}${!sensitive && 'value' in element && element.value && element.tagName !== 'BUTTON' ? ` value="${String(element.value).slice(0, 40)}"` : ''}${inView ? '' : ' (off-screen)'}${covered ? ' (covered)' : ''}` });
 		}
 		const text = (document.body?.innerText ?? '').replace(/\n{2,}/g, '\n').slice(0, 2500);
 		window.__qasePrevKeys = seenKeys;

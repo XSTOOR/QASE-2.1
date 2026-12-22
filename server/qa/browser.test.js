@@ -92,3 +92,41 @@ test('off-site navigation and private-network targets are blocked by policy', { 
 		assert.equal(await strict.policyAllows(target.url, true), false, 'loopback targets are refused without an explicit allowance');
 	} finally { await browser?.close(); await strict?.close(); await target.close(); }
 });
+
+test('player sticks to the selected page while other views open, switches on handoff and stops cleanly', { timeout: 30000 }, async () => {
+	const target = await site();
+	const frames = [];
+	const browser = await createQaBrowser({
+		session: { targetUrl: target.url, engine: 'chromium' }, previewViewport: VIEWPORTS.desktop.viewport,
+		env: { ...ENV, QASE_PLAYER_PUBLIC_ONLY: 'true' }, publishFrame: frame => frames.push(frame)
+	});
+	try {
+		const { page } = await browser.openPage(VIEWPORTS.desktop);
+		await page.goto(target.url);
+		browser.startFrames(60);
+		const waitForFrame = async url => {
+			for (let i = 0; i < 60 && frames.at(-1)?.url !== url; i++) await page.waitForTimeout(80);
+			assert.equal(frames.at(-1)?.url, url);
+		};
+		await waitForFrame(target.url);
+		for (const profile of [VIEWPORTS.mobile, VIEWPORTS.tablet]) {
+			const other = await browser.openPage(profile);
+			await other.page.goto(target.url + profile.name);
+			browser.setActivePage(other.page);
+			await page.waitForTimeout(250);
+		}
+		const next = await browser.openPage(VIEWPORTS.desktop, { isolated: true });
+		await next.page.goto(target.url + 'next');
+		await page.click('#xhr');
+		await page.waitForTimeout(300);
+		assert.ok(!target.received.some(req => req.method === 'POST'));
+		assert.ok(frames.every(frame => frame.url === target.url && frame.viewport.width === 1440));
+		browser.setActivePage(next.page);
+		await waitForFrame(target.url + 'next');
+		browser.stopFrames();
+		const count = frames.length;
+		await next.page.goto(target.url + 'last');
+		await page.waitForTimeout(200);
+		assert.equal(frames.length, count);
+	} finally { await browser.close(); await target.close(); }
+});

@@ -79,8 +79,8 @@ export function buildReport({ session, findings, dismissed, coverage, limitation
 			version: 2,
 			coverage,
 			models: {
-				reasoner: { model: models.state.reasoner.model, used: models.state.reasoner.calls > 0, calls: models.state.reasoner.calls, failures: models.state.reasoner.failures, tokens: models.state.reasoner.inputTokens + models.state.reasoner.outputTokens, enabled: models.state.reasoner.enabled, lastError: models.state.reasoner.lastError },
-				jev: { model: models.state.jev.model, used: models.state.jev.calls > 0, calls: models.state.jev.calls, failures: models.state.jev.failures, tokens: models.state.jev.inputTokens + models.state.jev.outputTokens, enabled: models.state.jev.enabled, lastError: models.state.jev.lastError }
+				reasoner: { model: models.state.reasoner.model, used: models.state.reasoner.calls > 0, calls: models.state.reasoner.calls, failures: models.state.reasoner.failures, tokens: models.state.reasoner.inputTokens + models.state.reasoner.outputTokens, enabled: models.state.reasoner.enabled, lastError: models.state.reasoner.lastError, byPurpose: models.state.reasoner.byPurpose },
+				jev: { model: models.state.jev.model, used: models.state.jev.calls > 0, calls: models.state.jev.calls, failures: models.state.jev.failures, tokens: models.state.jev.inputTokens + models.state.jev.outputTokens, enabled: models.state.jev.enabled, lastError: models.state.jev.lastError, byPurpose: models.state.jev.byPurpose }
 			},
 			triage: triageStats,
 			...(adaptive ? adaptiveReport({ session, findings: sorted, dismissed, coverage, limitations, models, triageStats, verdict, adaptive, recommendations: refined.recommendations }) : {}),

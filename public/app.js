@@ -1,3 +1,4 @@
+import { renderOverview, findingFilters, testedViews } from './runOverview.js';
 import { previewCollapsed } from './previewLayout.js';
 import { renderProbeIds, hasInteractiveSurface } from './renderHealth.js';
 import { renderMatrixPicker } from './matrixPicker.js';
@@ -65,7 +66,7 @@ import { workflowStatus } from './workflowStatus.js';
 import { renderJevExecution } from './jevExecutionView.js';
 import { planPresentation } from './planPresentation.js';
 import { qaPlanProgress, qaExecutionModeLabel, qaLauncherModeLabel, qaLauncherSelectionProblem } from './qaExecutionView.js';
-import { renderHybridQa, hybridLaunchOptions, hybridScenarioProgress, hybridAvailabilityMessage, holdPrimaryPreview, viewportStatusText } from './hybridQaView.js';
+import { renderHybridQa, hybridLaunchOptions, hybridScenarioProgress, hybridAvailabilityMessage, holdPrimaryPreview, playerPreview, viewportStatusText } from './hybridQaView.js';
 import { renderModeReasoning } from './modeReasoningView.js';
 import { focusedBrowserConfiguration, qaBrowserStatus, renderQaBrowserStatus } from './qaBrowserStatus.js';
 
@@ -409,7 +410,7 @@ const { update: updateQaEvidence } = createQaEvidenceWorkspace({
 	plan: $('qa-plan-evidence'),
 	report: $('qa-report-evidence'),
 	onActivity: () => activateDetailTab($('tab-activity'), true),
-	onFindings: () => activateDetailTab($('tab-findings'), true),
+	onFindings: () => revealDetailTab($('tab-findings')),
 	onFinding: id => openFindingDetail(id)
 });
 function getFeedbackRating(runId) {
@@ -551,9 +552,18 @@ el.openBugs.onclick = () => {
 };
 
 // Sidebar footer navigation: Runs and Bugs sit beside Settings and the account.
-$('sidebar-open-runs')?.addEventListener('click', () => {
-	if (state.bugsViewOpen) pageRouter.leave({ name: 'runs' });
-	else void pageRouter.navigate(state.sessionId ? { name: 'run', runId: state.sessionId } : { name: 'runs' });
+function focusRunHistory() {
+	if (matchMedia('(max-width: 720px)').matches) setWorkspaceView('runs');
+	else if (document.documentElement.dataset.qaseSidebar === 'collapsed') $('sidebar-collapse-toggle').click();
+	requestAnimationFrame(() => {
+		const search = $('journey-run-search');
+		search.focus({ preventScroll: true });
+		search.select();
+	});
+}
+$('sidebar-open-runs')?.addEventListener('click', async () => {
+	if (state.bugsViewOpen || document.body.dataset.page === 'results') await pageRouter.navigate({ name: 'runs' });
+	focusRunHistory();
 });
 $('sidebar-open-bugs')?.addEventListener('click', () => { if (!state.bugsViewOpen) void pageRouter.navigate({ name: 'bugs' }); });
 function syncSidebarNav() {
@@ -842,6 +852,7 @@ function renderRun(run, { part, nested = false } = {}) {
 	node.title = accessibleDetails;
 	node.setAttribute('aria-label', accessibleDetails);
 	node.dataset.status = displayStatus;
+	node.dataset.verdict = run.report?.verdict ?? run.reportVerdict ?? '';
 	// Collapsed rail: each run is a key with its site's initial and a status dot.
 	node.dataset.mode = run.mode ?? 'qa';
 	const host = accessibleTitle.replace(/^www\./i, '');
@@ -890,6 +901,11 @@ function renderRun(run, { part, nested = false } = {}) {
 	const mode = document.createElement('span');
 	mode.className = 'run-mode-badge';
 	mode.textContent = details.mode;
+	if (run.mode === 'qa' && Number.isFinite(run.startedAt)) {
+		mode.textContent = new Date(run.startedAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',hour12:false});
+		mode.title = new Date(run.startedAt).toLocaleString();
+		node.setAttribute('aria-label', accessibleDetails + ' · ' + mode.title);
+	}
 	context.append(mode);
 	if (details.environment) {
 		const environment = document.createElement('span');
@@ -936,9 +952,12 @@ function renderRun(run, { part, nested = false } = {}) {
 	remove.setAttribute('aria-label', `Delete run ${title.textContent}`);
 	remove.onclick = async event => {
 		event.stopPropagation();
-		await api(`/sessions/${run.id}`, { method: 'DELETE' }).catch(fail);
-		localStorage.removeItem('qase.session');
+		if (!window.confirm(`Delete the test run for ${title.textContent}? This cannot be undone.`)) return;
+		remove.disabled = true;
+		try { await api(`/sessions/${run.id}`, { method: 'DELETE' }); }
+		catch (error) { remove.disabled = false; fail(error); return; }
 		if (run.id === state.sessionId) {
+			localStorage.removeItem('qase.session');
 			const remaining = await api('/sessions');
 			if (remaining[0]) {
 				await selectSession(remaining[0].id);
@@ -946,6 +965,14 @@ function renderRun(run, { part, nested = false } = {}) {
 				el.runList.replaceChildren();
 				state.sessionId = undefined;
 				state.session = undefined;
+				syncOverview();
+				el.frame.removeAttribute('src');
+				el.stageInner.hidden = true;
+				el.stageEmpty.hidden = false;
+				renderStageCollapse();
+				el.findingsList.replaceChildren();
+				el.reportView.replaceChildren();
+				await pageRouter.navigate({ name: 'runs' }, { replace: true });
 				el.chatTitle.textContent = 'Qase';
 				el.chatTarget.textContent = 'Send a URL to begin';
 				el.transcript.replaceChildren();
@@ -1253,7 +1280,8 @@ function renderLiveDeviceViewHeader(session, are = null) {
 	state.activeRuntimeEnvironment = view;
 	// A saved frame keeps the browser identity of the run that captured it.
 	const activeRun = ['running', 'connected', 'connecting', 'reserving'].includes(view.runtimeStatus);
-	const headerView = activeRun || hasSavedPreview ? view : viewForSelection(activeTestEnvStore?.get?.());
+	const pinned = playerPreview(session);
+	const headerView = pinned || activeRun || hasSavedPreview ? view : viewForSelection(activeTestEnvStore?.get?.());
 	if (!headerView) {
 		// Idle with NO store selection (e.g. after Clear): empty state — never
 		// resurrect the stale session device on the header/frame.
@@ -1269,7 +1297,9 @@ function renderLiveDeviceViewHeader(session, are = null) {
 		renderUnavailableState(null);
 		return;
 	}
-	const deviceLabel = headerView.device;
+	const deviceLabel = completed && pinned && !hasSavedPreview && session.hybrid.views.length > 1
+		? testedViews(session.hybrid.views)
+		: pinned?.label ?? headerView.device;
 	const execMap = {
 		real_device: headerView.executionTypeAttested ? 'REAL DEVICE' : 'REAL (UNVERIFIED)',
 		virtual_device: 'VIRTUAL DEVICE',
@@ -1290,15 +1320,15 @@ function renderLiveDeviceViewHeader(session, are = null) {
 		device_unavailable: 'Unavailable',
 		released: 'Released'
 	};
-	const liveLabel = statusMap[view.runtimeStatus] ?? String(view.runtimeStatus).replaceAll('_', ' ');
+	const liveLabel = completed ? 'Finished' : pinned && session.status === 'running' ? 'Running' : statusMap[view.runtimeStatus] ?? String(view.runtimeStatus).replaceAll('_', ' ');
 
 	exec.dataset.exec = headerView.executionType;
 	exec.textContent = execLabel;
 	live.hidden = false;
 	live.textContent = liveLabel;
-	live.dataset.live = String(['running', 'connected'].includes(view.runtimeStatus));
+	live.dataset.live = String(!completed && ['Running', 'Connected'].includes(liveLabel));
 	dev.textContent = deviceLabel;
-	ldv.title = `Preview — ${headerView.device} · ${[headerView.os, headerView.osVersion].filter(Boolean).join(' ') || 'unknown OS'} · ${[headerView.browser, headerView.browserVersion].filter(Boolean).join(' ') || 'unknown browser'} · ${execLabel}`;
+	ldv.title = pinned ? session.hybrid.views.map(item => item.label).join(' · ') : `Preview — ${headerView.device} · ${[headerView.os, headerView.osVersion].filter(Boolean).join(' ') || 'unknown OS'} · ${[headerView.browser, headerView.browserVersion].filter(Boolean).join(' ') || 'unknown browser'} · ${execLabel}`;
 
 	renderBrowserChrome(headerView);
 	applyDeviceFrame(headerView);
@@ -1422,6 +1452,64 @@ function renderUnavailableState(view) {
 	if (change) change.onclick = () => { panel.hidden = true; devicePicker?.open?.(); };
 }
 
+function initialQaTab(session) {
+	if (!session.report || ['running', 'awaiting_input'].includes(session.status)) return $('tab-plan');
+	return $(session.status === 'done' && session.findings?.length ? 'tab-findings' : 'tab-report');
+}
+
+function showOverview(enabled) {
+	const toggle = $('review-switch');
+	document.body.dataset.reviewPanel = enabled ? 'overview' : 'conversation';
+	$('run-overview').hidden = !enabled;
+	for (const button of toggle.children) {
+		button.setAttribute('aria-pressed', String(enabled === (button.getAttribute('aria-controls') === 'run-overview')));
+	}
+	if (!enabled) requestAnimationFrame(() => { el.transcript.scrollTop = el.transcript.scrollHeight; });
+}
+$('review-switch').onclick = event => {
+	const control = event.target.closest('button');
+	if (control) showOverview(control.getAttribute('aria-controls') === 'run-overview');
+};
+
+let overviewKey;
+function syncOverview(session) {
+	const ready = Boolean(isQaEvidenceRun(session) && session.report && session.status === 'done');
+	$('review-switch').hidden = !ready;
+	document.body.toggleAttribute('data-qa-review', ready);
+	const mobile = document.querySelector('.workspace-mobile-nav [data-workspace-view="agent"]');
+	if (mobile) mobile.textContent = ready ? 'Overview' : 'Agent';
+	if (!ready) {
+		overviewKey = undefined;
+		$('run-overview').hidden = true;
+		return;
+	}
+	const key = [session.id, session.report.ts, session.report.verdict, session.report.coverageGaps, session.report.notCovered?.length, session.findings?.length, session.hybrid.plan?.summary?.total].join('/');
+	if (key === overviewKey) return;
+	overviewKey = key;
+	showOverview(true);
+	renderOverview($('run-overview'), session, {
+		findings: () => {
+			const first = el.findingsList.querySelector('[data-finding-id]');
+			if (first) openFindingDetail(first.dataset.findingId);
+			else revealDetailTab($('tab-findings'));
+		},
+		checks: () => revealDetailTab($('tab-report')),
+		full: () => pageRouter.navigate({ name: 'results', runId: session.id }),
+		download: async event => {
+			const button = event.currentTarget;
+			button.disabled = true;
+			button.setAttribute('aria-busy','true');
+			try { await downloadReportPdf('qase-qa-report.pdf'); toast('PDF downloaded.', 'good'); }
+			catch (error) { exportError(error, 'The PDF export failed.'); }
+			finally { button.disabled = false; button.removeAttribute('aria-busy'); }
+		},
+		copy: async () => {
+			try { await navigator.clipboard.writeText(buildAllFixPromptsMarkdown(session)); toast('All fix prompts copied.', 'good'); }
+			catch { toast('Allow clipboard access to copy fixes.', 'bad'); }
+		}
+	});
+}
+
 function applySessionSnapshot(session) {
 	const changedSession = state.session?.id !== session.id;
 	state.bubbles.clear();
@@ -1438,7 +1526,7 @@ function applySessionSnapshot(session) {
 	if (changedSession && isFullReviewRun(session) && document.body.dataset.page === 'run') activateDetailTab($('tab-report'));
 	if (changedSession && isQaEvidenceRun(session) && document.body.dataset.page === 'run') {
 		// A finished run opens on its results summary; a live one on the plan.
-		activateDetailTab(session.report && !['running', 'awaiting_input'].includes(session.status) ? $('tab-report') : $('tab-plan'));
+		activateDetailTab(initialQaTab(session));
 		setWorkspaceView('agent');
 	}
 	updateQaEvidence(session, true);
@@ -1475,6 +1563,13 @@ function applySessionSnapshot(session) {
 	renderLiveDeviceViewHeader(session, state.activeRuntimeEnvironment);
 	renderExecutionTargeting(session);
 
+	if (changedSession) {
+		el.frame.removeAttribute('src');
+		el.stageInner.hidden = true;
+		el.stageEmpty.hidden = false;
+		el.browserUrl.textContent = session.targetUrl ?? 'about:blank';
+		el.browserTitle.textContent = '';
+	}
 	if (session.frame) {
 		applyFrame(session.frame);
 	} else if (
@@ -1483,7 +1578,7 @@ function applySessionSnapshot(session) {
 		// genuinely frameless run shows the empty state.
 		['done', 'error', 'interrupted', 'cancelled'].includes(String(session.status)) &&
 		el.frame.getAttribute('src') &&
-		state.sessionId === session.id
+		el.frame.dataset.runId === session.id
 	) {
 		// Keep the last frame on screen — badge already reads COMPLETED/FAILED.
 	} else {
@@ -1509,15 +1604,21 @@ export function selectedQaViews(doc = document) {
 	return engines.flatMap(engine => sizes.map(size => ({ engine, size })));
 }
 
+function playerViewLabel() {
+	if (!state.config?.hybridQa?.pageDriven) return '';
+	const labels = group => [...document.querySelectorAll('input[name="qa-view-' + group + '"]:checked')]
+		.map(box => box.nextElementSibling.textContent).join(', ');
+	return qaViewsError() || [labels('engine'), labels('size')].join(' · ');
+}
+
 function syncQaViews() {
 	const count = $('qa-views-count');
 	if (!count) return;
 	const views = selectedQaViews();
-	const engines = new Set(views.map(view => view.engine));
 	count.dataset.state = !views.length || views.length > MAX_QA_VIEWS ? 'invalid' : 'ok';
 	count.textContent = !views.length ? 'Tick at least one browser and one screen.'
 		: views.length > MAX_QA_VIEWS ? `${views.length} combinations. Choose up to ${MAX_QA_VIEWS} at a time.`
-			: `${views.length} combination${views.length === 1 ? '' : 's'}.${engines.has('chromium') ? ' Chrome also covers Edge and Brave, which use the same engine.' : ''}`;
+			: `${views.length} of ${MAX_QA_VIEWS} combinations selected`;
 }
 
 function qaViewsError() {
@@ -2058,11 +2159,14 @@ function setStatus(status) {
 	const justStarted = status === 'running' && previousStatus !== 'running';
 	if (state.session) state.session.status = status;
 	document.body.dataset.runStatus = status;
+	syncOverview(state.session);
+	renderViewportStatus();
 	if (justStarted && matchMedia('(max-width: 720px)').matches) setWorkspaceView('browser');
 	const stopping = status === 'running' && state.stopRequests.has(state.sessionId);
 	const stoppedByUser = status === 'interrupted' && state.session?.statusDetail === 'Stopped by user.';
 	const displayStatus = runPresentationStatus(state.session);
 	el.statusChip.dataset.status = displayStatus;
+	el.statusChip.dataset.verdict = state.session?.report?.verdict ?? '';
 	// Presentational hook only (#16650 follow-up): lets the dark-theme CSS
 	// style the user-stopped state (red) distinctly from a paused run
 	// (amber) — both share data-status="interrupted". No behavior change.
@@ -2230,7 +2334,7 @@ function handleContextEvent(context) {
 /* ── Post-run layout: collapse the live browser, expand the findings ── */
 
 function stageHasContent() {
-	return Boolean(state.session?.frame) || !el.stageInner.hidden;
+	return Boolean(state.session?.frame && !holdPrimaryPreview(state.session.frame, state.session)) || (!el.stageInner.hidden && el.frame.dataset.runId === state.sessionId);
 }
 
 function renderStageCollapse() {
@@ -2242,8 +2346,16 @@ function renderStageCollapse() {
 		hasSession: Boolean(state.session?.id), preference: state.stageCollapsePreferences.get(state.sessionId) });
 	el.viewer.classList.toggle('stage-collapsed', collapsed);
 	el.stageToggle.hidden = !previewAvailable;
-	const toggleLabel = collapsed ? 'Show live preview' : 'Minimize live preview';
-	el.stageToggle.textContent = collapsed ? '⤢' : '⤡';
+	const saved = status === 'done';
+	$('ldv-title').textContent = saved ? (previewAvailable ? 'Saved preview' : 'Tested on') : 'Preview';
+	const toggleLabel = saved ? (collapsed ? 'Show saved preview' : 'Hide saved preview') : collapsed ? 'Show live preview' : 'Minimize live preview';
+	el.viewer.classList.toggle('no-preview', saved && !previewAvailable);
+	const browserTab = document.querySelector('.workspace-mobile-nav [data-workspace-view="browser"]');
+	if (browserTab) {
+		browserTab.disabled = saved && !previewAvailable && isQaEvidenceRun(state.session);
+		if (browserTab.disabled && document.body.dataset.workspaceView === 'browser') setWorkspaceView('agent');
+	}
+	el.stageToggle.textContent = saved && isQaEvidenceRun(state.session) && collapsed ? 'Open preview' : collapsed ? '⤢' : '⤡';
 	el.stageToggle.title = toggleLabel;
 	el.stageToggle.setAttribute('aria-label', toggleLabel);
 	el.stageToggle.setAttribute('aria-expanded', String(!collapsed));
@@ -2263,7 +2375,7 @@ function renderStageCollapse() {
 						: 'Run ended · Open saved preview';
 			el.stage.setAttribute('role', 'button');
 			el.stage.setAttribute('tabindex', '0');
-			el.stage.setAttribute('aria-label', 'Show live preview');
+			el.stage.setAttribute('aria-label', toggleLabel);
 		} else {
 			el.stageNote.textContent = 'No preview was saved for this run';
 			el.stage.removeAttribute('role');
@@ -2293,6 +2405,10 @@ function syncStageCollapse(status) {
 }
 
 function toggleStageCollapse() {
+	if (matchMedia('(max-width: 720px)').matches && document.body.dataset.workspaceView === 'browser') {
+		setWorkspaceView('results');
+		return;
+	}
 	if (matchMedia('(max-width: 720px)').matches && document.body.dataset.workspaceView === 'results') {
 		setWorkspaceView('browser');
 		return;
@@ -2871,6 +2987,8 @@ function renderTranscript() {
 
 /** Opens one finding in the Findings tab (used by the evidence view and the conversation cards). */
 function openFindingDetail(id) {
+	state.clearFindingFilters?.();
+	if (matchMedia('(max-width: 720px)').matches) setWorkspaceView('results');
 	activateDetailTab($('tab-findings'), true);
 	const finding = [...el.findingsList.querySelectorAll('[data-finding-id]')].find(node => node.dataset.findingId === id);
 	const heading = finding?.querySelector('.finding-head');
@@ -3341,7 +3459,7 @@ function fitStageFrame() {
 function renderViewportStatus() {
 	const node = $('viewport-test-status');
 	if (!node) return;
-	node.textContent = viewportStatusText(state.session?.hybrid?.viewport);
+	node.textContent = viewportStatusText(state.session?.hybrid?.viewport, state.session);
 	node.hidden = !node.textContent;
 }
 
@@ -3349,6 +3467,7 @@ function applyFrame(frame) {
 	if (frame.viewportTesting && state.session?.hybrid) state.session.hybrid.viewport = frame.viewportTesting;
 	renderViewportStatus();
 	if (holdPrimaryPreview(frame, state.session)) return;
+	el.frame.dataset.runId = state.sessionId;
 	el.frame.src = `data:${frame.mimeType};base64,${frame.base64}`;
 	el.stageEmpty.hidden = true;
 	el.stageInner.hidden = false;
@@ -3540,6 +3659,7 @@ function renderFindings() {
 	el.countFindings.textContent = findings.length > 0 ? `${findings.length}` : '';
 	el.countFindings.classList.toggle('is-alert', findings.some(finding => finding.severity === 'critical'));
 
+	state.clearFindingFilters = undefined;
 	el.findingsList.replaceChildren();
 	if (findings.length === 0) {
 		const empty = document.createElement('div');
@@ -3554,7 +3674,8 @@ function renderFindings() {
 		(a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity)
 	);
 	const selection = findingSelectionFor(sorted);
-	el.findingsList.append(renderSeveritySummary(sorted));
+	const useFilters = isQaEvidenceRun(state.session);
+	if (!useFilters) el.findingsList.append(renderSeveritySummary(sorted));
 	const selectionBar = document.createElement('div');
 	selectionBar.className = 'findings-selection';
 
@@ -3576,7 +3697,7 @@ function renderFindings() {
 	copySelected.type = 'button';
 	copySelected.textContent = 'Copy fixes';
 	copySelected.onclick = async () => {
-		const selected = sorted.filter(finding => selection.selected.has(finding.id));
+		const selected = boxes.filter(({ node, box }) => !node.hidden && box.checked).map(({ finding }) => finding);
 		const markdown = buildAllFixPromptsMarkdown({ ...state.session, findings: selected });
 		if (!markdown) { toast('Select at least one finding to copy.', 'bad'); return; }
 		try { await navigator.clipboard.writeText(markdown); toast(`${selected.length} selected fix${selected.length === 1 ? '' : 'es'} copied.`, 'good'); }
@@ -3587,20 +3708,43 @@ function renderFindings() {
 
 	const boxes = [];
 	const syncSelection = () => {
-		const selectedCount = boxes.filter(({ box }) => box.checked).length;
-		selectAllBox.checked = selectedCount === boxes.length;
-		selectAllBox.indeterminate = selectedCount > 0 && selectedCount < boxes.length;
-		count.textContent = `${selectedCount} of ${boxes.length} selected`;
+		const visible = boxes.filter(({ node }) => !node.hidden);
+		const selectedCount = visible.filter(({ box }) => box.checked).length;
+		selectAllBox.disabled = !visible.length;
+		selectAllBox.checked = visible.length > 0 && selectedCount === visible.length;
+		selectAllBox.indeterminate = selectedCount > 0 && selectedCount < visible.length;
+		selectAllLabel.textContent = visible.length === boxes.length ? 'Select all' : 'Select visible';
+		count.textContent = `${selectedCount} of ${visible.length} selected`;
 		copySelected.disabled = selectedCount === 0;
 		for (const { box, node } of boxes) node.classList.toggle('is-selected', box.checked);
 	};
 	for (const finding of sorted) {
 		const node = renderFinding(finding, selection, syncSelection);
-		boxes.push({ box: node.querySelector('.finding-select-input'), node });
+		boxes.push({ box: node.querySelector('.finding-select-input'), node, finding });
 		el.findingsList.append(node);
 	}
+	if (useFilters) {
+		const empty = document.createElement('div');
+		empty.className = 'ro-empty';
+		empty.textContent = 'No matching findings. ';
+		empty.hidden = true;
+		const filters = findingFilters(sorted, matches => {
+			for (const { node, finding } of boxes) node.hidden = !matches(finding);
+			empty.hidden = boxes.some(({ node }) => !node.hidden);
+			syncSelection();
+		});
+		const clear = document.createElement('button');
+		clear.type = 'button';
+		clear.textContent = 'Clear filters';
+		clear.onclick = () => { filters.reset(); filters.root.querySelector('input').focus(); };
+		empty.append(clear);
+		state.clearFindingFilters = filters.reset;
+		el.findingsList.prepend(filters.root);
+		el.findingsList.append(empty);
+	}
 	selectAllBox.onchange = () => {
-		for (const { box } of boxes) {
+		for (const { box, node } of boxes) {
+			if (node.hidden) continue;
 			box.checked = selectAllBox.checked;
 			if (box.checked) selection.selected.add(box.value);
 			else selection.selected.delete(box.value);
@@ -3722,6 +3866,14 @@ function renderFinding(finding, selection, syncSelection) {
 	chevron.className = 'finding-chevron';
 	chevron.setAttribute('aria-hidden', 'true');
 	chevron.textContent = '›';
+	if (isQaEvidenceRun(state.session)) {
+		const location = document.createElement('small');
+		location.className = 'ro-location';
+		let path;
+		try { path = new URL(finding.url).pathname; } catch { path = ''; }
+		location.textContent = [finding.category, path, finding.artifactId ? 'Screenshot' : ''].filter(Boolean).join(' · ');
+		title.append(location);
+	}
 	head.append(title, sev, chevron);
 	head.onclick = () => {
 		const open = node.classList.toggle('is-open');
@@ -4255,7 +4407,7 @@ function renderReport() {
 	const reportContent = details || el.reportView;
 	if (!hybrid) el.reportView.append(renderResultsOverview(state.session, {
 		document,
-		onFindings: () => activateDetailTab($('tab-findings'), true),
+		onFindings: () => revealDetailTab($('tab-findings')),
 		onWorkspace: () => { void pageRouter.navigate({ name: 'run', runId: state.sessionId }); }
 	}));
 	// #17934: final token consumption on the completed report — the run's
@@ -4950,6 +5102,7 @@ function handleEvent(event) {
 
 		case 'hybrid.state':
 			if (event.hybrid) session.hybrid = event.hybrid;
+			if (playerPreview(session)) renderLiveDeviceViewHeader(session, state.activeRuntimeEnvironment);
 			if (isQaEvidenceRun(session)) el.reportView.querySelector('.hybrid-qa-status')?.replaceWith(renderHybridQa(session, document));
 			updateQaEvidence(session, true);
 			renderHeader();
@@ -5484,6 +5637,9 @@ function qaLaunchBlockedReason() {
 	const target = qaUi.targetUrl?.value?.trim() ?? '';
 	if (!target) return 'Enter a website URL to start.';
 	if (!normalizeWebsite(target)) return 'Enter a valid http(s) website URL.';
+	const viewsProblem = qaViewsError();
+	if (viewsProblem) return viewsProblem;
+	if ($('qa-full-review')?.checked && !$('qa-full-authorized')?.checked) return 'Confirm permission for the full review.';
 	const agentChoice = qaLauncherSelectionProblem(qaUi.executionMode?.value, state.config); if (agentChoice) return agentChoice;
 	if (!state.qaTestCatalog) return state.qaTestCatalogFailed ? 'The standard checks could not be loaded. Retry the check catalog.' : 'Loading recommended checks…';
 	if (qaUi.selectedTests.size === 0) return 'Select at least one check.';
@@ -5516,9 +5672,15 @@ function qaLaunchBlockedReason() {
 /** Keep the compact launcher honest when availability or selection changes. */
 let qaQualificationChecking = false;
 function syncQaSelectionSummary() {
+	syncQaViews();
 	const browser = qaBrowserStatus({ fetchState: qaMatrixState.fetchState, configurations: qaMatrixState.index,
 		envIds: qaMatrixState.selectedEnvIds, mode: qaUi.executionMode?.value, config: state.config, qualificationChecking: qaQualificationChecking });
-	renderQaBrowserStatus(browser, document);
+	const views = playerViewLabel();
+	$('qa-start').toggleAttribute('data-player-views', Boolean(views));
+	renderQaBrowserStatus(views && browser.state === 'ready' ? {
+		state: qaViewsError() ? 'blocked' : 'ready', title: views, detail: $('qa-views-count').textContent,
+		action: 'views', actionLabel: 'Edit browsers and screens',
+	} : browser, document);
 	const launchBrowser = $('qa-launch-browser');
 	launchBrowser.dataset.state = browser.state;
 	for (const [id, value] of [['qa-launch-browser-title', browser.title], ['qa-launch-browser-detail', browser.detail]]) {
@@ -5538,7 +5700,6 @@ function syncQaSelectionSummary() {
 			|| [...qaUi.scopeOptions.querySelectorAll('.qa-scope')].some(input => input.checked !== publicSmokeScope.has(input.value))
 			|| $('qa-allow-test-writes').checked;
 	}
-	syncQaViews();
 	const summary = $('qa-selection-summary');
 	if (!summary) return;
 	const blockedReason = qaLaunchBlockedReason();
@@ -5548,7 +5709,7 @@ function syncQaSelectionSummary() {
 	}
 	const checks = qaUi.selectedTests.size;
 	if (qaJourneySelectionMode === 'quick') {
-		summary.textContent = `${checks} checks selected · One browser configuration per run`;
+		summary.textContent = `${checks} checks selected · ${$('qa-views-count').textContent}`;
 		return;
 	}
 	const configurations = qaMatrixState.selectedEnvIds.length;
@@ -5827,6 +5988,7 @@ function showQaStartPage() {
 	}, getState: () => ({
 		config: { ...state.config, model: qaLauncherModeLabel(qaUi.executionMode?.value, state.config) },
 		checks: qaUi.selectedTests.size,
+		viewLabel: playerViewLabel(),
 		environmentLabel: (() => {
 			const row = qaMatrixState.index.find(r => qaMatrixState.selectedEnvIds.includes(r.envId));
 			return row ? [[row.browser || row.browserCode, row.browserVersion].filter(Boolean).join(' '), row.device, '1 run'].filter(Boolean).join(' · ') : null;
@@ -5851,6 +6013,7 @@ function showQaStartPage() {
 	// coverage configuration persists across dialog re-opens and steps.
 	const draftChecks = [...qaUi.selectedTests];
 	qaUi.form.reset();
+	$('qa-full-review').dispatchEvent(new Event('change'));
 	const selectedMode = $('qa-selected-agent'); if (selectedMode) selectedMode.textContent = qaLauncherModeLabel(qaUi.executionMode?.value, state.config);
 	if (draft.url) qaUi.targetUrl.value = draft.url;
 	if (draft.goal) $('qa-goal').value = draft.goal;
@@ -5949,7 +6112,11 @@ if (qaUi.dialog) {
 	async function handleQaBrowserAction(event) {
 		setQaFormError();
 		const action = event.currentTarget.dataset.action;
-		if (action === 'recommended') {
+		if (action === 'views') {
+			qaJourney.start();
+			$('qa-views').scrollIntoView({ block: 'center' });
+			$('qa-views').querySelector('input').focus({preventScroll:true});
+		} else if (action === 'recommended') {
 			$('journey-focused').click();
 			$(qaJourney.step === 0 ? 'qa-target-url' : 'qa-browser-status-title').focus({ preventScroll: true });
 		} else if (action === 'change') {
@@ -6015,7 +6182,7 @@ if (qaUi.dialog) {
 	// browser compatibility tracks the engine checkboxes instead.
 	if (qaUi.scopeOptions) {
 		const scopeBoxes = () => [...qaUi.scopeOptions.querySelectorAll('.qa-scope')];
-		for (const input of document.querySelectorAll('input[name="qa-view-engine"], input[name="qa-view-size"]')) input.addEventListener('change', syncQaViews);
+		for (const input of document.querySelectorAll('input[name="qa-view-engine"], input[name="qa-view-size"]')) input.addEventListener('change', syncQaSubmitState);
 		$('qa-public-smoke')?.addEventListener('click', () => {
 			for (const input of qaSelectableInputs()) input.checked = publicSmokeTests.has(input.value);
 			for (const box of scopeBoxes()) box.checked = publicSmokeScope.has(box.value);
@@ -6084,7 +6251,9 @@ if (qaUi.dialog) {
 		}
 		const heading = $('journey-website-title');
 		if (heading) heading.textContent = on ? 'Review the whole product' : 'Test a user journey';
+		syncQaSubmitState();
 	}
+	$('qa-full-authorized')?.addEventListener('change', syncQaSubmitState);
 	$('qa-full-review')?.addEventListener('change', applyFullReviewMode);
 	// Ticking both Founder Mode and Compliance means all three: run them as one Full review.
 	for (const id of ['qa-founder-mode', 'qa-compliance']) {
@@ -6622,6 +6791,12 @@ function fillModelOptions(models = [], selected = '') {
 
 function paintConfig(config) {
 	state.config = config;
+	const readOnly = config.hybridQa?.publicOnly === true;
+	const writes = $('qa-allow-test-writes');
+	writes.disabled = readOnly;
+	if (readOnly) writes.checked = false;
+	writes.closest('label').hidden = readOnly;
+	$('qa-read-only').hidden = !readOnly;
 	const modeField = $('qa-execution-mode-field');
 	if (modeField) modeField.dataset.state = config.hybridQa?.available ? 'ready' : 'attention';
 	const hybridStatus = $('qa-hybrid-availability');
@@ -6927,8 +7102,7 @@ async function applyPageRoute(route) {
 			} else {
 				if (isQaEvidenceRun(state.session)) {
 					// A finished run opens on its results summary; a live one on the plan.
-					const finished = state.session?.report && !['running', 'awaiting_input'].includes(state.session?.status);
-					activateDetailTab(finished ? $('tab-report') : $('tab-plan'));
+					activateDetailTab(initialQaTab(state.session));
 					setWorkspaceView(matchMedia('(max-width: 720px)').matches && state.session?.status === 'running' && !state.session.pendingQuestion ? 'browser' : 'agent');
 				} else if (isFullReviewRun(state.session)) {
 					// A Full review has no browser of its own: its Report tab shows the three parts.
@@ -6944,6 +7118,7 @@ async function applyPageRoute(route) {
 			return;
 		}
 
+		if (isQaEvidenceRun(state.session)) $('tab-report').textContent = 'Results';
 		const narrow = matchMedia('(max-width: 720px)').matches;
 		setWorkspaceView(narrow && state.session?.status === 'running'
 				? 'browser'
@@ -8350,7 +8525,7 @@ $('sidebar-new-run').onclick = openQaStart;
 $('results-page-back')?.addEventListener('click', () => {
 	if (state.sessionId) void pageRouter.navigate({ name: 'run', runId: state.sessionId });
 });
-$('results-page-all')?.addEventListener('click', () => { void pageRouter.navigate({ name: 'runs' }); });
+$('results-page-all')?.addEventListener('click', async () => { await pageRouter.navigate({ name: 'runs' }); focusRunHistory(); });
 $('results-page-new')?.addEventListener('click', openQaStart);
 $('results-page-export')?.addEventListener('click', async event => {
 	const button = event.currentTarget;
@@ -8450,8 +8625,11 @@ function setWorkspaceView(view) {
 setWorkspaceView('agent');
 for (const button of document.querySelectorAll('.workspace-mobile-nav button')) {
 	button.addEventListener('click', () => {
-		if (button.dataset.workspaceView === 'results' && state.session?.status === 'done' && state.sessionId) void pageRouter.navigate({ name: 'results', runId: state.sessionId });
-		else setWorkspaceView(button.dataset.workspaceView);
+		if (button.dataset.workspaceView === 'results' && state.session?.status === 'done' && state.sessionId && !isQaEvidenceRun(state.session)) void pageRouter.navigate({ name: 'results', runId: state.sessionId });
+		else {
+			if (button.dataset.workspaceView === 'agent' && document.body.hasAttribute('data-qa-review')) showOverview(true);
+			setWorkspaceView(button.dataset.workspaceView);
+		}
 	});
 }
 

@@ -1,6 +1,6 @@
 {
   "releaseId": "qase-2026-12-18-qa-player-r43",
-  "uiVersion": "20261217-3",
+  "uiVersion": "20261222-2",
   "productionOrigin": "https://qase.drytis.com",
   "source": "qa-engine-2026-12-14: QA player engine (page loop, JEV-chosen tools, verified journeys, suites, site checks) revalidated on seven live sites; false positives fixed with tests; refused/blocked sites, ads, network drops and CSP-safe contrast handled."
 }

@@ -1,6 +1,6 @@
 /**
- * Specialised test suites (server/qa/executors.js) run by the player after the
- * page loop: keyboard, history, persistence, offline, slow network,
+ * Specialised test suites (server/qa/executors.js) scheduled during discovery
+ * and when the full page list is known: keyboard, history, persistence, offline, slow network,
  * performance, memory, storage, SEO, PWA, languages, media, permissions,
  * WebSockets, authorization, roles, search and dark mode.
  *
@@ -38,7 +38,7 @@ export const SUITE_LABEL = {
  * run in test order (most important first): { url, status, auth, featuresRaw }.
  */
 export function planSuites({ pages, signedIn, signedInUrl, start, manifest }) {
-	const ok = pages.filter(page => (page.status ?? 200) < 400 && !page.replayedOnly && !page.login);
+	const ok = pages.filter(page => (page.status ?? 200) < 400 && !page.replayedOnly && !page.login && !page.unopened && page.state !== 'blocked');
 	const urls = ok.map(page => page.url);
 	const key = urls.slice(0, 3);
 	const first = signedInUrl && urls.includes(signedInUrl) ? signedInUrl : urls[0] ?? start;
@@ -71,14 +71,48 @@ export function graphAdapter({ pages, state }) {
 	};
 }
 
+// These executors can run independently for each newly observed target.
+// Keep the normal per-suite page caps and merge the evidence at finalization.
+const featureIds = new Set(['media', 'websocket', 'search']);
+export function featureChecks(plan, completed) {
+	return plan.filter(suite => featureIds.has(suite.id)).flatMap(suite =>
+		suite.targets.filter(url => !completed.has(suite.id + '/' + url)).map(url => ({ ...suite, targets: [url] })));
+}
+
+export function combineChecks(suite, parts) {
+	return {
+		...suite, tested: parts.reduce((n, part) => n + part.tested, 0),
+		candidates: parts.flatMap(part => part.candidates), evidence: parts.flatMap(part => part.evidence),
+		error: parts.find(part => part.error)?.error, skipped: parts.find(part => part.skipped)?.skipped,
+		inconclusive: parts.find(part => part.inconclusive)?.inconclusive
+	};
+}
+
 /** Runs the planned suites `parallel` at a time. Returns [{ id, label, targets, tested, evidence, candidates, error }]. */
-export async function runSuites(plan, ctx, { parallel = 3, onStart = () => {}, onDone = () => {} } = {}) {
+export async function runSuites(plan, ctx, { parallel = 3, completed, onStart = () => {}, onDone = () => {} } = {}) {
 	const results = [];
 	const queue = [...plan];
 	const worker = async () => {
 		while (queue.length) {
 			const suite = queue.shift();
-			if (Date.now() >= ctx.deadline) { results.push({ ...suite, tested: 0, evidence: [], candidates: [], skipped: 'The run time limit was reached first.' }); continue; }
+			if (completed && featureIds.has(suite.id)) {
+				onStart(suite);
+				const parts = [];
+				for (const url of suite.targets) {
+					const prior = completed.get(suite.id + '/' + url);
+					parts.push(prior ?? (await runSuites([{ ...suite, targets: [url] }], ctx, { parallel: 1 }))[0]);
+				}
+				const result = combineChecks(suite, parts);
+				results.push(result);
+				onDone(result);
+				continue;
+			}
+			if (Date.now() >= ctx.deadline) {
+				const skipped = { ...suite, tested: 0, evidence: [], candidates: [], skipped: 'The run time limit was reached first.' };
+				results.push(skipped);
+				onDone(skipped);
+				continue;
+			}
 			onStart(suite);
 			try {
 				const result = await EXECUTORS[suite.id](ctx, { id: `suite:${suite.id}`, unit: suite.id, targets: suite.targets }, { auditPage });

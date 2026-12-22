@@ -16,6 +16,7 @@ const NEVER = /\b(accept|agree|allow all|subscribe|sign ?up|buy|upgrade|start (f
 
 /** Finds blocking overlays and the safe control that closes each. Runs in the page. */
 function scanOverlays({ dismiss, never, includeToasts = false }) {
+	document.querySelectorAll('[data-qase-dismiss]').forEach(el => el.removeAttribute('data-qase-dismiss'));
 	const dismissRe = new RegExp(dismiss, 'i');
 	const neverRe = new RegExp(never, 'i');
 	const visible = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 40 && r.height > 30 && s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05; };
@@ -44,13 +45,18 @@ function scanOverlays({ dismiss, never, includeToasts = false }) {
 	for (const overlay of candidates) {
 		if ([...candidates].some(other => other !== overlay && other.contains(overlay) && candidates.has(other))) continue;
 		const controls = [...overlay.querySelectorAll('button, [role=button], a, input[type=button], input[type=submit]')].filter(el => { const r = el.getBoundingClientRect(); return r.width > 4 && r.height > 4; });
-		const named = controls.map(el => ({ el, text: label(el) }));
-		const close = named.find(item => dismissRe.test(item.text) && !neverRe.test(item.text))
+		// Continue, Done and OK can submit an account, consent or payment form.
+		// Leave sensitive dialogs intact for the secure sign-in flow.
+		const sensitive = Boolean(overlay.querySelector('input[type=password],input[autocomplete*=one-time-code i],input[autocomplete^="cc-" i],input[name*=otp i]'));
+		const hasFields = Boolean(overlay.querySelector('input:not([type=hidden]), textarea, select, [contenteditable=true]'));
+		const named = controls.map(el => ({ el, text: label(el) })).filter(({ el, text }) =>
+			!neverRe.test(text) && !(el.form && el.type === 'submit') && !(hasFields && /^(continue|ok(ay)?|done|got it)$/i.test(text)));
+		const close = sensitive ? undefined : named.find(item => dismissRe.test(item.text) && !neverRe.test(item.text))
 			?? named.find(item => /close|dismiss/i.test(item.el.getAttribute('aria-label') ?? '') || /close|dismiss/i.test(item.el.className?.toString?.() ?? ''))
 			// Many sites close a pop-up with plain text: <p>Close</p>, <span>×</span>. A short visible
 			// element whose whole text is a close word counts as the close control.
 			?? [...overlay.querySelectorAll('p, span, div, i, em, strong, small, label')]
-				.filter(el => { if (el.children.length) return false; const box = el.getBoundingClientRect(); const st = getComputedStyle(el); return box.width >= 6 && box.height >= 6 && st.visibility !== 'hidden' && st.display !== 'none'; })
+				.filter(el => { if (el.children.length || el.closest('button, [role=button], a')) return false; const box = el.getBoundingClientRect(); const st = getComputedStyle(el); return box.width >= 6 && box.height >= 6 && st.visibility !== 'hidden' && st.display !== 'none'; })
 				.map(el => ({ el, text: (el.textContent || '').replace(/\s+/g, ' ').trim() }))
 				.find(item => /^(close|close window|×|✕|✖|x|dismiss|no,? thanks|not now|maybe later|skip)$/i.test(item.text));
 		const r = overlay.getBoundingClientRect();
@@ -60,7 +66,7 @@ function scanOverlays({ dismiss, never, includeToasts = false }) {
 		if (!modal && !consent && !includeToasts) continue; // notices are left alone during audits (they can be findings)
 		const id = `qov${index++}`;
 		if (close) close.el.setAttribute('data-qase-dismiss', id);
-		out.push({ id, text: label(overlay).slice(0, 120), close: close?.text?.slice(0, 40), modal });
+		out.push({ id, sensitive, text: label(overlay).slice(0, 120), close: close?.text?.slice(0, 40), modal });
 	}
 	return out;
 }
@@ -73,7 +79,7 @@ export async function dismissOverlays(page, { rounds = 3, cursor, includeToasts 
 	const dismissed = [];
 	for (let round = 0; round < rounds; round++) {
 		const overlays = await page.evaluate(scanOverlays, { dismiss: DISMISS.source, never: NEVER.source, includeToasts }).catch(() => []);
-		const target = overlays.find(item => item.close) ?? overlays.find(item => item.modal);
+		const target = overlays.find(item => item.close) ?? overlays.find(item => item.modal && !item.sensitive);
 		if (!target) break;
 		// From here on the page moves because the tester acted (a closing cookie banner pulls the page
 		// up): the layout-shift score stops at this moment.

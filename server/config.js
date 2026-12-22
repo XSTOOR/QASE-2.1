@@ -228,6 +228,8 @@ export function getPublicConfig() {
 	return {
 		// QA runs never wait on a qualification step; models are optional helpers.
 		hybridQa: { enabled: true, qualified: true, available: true, status: 'ready', reasoner: qaModels.reasoner.model, classifier: qaModels.jev.model,
+			publicOnly: process.env.QASE_PLAYER_PUBLIC_ONLY === 'true' && process.env.QASE_QA_ENGINE !== 'adaptive',
+			pageDriven: process.env.QASE_PLAYER_PAGE_DRIVEN === 'true' && process.env.QASE_QA_ENGINE !== 'adaptive',
 			reasonerConfigured: qaModels.reasoner.enabled, classifierConfigured: qaModels.jev.enabled },
 		provider: config.provider,
 		modelLocked: process.env.QASE_LOCK_MODEL === 'true',

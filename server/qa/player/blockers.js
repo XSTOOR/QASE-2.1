@@ -32,6 +32,7 @@ function markValueModal({ never, confirm }) {
 	const neverRe = new RegExp(never, 'i');
 	const confirmRe = new RegExp(confirm, 'i');
 	const visible = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 4 && r.height > 4 && s.visibility !== 'hidden' && s.display !== 'none'; };
+	document.querySelectorAll('[data-qase-fill], [data-qase-confirm]').forEach(el => { el.removeAttribute('data-qase-fill'); el.removeAttribute('data-qase-confirm'); });
 	const layers = [...document.querySelectorAll('[role=dialog], [role=alertdialog], [aria-modal=true], dialog[open], [class*=modal i], [class*=popup i], [class*=overlay i]')].filter(visible);
 	const centre = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
 	for (let el = centre; el && el !== document.body; el = el.parentElement) {
@@ -40,12 +41,17 @@ function markValueModal({ never, confirm }) {
 	}
 	for (const layer of layers) {
 		const field = [...layer.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]), textarea, select')].find(el => visible(el) && !el.value && !el.disabled);
-		if (!field) continue;
+		const parent = layer.closest('[role=dialog], [role=alertdialog], [aria-modal=true], dialog[open], form') || layer;
+		if (!field || [parent, layer, field.form].some(root => root?.querySelector('input[type=password], input[autocomplete*=one-time-code i], input[autocomplete^="cc-" i], input[type=file], input[name*=otp i]'))) continue;
 		const label = [field.labels?.[0]?.innerText, field.getAttribute('aria-label'), field.placeholder, field.name, field.id, layer.innerText.slice(0, 200)].filter(Boolean).join(' ');
+		if (!/\b(city|location|zip|postal|postcode|country|region|locality|town|area code|pin code)\b/i.test(label) ||
+			/\b(sign ?in|sign ?up|verify|newsletter|billing|payment|email|phone|subscription|age)\b/i.test(label)) continue;
+		if (!['text', 'search', 'number', 'select-one', 'tel'].includes(field.type)) continue;
 		field.setAttribute('data-qase-fill', '1');
 		const button = [...layer.querySelectorAll('button, [role=button], input[type=submit], input[type=button]')]
 			.filter(visible).find(el => { const text = (el.innerText || el.value || el.getAttribute('aria-label') || '').trim(); return confirmRe.test(text) && !neverRe.test(text); });
-		if (button) button.setAttribute('data-qase-confirm', '1');
+		if (!button) { field.removeAttribute('data-qase-fill'); continue; }
+		button.setAttribute('data-qase-confirm', '1');
 		const options = field.tagName === 'SELECT' ? [...field.options].map(option => option.value).filter(Boolean) : [];
 		return { label: label.replace(/\s+/g, ' ').slice(0, 200), type: field.type || field.tagName.toLowerCase(), select: field.tagName === 'SELECT', options: options.slice(0, 3), hasButton: Boolean(button) };
 	}
@@ -64,13 +70,16 @@ export async function clearBlockers(page) {
 		if (!target) break;
 		const field = page.locator('[data-qase-fill="1"]').first();
 		const value = target.select ? target.options[0] : sampleValue(target);
-		if (target.select && value) await field.selectOption(value, { timeout: 2000 }).catch(() => {});
-		else await field.fill(value, { timeout: 2000 }).catch(() => {});
-		// Location fields often show suggestions: give them a moment, then take the first one with Enter.
-		await page.waitForTimeout(500);
-		if (target.hasButton) await page.locator('[data-qase-confirm="1"]').first().click({ timeout: 2500 }).catch(() => page.keyboard.press('Enter').catch(() => {}));
-		else await page.keyboard.press('Enter').catch(() => {});
+		const applied = await (async () => {
+			if (!value) return false;
+			if (target.select) await field.selectOption(value, { timeout: 2000 });
+			else await field.fill(value, { timeout: 2000 });
+			await page.waitForTimeout(500);
+			await page.locator('[data-qase-confirm="1"]').click({ timeout: 2500 });
+			return true;
+		})().catch(() => false);
 		await page.evaluate(() => document.querySelectorAll('[data-qase-fill], [data-qase-confirm]').forEach(el => { el.removeAttribute('data-qase-fill'); el.removeAttribute('data-qase-confirm'); })).catch(() => {});
+		if (!applied) break;
 		await page.waitForTimeout(800);
 		filled.push(`${target.label.slice(0, 60) || 'pop-up field'} → "${value}"`);
 		dismissed.push(...await dismissOverlays(page, { rounds: 1 }).catch(() => []));

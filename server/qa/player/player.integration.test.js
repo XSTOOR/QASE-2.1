@@ -7,12 +7,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createQaState } from '../engine.js';
 import { runPlayer } from './engine.js';
 import { createReplayStore } from './replay.js';
 import { startQaLab } from '../fixtureSite.js';
 import { qaModelSettings } from '../models.js';
 
-const ENV = { ...process.env, NODE_ENV: 'test', QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1', QASE_QA_MAX_MINUTES: '10', QASE_PLAYER_MAX_PAGES: '12', QASE_QA_ASK_CREDENTIALS: 'false' };
+const ENV = { ...process.env, NODE_ENV: 'test', QASE_PLAYER_PAGE_DRIVEN: 'true', QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1', QASE_QA_MAX_MINUTES: '10', QASE_PLAYER_MAX_PAGES: '12', QASE_QA_ASK_CREDENTIALS: 'false' };
 
 function harness(targetUrl, extra = {}) {
 	const session = { id: `qa-${Math.random().toString(16).slice(2)}`, mode: 'qa', targetUrl, engine: 'chromium', device: 'desktop', messages: [{ role: 'user', text: `${targetUrl} focus on the search and contact form` }], activities: [], findings: [], todos: [], ...extra };
@@ -80,6 +81,7 @@ test('player: one session tests every page in three views, JEV picks the tools, 
 		// The live preview reaches the app: frames of the pages being tested, from both lanes' pages.
 		assert.ok(frames.length >= 5, `preview frames published: ${frames.length}`);
 		assert.ok(frames.every(frame => frame.base64 && frame.mimeType === 'image/jpeg'));
+		assert.equal(new Set(frames.map(frame => JSON.stringify(frame.viewport))).size, 1, 'background views never take over the preview');
 		const framed = new Set(frames.map(frame => new URL(frame.url).pathname));
 		assert.ok(framed.size >= 3, `the preview followed the pages being tested: ${[...framed].join(', ')}`);
 		assert.equal(typeof record.bridge.getLastFrame, 'function');
@@ -88,8 +90,8 @@ test('player: one session tests every page in three views, JEV picks the tools, 
 		assert.equal(session.hybrid.views.length, 3, 'desktop, tablet and mobile in one run');
 		assert.ok(session.hybrid.pages.length >= 4, `pages tested: ${session.hybrid.pages.length}`);
 		assert.doesNotMatch(session.hybrid.phases.pages.detail, /could not be opened/, "pages with findings are not counted as unopened");
-		// The plan came from one reasoning request, and its priority pages were tested.
-		assert.equal(models.seen.plan, 1);
+		// The first observation supplies destinations without a separate planning visit.
+		assert.equal(models.seen.plan, 0);
 		const tested = session.hybrid.pages.map(page => new URL(page.url).pathname);
 		assert.ok(tested.includes('/search') && tested.includes('/contact'), `priority paths tested: ${tested.join(', ')}`);
 		// JEV chose tools page by page (one request per page) and judged the menu links.
@@ -155,12 +157,12 @@ test('player: models down still produces a report from the engine\'s own rules',
 	} finally { await lab.close(); }
 });
 
-test('player: the journey the owner described is followed by JEV and checked', { timeout: 300_000 }, async () => {
+test('legacy player: the journey the owner described is followed by JEV and checked', { timeout: 300_000 }, async () => {
 	const lab = await startQaLab();
 	try {
 		const { session, runStore, artifactStore } = harness(lab.url, { messages: [{ role: 'user', text: `${lab.url}\nUser focus for this run: Open the contact page. It should show a contact form.` }] });
 		const models = simulatedModels({ journeys: [{ goal: 'Search for widgets and open a result', start: '/search' }] });
-		await runPlayer({ session, runStore, record: {}, env: { ...ENV, QASE_PLAYER_MAX_PAGES: '3', QASE_PLAYER_SUITES: 'false' }, settings: qaModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'jev-key' }, {}), modelFetch: models.fetchImpl, artifactStore, replay: await tempReplay() });
+		await runPlayer({ session, runStore, record: {}, env: { ...ENV, QASE_PLAYER_PAGE_DRIVEN: 'false', QASE_PLAYER_MAX_PAGES: '3', QASE_PLAYER_SUITES: 'false' }, settings: qaModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'jev-key' }, {}), modelFetch: models.fetchImpl, artifactStore, replay: await tempReplay() });
 		assert.equal(session.status, 'done');
 		assert.equal(session.hybrid.phases.journey.status, 'done', JSON.stringify(session.hybrid.phases.journey));
 		assert.match(session.hybrid.journey.goal, /contact page/);
@@ -289,5 +291,289 @@ test('player: a server that refuses the browser (HTTP 403, no sign-in) is a bloc
 		const members = site.session.hybrid.pages.find(item => /\/members\//.test(item.url));
 		assert.ok(members, JSON.stringify(site.session.hybrid.pages.map(item => item.url)));
 		assert.equal(members.auth, 'protected', 'a 403 sign-in page is protected, not refused');
+	} finally { server.close(); }
+});
+
+test('page-driven player shares a decision across engines and records a missing control separately', { timeout: 180_000 }, async () => {
+	const http = await import('node:http');
+	const server = http.createServer((req, res) => {
+		const ua = req.headers['user-agent'] || '';
+		const alternate = /AppleWebKit/.test(ua) && !/Chrome|Chromium/.test(ua);
+		const home = alternate ? '<a href="/mobile">Mobile help</a>' :
+			'<nav><a href="/pricing">Pricing</a></nav><footer><a href="/pricing">Pricing</a></footer>';
+		const page = { '/': home, '/pricing': 'Pricing plans', '/mobile': 'Help for mobile users' }[req.url];
+		res.writeHead(page ? 200 : 404, { 'content-type': 'text/html' });
+		setTimeout(() => res.end('<!doctype html><html lang="en"><title>Shop</title><body><main>' + (page ?? 'Missing') + '</main></body></html>'), req.url === '/pricing' && /Chrome/.test(ua) ? 600 : 0);
+	});
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	const url = 'http://127.0.0.1:' + server.address().port + '/';
+	try {
+		const { session, runStore, artifactStore } = harness(url, {
+			hybrid: { ...createQaState(), engineChoice: 'player' },
+			qaViews: ['chromium', 'firefox', 'webkit'].map(engine => ({ engine, size: 'desktop' })),
+			messages: [{ role: 'user', text: url + '\nUser focus for this run: Open Pricing and check that plans are visible.' }]
+		});
+		const models = simulatedModels({ toolProbability: 0.05 });
+		const phases = [];
+		let clicks = 0;
+		const modelFetch = async (endpoint, init) => {
+			const { questions } = JSON.parse(init.body);
+			if (!String(endpoint).includes('/decisions')) phases.push(session.hybrid.phase);
+			if (!questions?.next) return models.fetchImpl(endpoint, init);
+			const choice = Object.entries(questions.next.criteria).find(([id, text]) => /^a\d+$/.test(id) && /Pricing/i.test(text))?.[0];
+			if (choice) clicks++;
+			return json({ answers: { next: { type: 'choice', choice: choice ?? 'finish' } } });
+		};
+		await runPlayer({ session, runStore, artifactStore, record: {}, modelFetch, replay: await tempReplay(),
+			settings: qaModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'jev-key' }, {}),
+			env: { ...ENV, QASE_PLAYER_SUITES: 'false', QASE_PLAYER_PARALLEL: '1' } });
+		assert.equal(session.status, 'done', session.statusDetail);
+		assert.equal(session.hybrid.pageDriven, true);
+		assert.equal(session.report.engine.pageDriven, true);
+		for (const model of Object.values(session.report.qaEngine.models)) {
+			const sum = Object.values(model.byPurpose).reduce((n, entry) => n + entry.inputTokens + entry.outputTokens, 0);
+			assert.equal(sum, model.tokens);
+		}
+		assert.equal(session.report.qaEngine.models.jev.byPurpose.action.calls, 2);
+		assert.equal(models.seen.plan, 0);
+		const journey = session.hybrid.journey;
+		assert.equal(clicks, 1, JSON.stringify(journey));
+		assert.equal(journey.outcome, 'blocked');
+		assert.equal(session.report.qaEngine.coverage.byView.length, 3);
+		assert.equal(session.report.coverageGaps, true);
+		assert.ok(journey.trace.every(step => step.engine && step.viewport && step.id === 1));
+		const done = journey.trace.filter(event => event.status === 'executed');
+		assert.equal(done.length, 2, JSON.stringify(journey.trace));
+		assert.ok(done.every(event => event.change === 'page changed'));
+		assert.ok(Math.max(...done.map(event => event.startedAt)) < Math.min(...done.map(event => event.endedAt)));
+		assert.equal(journey.trace.filter(event => event.status === 'missing or ambiguous control').length, 1);
+		assert.equal(models.seen.journeyChecks, 2);
+		assert.ok(session.hybrid.pages.some(page => page.url === url + 'mobile'));
+		assert.ok(session.hybrid.models.jev.firstCallAt < session.hybrid.phases.triage.startedAt);
+		assert.ok(session.hybrid.models.reasoner.firstCallAt >= session.hybrid.phases.triage.startedAt);
+		assert.ok(phases.length && phases.every(phase => ['triage', 'publish', 'report'].includes(phase)), JSON.stringify(phases));
+		assert.match(JSON.stringify(session.report.notCovered), /missing or ambiguous control/);
+	} finally { server.close(); }
+});
+
+test('page-driven sign-in prompts once, continues on skip and verifies each authorized view', { timeout: 180_000 }, async () => {
+	const http = await import('node:http');
+	const { storeSecrets, clearSecrets } = await import('../../secrets.js');
+	let submissions = 0;
+	const server = http.createServer((req, res) => {
+		if (req.url === '/session' && req.method === 'POST') {
+			submissions++;
+			req.resume();
+			res.writeHead(303, { 'Set-Cookie': 'fixture=yes; HttpOnly; Path=/', Location: '/members' });
+			return res.end();
+		}
+		const signedIn = req.headers.cookie?.includes('fixture=yes');
+		const pages = {
+			'/': '<a href="/members">Members</a> <a href="/public">Public information</a>',
+			'/public': '<h1>Store hours</h1>',
+			'/members': signedIn ? '<h1>Member area</h1><a href="/logout">Log out</a>' :
+				'<h1>Sign in</h1><form action="/session" method="post"><input name="email" type="email"><input type="password" name="password"><button>Sign in</button></form>'
+		};
+		res.writeHead(pages[req.url] ? 200 : 404, { 'Content-Type': 'text/html' });
+		res.end('<!doctype html><html lang="en"><title>Local test</title><body>' + (pages[req.url] ?? 'Missing') + '</body></html>');
+	});
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	const url = 'http://127.0.0.1:' + server.address().port + '/';
+	try {
+		for (const authorize of [false, true]) {
+			const { session, runStore, commits, artifactStore } = harness(url, {
+				qaViews: ['chromium', 'firefox'].map(engine => ({ engine, size: 'desktop' })),
+				messages: [{ role: 'user', text: url }]
+			});
+			const record = {};
+			const original = runStore.setStatus;
+			runStore.setStatus = async (...args) => {
+				await original(...args);
+				if (args[1] === 'awaiting_input') setImmediate(() => {
+					if (authorize) storeSecrets(session.id, { QA_USERNAME: 'fixture@example.test', QA_PASSWORD: 'fixture-only-password' });
+					record.qaAnswer?.(authorize ? { credentials: { loginUrl: url + 'members' } } : { skipped: true });
+				});
+			};
+			try {
+				await runPlayer({ session, runStore, artifactStore, record, replay: await tempReplay(),
+					modelFetch: simulatedModels({ toolProbability: 0.05 }).fetchImpl,
+					settings: qaModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'jev-key' }, {}),
+					env: { ...ENV, QASE_QA_ASK_CREDENTIALS: 'true', QASE_PLAYER_SUITES: 'false', QASE_PLAYER_PARALLEL: '1' } });
+				assert.equal(session.status, 'done', session.statusDetail);
+				assert.equal(commits.filter(([type, payload]) => type === 'question' && payload.question).length, 1);
+				assert.ok(session.hybrid.pages.some(page => page.url === url + 'public'));
+				assert.equal(submissions, authorize ? 1 : 0);
+				assert.equal(session.hybrid.phases.signin.status, authorize ? 'done' : 'skipped', session.hybrid.phases.signin.detail);
+				if (authorize) {
+					assert.equal(session.hybrid.authenticatedViews.length, 2);
+					assert.ok(session.hybrid.pages.some(page => page.url === url + 'members' && page.auth === 'signed-in' && !page.login));
+				} else assert.match(JSON.stringify(session.report.notCovered), /verified account/);
+				assert.ok(!JSON.stringify([session, commits]).includes('fixture-only-password'));
+			} finally { clearSecrets(session.id); }
+		}
+	} finally { server.close(); }
+});
+
+test('page-driven default budget prioritizes a discovered journey and reports the 31st URL', { timeout: 240_000 }, async () => {
+	const http = await import('node:http');
+	let homeVisits = 0;
+	const paths = [...Array.from({ length: 29 }, (_, i) => 'section-' + i), 'pricing'];
+	const server = http.createServer((req, res) => {
+		if (req.url === '/') homeVisits++;
+		const known = paths.includes(req.url.slice(1));
+		const content = req.url === '/' ? paths.map(path => '<a href="/' + path + '">' + path + '</a>').join(' ') + '<footer><a href="/pricing">pricing</a></footer>' : known ? 'Details for ' + req.url : 'Missing';
+		res.writeHead(known || req.url === '/' ? 200 : 404, { 'Content-Type': 'text/html' });
+		res.end('<!doctype html><html lang="en"><title>Site</title><body><h1>Site</h1>' + content + '</body></html>');
+	});
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	const url = 'http://127.0.0.1:' + server.address().port + '/';
+	try {
+		const { session, runStore, artifactStore, commits, frames } = harness(url, {
+			qaViews: [{ engine: 'chromium', size: 'desktop' }],
+			messages: [{ role: 'user', text: url + ' focus on pricing' }]
+		});
+		const models = simulatedModels({ toolProbability: 0.05 });
+		let atDecision;
+		const modelFetch = async (endpoint, init) => {
+			const { questions } = JSON.parse(init.body);
+			if (questions?.next) {
+				const choice = Object.entries(questions.next.criteria).find(([id, text]) => /^a\d+$/.test(id) && /pricing/i.test(text))?.[0];
+				return json({ answers: { next: { type: 'choice', choice: choice ?? 'finish' } } });
+			}
+			const response = await models.fetchImpl(endpoint, init);
+			if (!questions?.journey) return response;
+			atDecision ??= homeVisits;
+			const result = await response.json();
+			result.answers.journey.choice = Object.entries(questions.journey.criteria).find(([, text]) => /pricing/.test(text))?.[0] ?? 'none';
+			return json(result);
+		};
+		await runPlayer({ session, runStore, artifactStore, record: {}, modelFetch, replay: await tempReplay(),
+			settings: qaModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'jev-key' }, {}),
+			env: { ...ENV, QASE_PLAYER_PUBLIC_ONLY: 'true', QASE_PLAYER_MAX_PAGES: undefined, QASE_PLAYER_JOURNEYS: '1', QASE_PLAYER_SUITES: 'false', QASE_PLAYER_PARALLEL: '3' } });
+		assert.equal(atDecision, 1);
+		const snapshots = commits.filter(([type]) => type === 'hybrid.state').map(([, payload]) => payload.hybrid);
+		assert.ok(snapshots.every(state => state.phases.filter(phase => phase.status === 'running').length <= 1));
+		const receipts = commits.filter(([type]) => type === 'usage').map(([, payload]) => payload.usage);
+		assert.ok(receipts.length > 1);
+		assert.deepEqual(Object.keys(receipts[0].byModel), [session.hybrid.models.jev.model]);
+		assert.equal(session.tokenUsage.totalTokens, Object.values(session.report.qaEngine.models).reduce((sum, model) => sum + model.tokens, 0));
+		assert.ok(snapshots.some(state => state.phases.some(phase => phase.id === 'journey' && phase.status === 'waiting')));
+		assert.ok(frames.length && frames.every(frame => frame.viewport.width === 1440));
+		assert.equal(session.hybrid.coverage.securityChecks, 0);
+		assert.equal(session.hybrid.phases.site.detail, '1 site-wide check');
+		assert.equal(session.hybrid.pages.length, 30);
+		assert.equal(session.hybrid.pages[1].url, url + 'pricing');
+		assert.equal(session.hybrid.journeys.length, 1);
+		assert.equal(session.hybrid.journeys[0].outcome, 'passed', JSON.stringify(session.hybrid.journeys));
+		assert.equal(session.report.coverageGaps, false, JSON.stringify(session.report.notCovered));
+		assert.match(JSON.stringify(session.report.notes), /section-28.*QASE_PLAYER_MAX_PAGES/);
+	} finally { server.close(); }
+});
+
+test('a narrower replay cannot report earlier findings as fixed', { timeout: 120_000 }, async () => {
+	const http = await import('node:http');
+	const server = http.createServer((req, res) => {
+		const content = { '/': '<a href="/second">Second</a>', '/second': '<h1>Second</h1><img src="/missing">' }[req.url];
+		res.writeHead(content ? 200 : 404, { 'Content-Type': 'text/html' });
+		res.end('<!doctype html><html lang="en"><title>Site</title><body>' + (content ?? 'Missing') + '</body></html>');
+	});
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	const url = 'http://127.0.0.1:' + server.address().port + '/';
+	const replay = await tempReplay();
+	try {
+		for (const limit of [2, 1]) {
+			const { session, runStore, artifactStore } = harness(url, { qaViews: [{ engine: 'chromium', size: 'desktop' }] });
+			await runPlayer({ session, runStore, artifactStore, record: {}, replay,
+				modelFetch: simulatedModels({ toolProbability: 0.05 }).fetchImpl,
+				settings: qaModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'jev-key' }, {}),
+				env: { ...ENV, QASE_PLAYER_MAX_PAGES: String(limit), QASE_PLAYER_SUITES: 'false', QASE_PLAYER_PARALLEL: '1' } });
+			assert.equal(session.status, 'done', session.statusDetail);
+			assert.equal(session.hybrid.pages.length, limit);
+			assert.equal(session.report.changes, undefined);
+			if (limit === 1) {
+				assert.equal(session.report.qaEngine.coverage.byView[0].replayed, 1);
+				assert.match(JSON.stringify(session.report.notes), /different pages, views or settings/);
+			}
+		}
+	} finally { server.close(); }
+});
+
+test('an optimistic text verdict cannot pass a journey when a click changed nothing', { timeout: 90_000 }, async () => {
+	const http = await import('node:http');
+	const server = http.createServer((req, res) => {
+		res.writeHead(req.url === '/' ? 200 : 404, { 'Content-Type': 'text/html' });
+		res.end(req.url === '/' ? '<!doctype html><title>Store</title><button>Pricing</button>' : 'Missing');
+	});
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	const url = 'http://127.0.0.1:' + server.address().port + '/';
+	try {
+		const { session, runStore, artifactStore } = harness(url, {
+			qaViews: [{ engine: 'chromium', size: 'desktop' }],
+			messages: [{ role: 'user', text: url + '\nUser focus for this run: Open Pricing and confirm the list of plans appears.' }]
+		});
+		const models = simulatedModels({ toolProbability: 0.05 });
+		const modelFetch = async (endpoint, init) => {
+			const { questions } = JSON.parse(init.body);
+			if (!questions?.next) return models.fetchImpl(endpoint, init);
+			const choice = Object.entries(questions.next.criteria).find(([id, text]) => /^a\d+$/.test(id) && /Pricing/.test(text))?.[0];
+			return json({ answers: { next: { type: 'choice', choice: choice ?? 'finish' } } });
+		};
+		await runPlayer({ session, runStore, artifactStore, record: {}, replay: await tempReplay(), modelFetch,
+			settings: qaModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'jev-key' }, {}),
+			env: { ...ENV, QASE_PLAYER_SUITES: 'false', QASE_PLAYER_PARALLEL: '1' } });
+		assert.equal(models.seen.journeyChecks, 1);
+		assert.equal(session.hybrid.journey.trace[0].change, 'no visible change');
+		assert.equal(session.hybrid.journey.outcome, 'inconclusive');
+		assert.equal(session.report.coverageGaps, true);
+	} finally { server.close(); }
+});
+
+test('business cases run only in eligible views, restore filters and flag incorrect totals without sending writes', { timeout: 120_000 }, async () => {
+	const http = await import('node:http');
+	let writes = 0;
+	const server = http.createServer((req, res) => {
+		if (req.method === 'POST') writes++;
+		res.writeHead(req.url === '/' ? 200 : 404, { 'content-type': 'text/html' });
+		res.end(req.url === '/' ? `<!doctype html><html lang="en"><title>Store</title><meta name="viewport" content="width=device-width"><main>
+			<input aria-label="Message" required minlength="2" maxlength="6">
+			<input aria-label="Price" type="number" min="1" max="5">
+			<input aria-label="Filter" type="search" oninput="for (const el of document.querySelectorAll('article')) el.hidden=!el.textContent.toLowerCase().includes(this.value);empty.hidden=!!document.querySelector('article:not([hidden])')">
+			<article data-search-result>Apples</article><article data-search-result>Oranges</article>
+			<p id="empty" hidden>No matches</p>
+			<button type="button" onclick="badge.innerText=Number(badge.innerText)+1">Add to cart</button>
+			<span id="badge" data-cart-count>0</span>
+			<div data-cart-item><input name="qty" type="number" value="1" min="1" oninput="total.innerText=(Number(this.value)* (innerWidth>600 || this.value==='1'?2.5:3)).toFixed(2)">
+				<span data-unit-price>2.50</span><span data-line-total id="total">2.50</span></div>
+			</main></html>` : 'Missing');
+	});
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	const url = 'http://127.0.0.1:' + server.address().port + '/';
+	try {
+		const { session, runStore, artifactStore } = harness(url, { qaViews: ['desktop','mobile'].map(size => ({ engine: 'chromium', size })) });
+		const models = simulatedModels({ toolProbability: 0.05 });
+		let selections = 0;
+		const modelFetch = async (endpoint, init) => {
+			const response = await models.fetchImpl(endpoint, init);
+			const questions = JSON.parse(init.body).questions;
+			if (!questions?.pageType) return response;
+			selections++;
+			const body = await response.json();
+			for (const key of Object.keys(questions).filter(id => id.startsWith('case_'))) body.answers[key].noul = 0.95;
+			return json(body);
+		};
+		await runPlayer({ session, runStore, artifactStore, record: {}, replay: await tempReplay(), modelFetch,
+			settings: qaModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'jev-key' }, {}),
+			env: { ...ENV, QASE_PLAYER_SUITES: 'false', QASE_PLAYER_PARALLEL: '1' } });
+		assert.equal(session.status, 'done');
+		assert.equal(selections, 1);
+		const cases = session.report.qaEngine.cases;
+		for (const step of ['Clear filter', 'No matches', 'Add one item', 'below minimum', 'too long', 'Unicode']) {
+			assert.equal(cases.filter(item => item.step.endsWith(step) && item.state === 'passed').length, 2, JSON.stringify(cases.filter(item => item.state !== 'passed')));
+		}
+		assert.equal(cases.filter(item => item.state === 'failed' && item.id === 'quantity' && /Mobile/.test(item.view)).length, 1);
+		assert.ok(cases.some(item => item.id === 'quantity' && item.state === 'passed' && /Desktop/.test(item.view)));
+		assert.ok(cases.some(item => item.step === 'Set quantity to 1' && item.state === 'passed' && /Mobile/.test(item.view)));
+		assert.ok(session.findings.some(item => item.detector === 'cases.quantity'));
+		assert.equal(writes, 0);
 	} finally { server.close(); }
 });
