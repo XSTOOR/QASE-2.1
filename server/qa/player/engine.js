@@ -316,6 +316,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		if (event.kind === 'write_blocked') {
 			blocked.writes++;
 			if (event.context) blockedByContext.set(event.context, (blockedByContext.get(event.context) ?? 0) + 1);
+			if (event.context && event.navigation) navigationBlocks.set(event.context, (navigationBlocks.get(event.context) ?? 0) + 1);
 		} else {
 			blocked.offsite++;
 			if (event.context && (event.kind === 'offsite_navigation' || event.navigation)) navigationBlocks.set(event.context, (navigationBlocks.get(event.context) ?? 0) + 1);
@@ -615,7 +616,8 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				onVisit: url => enqueue(url, { front: true }),
 				onStep: ({ line, events }) => {
 					record.steps++;
-					record.evidence.push(...events.map(event => `Step ${event.id} · ${event.view} · ${event.tool}: ${event.status}${event.change ? ', ' + event.change : ''} (${event.endedAt - event.startedAt} ms)`));
+					record.evidence.push(...events.map(event => `Step ${event.id} · ${event.view} · ${event.tool}: ${event.status}${event.change ? ', ' + event.change : ''} (${event.endedAt - event.startedAt} ms)` +
+						(event.backgroundWrites ? ` · Link destination loaded by GET, ${plural(event.backgroundWrites, 'background write')} blocked` : '')));
 					void progress(line);
 				}
 			}).catch(error => ({ summary: { error: journeySignal.aborted ? 'Journey interrupted or timed out' : String(error.message).slice(0, 140) } }));

@@ -294,6 +294,62 @@ test('player: a server that refuses the browser (HTTP 403, no sign-in) is a bloc
 	} finally { server.close(); }
 });
 
+test('read-only player verifies navigation across three views despite blocked analytics and keeps blocked saves incomplete', { timeout: 120_000 }, async () => {
+	const http = await import('node:http');
+	let writes = 0;
+	const server = http.createServer((req, res) => {
+		if (req.method === 'POST') writes++;
+		const pages = {
+			'/': '<a href="/solutions/">Solutions</a>',
+			'/solutions/': '<h1>Solutions</h1><p>Software engineering services</p><script>fetch("/beacon", {method:"POST"}).catch(()=>{})</script>',
+			'/settings/': '<button onclick="fetch(\'/save\',{method:\'POST\'}).catch(()=>{})">Save settings</button>'
+		};
+		res.writeHead(pages[req.url] ? 200 : 404, { 'Content-Type': 'text/html' });
+		res.end('<!doctype html><html lang="en"><title>Demo</title><body><main>' + (pages[req.url] ?? 'Missing') + '</main></body></html>');
+	});
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	const origin = 'http://127.0.0.1:' + server.address().port;
+	try {
+		for (const saving of [false, true]) {
+			const targetUrl = origin + (saving ? '/settings/' : '/');
+			const { session, runStore, artifactStore } = harness(targetUrl, {
+				qaViews: ['desktop', 'tablet', 'mobile'].map(size => ({ engine: 'chromium', size })),
+				messages: [{ role: 'user', text: targetUrl + (saving ? '\nUser focus for this run: Click Save settings and verify changes persist.' : '') }]
+			});
+			const models = simulatedModels({ toolProbability: 0.05 });
+			const modelFetch = async (endpoint, init) => {
+				const { questions } = JSON.parse(init.body);
+				if (questions?.next) {
+					const choice = Object.entries(questions.next.criteria).find(([id, text]) => /^a\d+$/.test(id) && /Click "(Solutions|Save settings)"/i.test(text))?.[0];
+					return json({ answers: { next: { type: 'choice', choice: choice ?? 'finish' } } });
+				}
+				const response = await models.fetchImpl(endpoint, init);
+				if (!questions?.journey) return response;
+				const result = await response.json();
+				result.answers.journey.choice = Object.entries(questions.journey.criteria).find(([, text]) => /Solutions/.test(text))?.[0] ?? 'none';
+				return json(result);
+			};
+			await runPlayer({ session, runStore, artifactStore, record: {}, modelFetch, replay: await tempReplay(),
+				settings: qaModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'jev-key' }, {}),
+				env: { ...ENV, QASE_PLAYER_PUBLIC_ONLY: 'true', QASE_PLAYER_JOURNEYS: '1', QASE_PLAYER_SUITES: 'false' } });
+			const [record] = session.hybrid.journeys;
+			assert.equal(session.status, 'done');
+			assert.equal(record?.trace?.length, 3, JSON.stringify(record));
+			assert.equal(writes, 0);
+			assert.equal(session.report.coverageGaps, saving, JSON.stringify(session.report.notCovered));
+			if (saving) {
+				assert.equal(record.outcome, 'blocked');
+				assert.ok(record.trace.every(event => event.status === 'write blocked'));
+			} else {
+				assert.equal(record.outcome, 'passed');
+				assert.equal(models.seen.journeyChecks, 3);
+				assert.ok(record.trace.every(event => event.backgroundWrites === 1 && event.status === 'executed'));
+				assert.match(record.evidence.join(' '), /background write blocked/);
+			}
+		}
+	} finally { server.close(); }
+});
+
 test('page-driven player shares a decision across engines and records a missing control separately', { timeout: 180_000 }, async () => {
 	const http = await import('node:http');
 	const server = http.createServer((req, res) => {

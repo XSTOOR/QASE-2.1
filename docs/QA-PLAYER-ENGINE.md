@@ -31,7 +31,11 @@ planner for new runs. The adaptive engine is a separate option.
    action per step. Each view matches a unique live control by label, role, input
    type and link destination. A missing or ambiguous control, timeout or refused
    navigation stops that view. The others continue. The journey trace records
-   step ID, engine, viewport, timestamps and result. Write-enabled journeys run
+   step ID, engine, viewport, timestamps and result. If a background write is
+   blocked during a plain link click, the player records the refusal and
+   continues to content verification only when a new top-level GET succeeds
+   at the exact same-origin destination and the page has readable text.
+   A refused navigation or blocked save still leaves a gap. Write-enabled journeys run
    in one view to avoid repeating submissions. JEV outages leave unsupported
    journeys unconfirmed while eligible rule-based checks continue.
 5. **Review.** The first reasoning request occurs during verification. A vision

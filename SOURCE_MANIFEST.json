@@ -188,7 +188,7 @@
     },
     {
       "path": "docs/QA-PLAYER-ENGINE.md",
-      "sha256": "280fb74b0e7c2404518b8db7e15cd5c9e2df266efd6da8dcdfc2cebbe510aeb5"
+      "sha256": "3630ceb777d9507fc42b4a18660e6e094093be8ca7090a245515bdab762aa27f"
     },
     {
       "path": "docs/smtp-password-reset-setup.md",
@@ -2496,15 +2496,15 @@
     },
     {
       "path": "server/qa/player/discovery.test.js",
-      "sha256": "ce844b91249dfe6517f30eaa9fafa27ea22d791d9d0221f981a1284c2a4edc37"
+      "sha256": "8d5b88c1c8d7d867d83527d54a008eac69f4d822c91caf1f2503c7cf7739d901"
     },
     {
       "path": "server/qa/player/engine.js",
-      "sha256": "15178299f8a927eb703847211c8525f91c1b4d8f7f50c894f1c8c0e603bd416b"
+      "sha256": "475289c020e7b6567f99ee018160aabf7d49fdc27a512e3d80346d452ec9ab05"
     },
     {
       "path": "server/qa/player/journey.js",
-      "sha256": "d88f78d59afd1d672819aa57d6825cf848bb1cfefcde07c1030e9a7795b8969b"
+      "sha256": "6bc3dda459d200c628b89e1a8748c33cd2269ed2225b4d18d1f8587c719910b9"
     },
     {
       "path": "server/qa/player/observe.js",
@@ -2512,7 +2512,7 @@
     },
     {
       "path": "server/qa/player/player.integration.test.js",
-      "sha256": "20342dc16e27704773b18e37b5cd333ac5aa9834b5958f1334bff4c37b2cbef3"
+      "sha256": "4f1acf6e286ccf15bb7a74f7e5a9fb7eb98dc9354d227385ce59dfdec9bb41d9"
     },
     {
       "path": "server/qa/player/player.test.js",

@@ -53,7 +53,13 @@ async function perform(view, option, target, navigationFrom) {
 	const timeout = 4500;
 	await browser.interact(async () => {
 		switch (option.tool) {
-			case 'click': return browser.activate(locator, { timeout });
+			// For links we wait for the document ourselves. A slow navigation
+			// must not consume the shorter timeout for locating the control.
+			case 'click':
+				if (!navigationFrom) return browser.activate(locator, { timeout });
+				await browser.activate(locator, { timeout, noWaitAfter: true });
+				// Keep the interaction guard active until the main document commits.
+				return page.waitForURL(url => url.href !== navigationFrom, { waitUntil: 'commit', timeout: 15000 });
 			case 'type':
 				await locator.fill(option.args.text, { timeout });
 				if (option.args.submit) await locator.press('Enter', { timeout });
@@ -68,7 +74,9 @@ async function perform(view, option, target, navigationFrom) {
 	// A tap may resolve before the new document commits. Wait for content,
 	// without letting unrelated assets delay the observation until full load.
 	if (navigationFrom) {
-		await page.waitForURL(url => url.href !== navigationFrom, { waitUntil: 'domcontentloaded', timeout: 12000 });
+		await page.waitForLoadState('domcontentloaded', { timeout: 3500 }).catch(error => {
+			if (error.name !== 'TimeoutError') throw error;
+		});
 		await page.waitForFunction(() => document.body?.innerText.trim().length > 0, undefined, { timeout: 5000 });
 		return;
 	}
@@ -97,16 +105,35 @@ async function act(view, option, source, base, id, blockedWritesIn, blockedNavig
 		const before = view.observation;
 		const expected = target?.plainLink && option.tool === 'click' ? new URL(target.href, before.url) : undefined;
 		const navigationFrom = expected && expected.href !== before.url ? before.url : undefined;
-		const writes = blockedWritesIn(view.page.context());
-		const blocked = blockedNavigationIn(view.page.context());
-		await boundedStep(async () => {
-			await perform(view, option, target, navigationFrom);
-			await refresh(view);
-		}, navigationFrom ? 22_000 : 12_000, signal);
-		if (blockedNavigationIn(view.page.context()) > blocked) return { ...event, status: 'navigation blocked' };
+		const context = view.page.context();
+		const writes = blockedWritesIn(context);
+		const blocked = blockedNavigationIn(context);
+		const previousDocument = view.documentResponse;
+		try {
+			await boundedStep(async () => {
+				await perform(view, option, target, navigationFrom);
+				await refresh(view);
+			}, navigationFrom ? 30_000 : 12_000, signal);
+		} catch (error) {
+			if (blockedNavigationIn(context) > blocked) return { ...event, status: 'navigation blocked' };
+			throw error;
+		}
+		if (blockedNavigationIn(context) > blocked) return { ...event, status: 'navigation blocked' };
 		if (view.status >= 400) return { ...event, status: 'HTTP ' + view.status };
-		if (blockedWritesIn(view.page.context()) > writes) return { ...event, status: 'write blocked' };
 		const after = view.observation;
+		const refused = blockedWritesIn(context) - writes;
+		if (refused > 0) {
+			// A beacon can be refused as the old page unloads or the next one
+			// loads. Only a fresh, successful main-document GET to the exact
+			// clicked destination can disambiguate it. Still verify the goal.
+			const response = view.documentResponse;
+			const arrived = navigationFrom && expected.origin === new URL(before.url).origin &&
+				after.url === expected.href && after.text.trim() && response && response !== previousDocument &&
+				response.method === 'GET' && response.status >= 200 && response.status < 300 &&
+				response.url.split('#')[0] === expected.href.split('#')[0];
+			if (!arrived) return { ...event, status: 'write blocked' };
+			event.backgroundWrites = refused;
+		}
 		if (navigationFrom && after.url === before.url && before.text === after.text) {
 			return { ...event, status: 'link did not navigate' };
 		}
@@ -142,7 +169,10 @@ export async function runViewJourney({ views, startUrl, goal, models, maxSteps, 
 					Object.assign(view, opened);
 					view.page.on('response', response => {
 						const request = response.request();
-						if (request.isNavigationRequest() && response.frame() === view.page.mainFrame()) view.status = response.status();
+						if (request.isNavigationRequest() && response.frame() === view.page.mainFrame()) {
+							view.status = response.status();
+							view.documentResponse = { method: request.method(), status: view.status, url: response.url() };
+						}
 					});
 					const response = await view.browser.goto(view.page, startUrl, view.log);
 					if (response?.status?.() >= 400) { view.gap = 'page refused'; return; }

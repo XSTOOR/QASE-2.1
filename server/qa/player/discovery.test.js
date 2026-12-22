@@ -95,6 +95,59 @@ test('a nested location prompt cannot submit authentication fields or expose the
 	} finally { await browser.close(); }
 });
 
+test('a refused write is excused only for a fresh successful document at the clicked destination', { timeout: 30_000 }, async () => {
+	const chromiumBrowser = await chromium.launch();
+	const writes = new WeakMap();
+	const blocked = new WeakSet();
+	const browser = {
+		async openPage(profile) {
+			const tab = await chromiumBrowser.newPage();
+			const context = tab.context();
+			await tab.route('**/*', async route => {
+				const request = route.request();
+				if (request.method() === 'POST') {
+					writes.set(context, (writes.get(context) ?? 0) + 1);
+					return route.abort();
+				}
+				const html = body => route.fulfill({ contentType: 'text/html', body });
+				if (request.url() === url) {
+					const script = profile.name === 'redirect' ? `<script>document.querySelector("a").addEventListener("click", e => {
+						e.preventDefault(); location.replace("/wrong");
+					})</script>` : profile.name === 'history' ? `<script>document.querySelector("a").addEventListener("click", e => {
+						e.preventDefault(); history.pushState({}, "", "/plans"); fetch("/log", {method:"POST"}).catch(()=>{});
+					})</script>` : '';
+					return html('<a href="/plans">Plans</a>' + script);
+				}
+				if (profile.name === 'blocked') blocked.add(context);
+				if (profile.name === 'slow') await new Promise(resolve => setTimeout(resolve, 4800));
+				return route.fulfill({ status: profile.name === 'error' ? 500 : 200, contentType: 'text/html',
+					body: '<h1>Plan details</h1><script>fetch("/log", {method:"POST"}).catch(()=>{})</script>' });
+			});
+			return { page: tab, log: {} };
+		},
+		goto: (tab, target) => tab.goto(target),
+		inScope: current => current.startsWith(url),
+		setActivePage() {},
+		interact: task => task(),
+		activate: (locator, options) => locator.click(options)
+	};
+	try {
+		let decisions = 0;
+		const { summary } = await runViewJourney({
+			views: ['slow', 'history', 'redirect', 'blocked', 'error'].map(name => ({ browser, label: name, profile: { name } })),
+			startUrl: url, goal: 'Open Plans', maxSteps: 2, deadline: Date.now() + 20_000,
+			models: { jevActionsAvailable: () => true, decide: async () => ({ next: { choice: decisions++ ? 'finish' : 'a0' } }) },
+			blockedWritesIn: context => writes.get(context) ?? 0,
+			blockedNavigationIn: context => Number(blocked.has(context)),
+			onVisit() {}, onStep() {}
+		});
+		assert.deepEqual(summary.trace.map(event => event.status),
+			['executed', 'write blocked', 'write blocked', 'navigation blocked', 'HTTP 500']);
+		assert.equal(summary.trace[0].backgroundWrites, 1);
+		assert.deepEqual(summary.visited, [url + 'plans']);
+	} finally { await chromiumBrowser.close(); }
+});
+
 test('a control replaced while JEV is thinking cannot inherit the earlier action', { timeout: 30_000 }, async () => {
 	const chromiumBrowser = await chromium.launch();
 	let tab;
