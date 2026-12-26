@@ -7512,11 +7512,11 @@
     },
     {
       "path": "server/qa/player/casePlanner.js",
-      "sha256": "c06fb770fbd502c938e68c513057de38869a7edf5144e319e54ef4e55ab8bc9f"
+      "sha256": "d433056f44a9291b5ad7bfd8f67c3f1e6cd32f18a43326eb935217f437b970d5"
     },
     {
       "path": "server/qa/player/casePlanner.test.js",
-      "sha256": "1406b49a9a971d0bf4bd4ba7d6915103b21bf8514de50e5d9a4f5e969f1f8fd4"
+      "sha256": "6c948294f735ff37791aa27b2ccf0e4804e71825fdd911b6d397a788b6c81616"
     },
     {
       "path": "server/qa/player/caseSelection.js",

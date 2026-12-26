@@ -67,8 +67,8 @@ export async function planOptionalCases({ mode = 'shadow', selection, previous, 
 	const limit = Math.min(MAX_MS, reasoner.timeoutMs, deadline() - Date.now());
 	if (limit <= 0) return { ...result, status: 'insufficient_budget' };
 	const started = performance.now();
-	const timeout = AbortSignal.timeout(limit);
-	const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+	const timeout = new AbortController();
+	const requestSignal = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
 	const models = createQaModels({
 		settings: { ...settings, reasoner: { ...reasoner, vision: false, disableThinking: true, reasoningEffort: 'none', maxCalls: 1, timeoutMs: limit },
 			jev: { ...settings.jev, enabled: false } },
@@ -85,6 +85,8 @@ export async function planOptionalCases({ mode = 'shadow', selection, previous, 
 	const ids = new Map(candidates.map((item, index) => ['c' + (index + 1), item]));
 	const interrupted = () => stopped() ? 'cancelled' : 'timeout';
 	let abort;
+	// A stalled transport may have no active handles of its own.
+	const timer = setTimeout(() => timeout.abort(new DOMException('The planner request reached its deadline.', 'TimeoutError')), limit);
 	try {
 		const cancelled = new Promise(resolve => {
 			abort = () => resolve(undefined);
@@ -104,6 +106,7 @@ export async function planOptionalCases({ mode = 'shadow', selection, previous, 
 	} catch {
 		result.status = requestSignal.aborted ? interrupted() : 'unavailable';
 	} finally {
+		clearTimeout(timer);
 		requestSignal.removeEventListener('abort', abort);
 		result.durationMs = Math.round(performance.now() - started);
 	}

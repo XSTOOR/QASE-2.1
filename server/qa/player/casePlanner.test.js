@@ -97,7 +97,7 @@ test('outages, cancellation and a hung provider never retry or accept late propo
 		fetchImpl: async () => { controller.abort(); return response([item]); } });
 	assert.equal(cancelled.status, 'cancelled');
 	let finish;
-	const timeout = await planOptionalCases({ ...options, deadline: () => Date.now() + 30,
+	const timeout = await planOptionalCases({ ...options, settings: { ...settings, reasoner: { ...settings.reasoner, timeoutMs: 30 } },
 		fetchImpl: () => new Promise(resolve => { finish = resolve; }) });
 	assert.equal(timeout.status, 'timeout');
 	finish(response([item]));
