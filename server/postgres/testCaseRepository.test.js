@@ -72,6 +72,19 @@ test('facade calls repository methods with the injected tenant context (no posit
 	}
 });
 
+test('multi-tag lookup is scoped to the tenant, approval and environment', async () => {
+	const pool = scriptedPool();
+	const service = createTestCaseService(createPostgresTestCaseRepository(pool, { tenantContext: TENANT }), { tenantContext: TENANT });
+	const tags = ['qa-player-pilot:user-005', 'qa-player-pilot:user-020'];
+	await service.list({ anyTags: tags, environmentId: 'ENV-A', reviewStatus: 'approved' });
+	const query = pool._calls.find(call => call.text.includes('FROM test_cases'));
+	assert.match(query.text, /organization_id = \$1 AND project_id = \$2 AND deleted = false/);
+	assert.match(query.text, /tags && \$3::text\[\]/);
+	assert.match(query.text, /\$4 = ANY\(environment_ids\)/);
+	assert.match(query.text, /review_status = \$5/);
+	assert.deepEqual(query.params, [TENANT.organizationId, TENANT.projectId, tags, 'ENV-A', 'approved']);
+});
+
 test('facade without positional tenant still sets RLS config from tenantContext on every connection', async () => {
 	const pool = scriptedPool(({ text }) => (text.startsWith('SELECT * FROM test_cases') ? { rows: [CASE_ROW_PARSED] } : { rows: [] }));
 	const repository = createPostgresTestCaseRepository(pool, { tenantContext: TENANT });

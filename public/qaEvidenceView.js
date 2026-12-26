@@ -1069,6 +1069,32 @@ function scenarioCard(create, session, { live } = {}) {
 		const body = create('div', 'qx-row-body');
 		body.append(create('span', 'qx-row-title', item.title));
 		if (item.reason && item.state !== 'passed') body.append(create('span', 'qx-row-reason', item.reason));
+		if (item.reviewedCase) {
+			const reviewed = item.reviewedCase;
+			if (reviewed.pilotId) body.append(create('span', 'qx-row-reason',
+				[reviewed.pilotId + ' · revision ' + reviewed.definitionRevision, reviewed.view?.label].filter(Boolean).join(' · ')));
+			const steps = create('ol', 'qx-case-steps');
+			const values = value => Object.entries(value).map(([key, entry]) => `${key} ${Array.isArray(entry) ? (entry.join(', ') || 'none') : (entry || 'empty')}`).join(' · ');
+			for (const step of reviewed.steps) {
+				const line = create('li', '');
+				line.dataset.caseStep = step.id;
+				line.dataset.state = step.state;
+				line.append(create('strong', '', step.label),
+					create('div', '', step.state === 'failed' ? 'Failed' : SCENARIO_LABEL[step.state] ?? step.state),
+					create('div', '', 'Expected ' + values(step.expected)));
+				if (step.actual) line.append(create('div', '', 'Observed ' + values(step.actual)));
+				if (step.reason) line.append(create('div', '', step.reason));
+				if (step.artifactId) {
+					const link = create('a', '', 'View step screenshot');
+					link.href = `/api/sessions/${encodeURIComponent(session.id)}/artifacts/${encodeURIComponent(step.artifactId)}`;
+					link.target = '_blank';
+					link.rel = 'noopener';
+					line.append(link);
+				}
+				steps.append(line);
+			}
+			if (steps.childElementCount) body.append(steps);
+		}
 		if (item.signedInView) {
 			const view = item.signedInView;
 			if (view.runtime) {
@@ -1124,6 +1150,24 @@ function scenarioCard(create, session, { live } = {}) {
 	}
 	card.append(list);
 	if (scenarios.length > 40) card.append(create('p', 'qp-card-note', `…and ${scenarios.length - 40} more in the report.`));
+	const planning = session.report?.qaEngine?.planning;
+	if (['shadow', 'assisted'].includes(planning?.mode) && planning.candidateCount) {
+		const comparison = create('details', 'qp-card-note');
+		comparison.dataset.shadowPlanning = planning.status;
+		comparison.append(create('summary', '', 'Optional case ranking · ' + (planning.mode === 'shadow' ? 'shadow only' : 'assisted')),
+			create('p', '', 'Rules · ' + planning.rules.map(item => item.pilotId).join(' → ')));
+		if (planning.status === 'ranked') {
+			comparison.append(create('p', '', 'AI · ' + planning.order.join(' → ')));
+			for (const item of planning.ranked) comparison.append(create('div', '', item.pilotId + ' · ' + item.reason));
+		} else {
+			comparison.append(create('p', '', 'No AI ranking · ' + planning.status.replaceAll('_', ' ')));
+		}
+		if (planning.execution) {
+			const { source, started } = planning.execution;
+			comparison.append(create('p', '', 'Started · ' + (started.join(' → ') || 'None') + ' · ' + (source === 'ai' ? 'AI order' : 'Rules order')));
+		}
+		card.append(comparison);
+	}
 	return card;
 }
 

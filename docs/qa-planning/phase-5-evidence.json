@@ -1,0 +1,394 @@
+{
+  "description": "Phase 5 live model qualification against disposable catalog workflows",
+  "environment": {
+    "engine": "Chromium",
+    "replay": false,
+    "reasoner": "z-ai/glm-5.2",
+    "jev": "jev-1.13"
+  },
+  "focusedRegressions": {
+    "passed": 17,
+    "failed": 0,
+    "skipped": 0
+  },
+  "workflows": [
+    {
+      "name": "inventory-search",
+      "requiredChecks": [
+        "search"
+      ],
+      "requiredCoverage": [
+        {
+          "id": "search",
+          "status": "Executed",
+          "gap": false
+        }
+      ],
+      "fixtureWrites": 0,
+      "off": {
+        "runId": "8c8eeeb9-2fdb-43a8-b8b7-eb74aec1f497",
+        "verdict": "pass",
+        "requiredScenarioCount": 4,
+        "caseOutcomes": [
+          "USER-005:passed"
+        ],
+        "browserEvents": [
+          "search",
+          "clear"
+        ],
+        "persistedScreenshotSha256": {
+          "USER-005:open": "f8e64debbe9c5c73b5a209abf26b9f41e5134c3e803722ea0e2bd137a279361a",
+          "USER-005:search": "b4f701e852f25c3492b871ee3a70fc5f70f340141b4084c22711af4df7115086",
+          "USER-005:clear": "ef559c8a532dbedf60c9d2816c4efc209cac5483690bf15fa2dbfc328fa39ae0"
+        },
+        "liveCalls": [
+          {
+            "role": "reasoner",
+            "model": "z-ai/glm-5.2",
+            "purpose": "report",
+            "usageReported": true
+          }
+        ],
+        "startToRefreshedResultsMs": 46875
+      },
+      "assisted": {
+        "runId": "e0f07320-3cf5-44f4-9c0f-9e714f967fa1",
+        "verdict": "pass",
+        "requiredScenarioCount": 4,
+        "caseOutcomes": [
+          "USER-005:passed",
+          "USER-020:passed"
+        ],
+        "browserEvents": [
+          "search",
+          "clear",
+          "dates"
+        ],
+        "persistedScreenshotSha256": {
+          "USER-005:open": "f8e64debbe9c5c73b5a209abf26b9f41e5134c3e803722ea0e2bd137a279361a",
+          "USER-005:search": "b4f701e852f25c3492b871ee3a70fc5f70f340141b4084c22711af4df7115086",
+          "USER-005:clear": "ef559c8a532dbedf60c9d2816c4efc209cac5483690bf15fa2dbfc328fa39ae0",
+          "USER-020:open": "f8e64debbe9c5c73b5a209abf26b9f41e5134c3e803722ea0e2bd137a279361a",
+          "USER-020:dates": "93a8594542be17da813502b0bcf3cd9e0fcdeb9156f88f6f92c8ccd27c646b12"
+        },
+        "liveCalls": [
+          {
+            "role": "reasoner",
+            "model": "z-ai/glm-5.2",
+            "purpose": "report",
+            "usageReported": true
+          }
+        ],
+        "startToRefreshedResultsMs": 28394,
+        "planner": {
+          "status": "ranked",
+          "model": "z-ai/glm-5.2",
+          "calls": 1,
+          "durationMs": 2431,
+          "ruleOrder": [
+            "USER-020"
+          ],
+          "rankedOrder": [
+            "USER-020"
+          ],
+          "actualOrder": [
+            "USER-020"
+          ]
+        }
+      }
+    },
+    {
+      "name": "appointment-date-range",
+      "requiredChecks": [
+        "navigation",
+        "forms",
+        "search"
+      ],
+      "requiredCoverage": [
+        {
+          "id": "navigation",
+          "status": "Executed",
+          "gap": false
+        },
+        {
+          "id": "forms",
+          "status": "Executed",
+          "gap": false
+        },
+        {
+          "id": "search",
+          "status": "Executed",
+          "gap": false
+        }
+      ],
+      "fixtureWrites": 0,
+      "off": {
+        "runId": "bf3ae3b4-684d-4564-93eb-609b45a459a0",
+        "verdict": "pass",
+        "requiredScenarioCount": 4,
+        "caseOutcomes": [
+          "USER-020:passed"
+        ],
+        "browserEvents": "dates",
+        "persistedScreenshotSha256": {
+          "USER-020:open": "56c6835992fe0f5132f9c60e7d20c0c10944ba8edaa20f657209241133bc460f",
+          "USER-020:dates": "e78c476c365f9bc1d052e941b5eb04e652a4904063e05653f99801703317babe"
+        },
+        "liveCalls": [
+          {
+            "role": "jev",
+            "model": "jev-1.13",
+            "purpose": "navigation match",
+            "usageReported": true
+          },
+          {
+            "role": "reasoner",
+            "model": "z-ai/glm-5.2",
+            "purpose": "report",
+            "usageReported": true
+          }
+        ],
+        "startToRefreshedResultsMs": 48445
+      },
+      "assisted": {
+        "runId": "0c58848e-7332-4d7f-968a-e34a4823dc20",
+        "verdict": "pass",
+        "requiredScenarioCount": 4,
+        "caseOutcomes": [
+          "USER-020:passed",
+          "USER-006:passed",
+          "USER-005:passed"
+        ],
+        "browserEvents": [
+          "dates",
+          "filter",
+          "detail",
+          "back",
+          "search",
+          "clear"
+        ],
+        "persistedScreenshotSha256": {
+          "USER-020:open": "56c6835992fe0f5132f9c60e7d20c0c10944ba8edaa20f657209241133bc460f",
+          "USER-020:dates": "e78c476c365f9bc1d052e941b5eb04e652a4904063e05653f99801703317babe",
+          "USER-006:open": "56c6835992fe0f5132f9c60e7d20c0c10944ba8edaa20f657209241133bc460f",
+          "USER-006:filter": "593f090fcf62bed865961984fee01c8f0c4e3c35c26b4eaa21a036e2b2267ced",
+          "USER-006:detail": "060f200f90ec490562233334be6ae353e60e9466b540767bc2386c9801cde0bc",
+          "USER-006:back": "593f090fcf62bed865961984fee01c8f0c4e3c35c26b4eaa21a036e2b2267ced",
+          "USER-005:open": "56c6835992fe0f5132f9c60e7d20c0c10944ba8edaa20f657209241133bc460f",
+          "USER-005:search": "bd86239607f40b45b40a0810ce4fac014935902e2376a4948ae0fbb0f7298202",
+          "USER-005:clear": "62111d0806dafccb22fc6c5928c8197b2e8b1cce15c429b7e0c9f28d7f2b46b0"
+        },
+        "liveCalls": [
+          {
+            "role": "jev",
+            "model": "jev-1.13",
+            "purpose": "navigation match",
+            "usageReported": true
+          },
+          {
+            "role": "reasoner",
+            "model": "z-ai/glm-5.2",
+            "purpose": "report",
+            "usageReported": true
+          }
+        ],
+        "startToRefreshedResultsMs": 45559,
+        "planner": {
+          "status": "ranked",
+          "model": "z-ai/glm-5.2",
+          "calls": 1,
+          "durationMs": 2586,
+          "ruleOrder": [
+            "USER-005",
+            "USER-006"
+          ],
+          "rankedOrder": [
+            "USER-006",
+            "USER-005"
+          ],
+          "actualOrder": [
+            "USER-006",
+            "USER-005"
+          ]
+        }
+      }
+    },
+    {
+      "name": "help-center-discovery",
+      "requiredChecks": [
+        "navigation",
+        "search"
+      ],
+      "requiredCoverage": [
+        {
+          "id": "navigation",
+          "status": "Executed",
+          "gap": false
+        },
+        {
+          "id": "search",
+          "status": "Executed",
+          "gap": false
+        }
+      ],
+      "fixtureWrites": 0,
+      "off": {
+        "runId": "d26b49fc-d2f4-46c1-96df-f76fe6d590f9",
+        "verdict": "pass",
+        "requiredScenarioCount": 4,
+        "caseOutcomes": [],
+        "browserEvents": null,
+        "persistedScreenshotSha256": {},
+        "liveCalls": [
+          {
+            "role": "jev",
+            "model": "jev-1.13",
+            "purpose": "navigation match",
+            "usageReported": true
+          },
+          {
+            "role": "reasoner",
+            "model": "z-ai/glm-5.2",
+            "purpose": "report",
+            "usageReported": true
+          }
+        ],
+        "startToRefreshedResultsMs": 42487
+      },
+      "assisted": {
+        "runId": "63d4dd89-7cb4-4f33-84c0-0cc4a4289840",
+        "verdict": "pass",
+        "requiredScenarioCount": 4,
+        "caseOutcomes": [
+          "USER-020:passed",
+          "USER-005:passed",
+          "USER-006:passed"
+        ],
+        "browserEvents": [
+          "dates",
+          "search",
+          "clear",
+          "filter",
+          "detail",
+          "back"
+        ],
+        "persistedScreenshotSha256": {
+          "USER-020:open": "f017ad897e8e564f286c07b5fde3ea5a6f72a1e429a2a63bdf372d76bac08eff",
+          "USER-020:dates": "4e4f1746376f9a96a2e181759b2a9320c193e98a80ec4f404d2453a532568084",
+          "USER-005:open": "f017ad897e8e564f286c07b5fde3ea5a6f72a1e429a2a63bdf372d76bac08eff",
+          "USER-005:search": "e7ed6373cc375e127141840795a7dc64df75cc3d0c42abc786b736f6893ffdcf",
+          "USER-005:clear": "2665f7ecd8c92e4f8c61d05a55df72300294eafb601326346574433aa54f2c7f",
+          "USER-006:open": "f017ad897e8e564f286c07b5fde3ea5a6f72a1e429a2a63bdf372d76bac08eff",
+          "USER-006:filter": "3cee7abc8ea71c8752b19179c49c3074c6fb7107df7d62b8047e2444b1ef27c4",
+          "USER-006:detail": "060f200f90ec490562233334be6ae353e60e9466b540767bc2386c9801cde0bc",
+          "USER-006:back": "3cee7abc8ea71c8752b19179c49c3074c6fb7107df7d62b8047e2444b1ef27c4"
+        },
+        "liveCalls": [
+          {
+            "role": "jev",
+            "model": "jev-1.13",
+            "purpose": "navigation match",
+            "usageReported": true
+          },
+          {
+            "role": "reasoner",
+            "model": "z-ai/glm-5.2",
+            "purpose": "report",
+            "usageReported": true
+          }
+        ],
+        "startToRefreshedResultsMs": 42361,
+        "planner": {
+          "status": "ranked",
+          "model": "z-ai/glm-5.2",
+          "calls": 1,
+          "durationMs": 1796,
+          "ruleOrder": [
+            "USER-005",
+            "USER-006",
+            "USER-020"
+          ],
+          "rankedOrder": [
+            "USER-020",
+            "USER-005",
+            "USER-006"
+          ],
+          "actualOrder": [
+            "USER-020",
+            "USER-005",
+            "USER-006"
+          ]
+        }
+      }
+    },
+    {
+      "name": "navigation-only",
+      "requiredChecks": [
+        "navigation"
+      ],
+      "requiredCoverage": [
+        {
+          "id": "navigation",
+          "status": "Executed",
+          "gap": false
+        }
+      ],
+      "fixtureWrites": 0,
+      "off": {
+        "runId": "fcd2e628-62ac-49cb-9ebd-a01582b0081d",
+        "verdict": "pass",
+        "requiredScenarioCount": 3,
+        "caseOutcomes": [],
+        "browserEvents": null,
+        "persistedScreenshotSha256": {},
+        "liveCalls": [
+          {
+            "role": "jev",
+            "model": "jev-1.13",
+            "purpose": "navigation match",
+            "usageReported": true
+          },
+          {
+            "role": "reasoner",
+            "model": "z-ai/glm-5.2",
+            "purpose": "report",
+            "usageReported": true
+          }
+        ],
+        "startToRefreshedResultsMs": 28058
+      },
+      "assisted": {
+        "runId": "23f4f008-c01e-44ef-92ab-2ed36a5cabcb",
+        "verdict": "pass",
+        "requiredScenarioCount": 3,
+        "caseOutcomes": [],
+        "browserEvents": null,
+        "persistedScreenshotSha256": {},
+        "liveCalls": [
+          {
+            "role": "jev",
+            "model": "jev-1.13",
+            "purpose": "navigation match",
+            "usageReported": true
+          },
+          {
+            "role": "reasoner",
+            "model": "z-ai/glm-5.2",
+            "purpose": "report",
+            "usageReported": true
+          }
+        ],
+        "startToRefreshedResultsMs": 27439,
+        "planner": {
+          "status": "not_applicable",
+          "model": "z-ai/glm-5.2",
+          "calls": 0,
+          "durationMs": 0,
+          "ruleOrder": [],
+          "rankedOrder": [],
+          "actualOrder": []
+        }
+      }
+    }
+  ]
+}

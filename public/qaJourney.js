@@ -179,6 +179,7 @@ export function createQaJourney({ document, getState, changed, onBlocked, signed
 		$('journey-review-checks').textContent = state.checkNames?.join(', ') || `${state.checks} selected`;
 		const scope = !six && state.playerScope;
 		if ($('qa-player-profile-field')) $('qa-player-profile-field').hidden = !scope;
+		if ($('qa-player-case-picker')) $('qa-player-case-picker').hidden = !scope;
 		if ($('qa-player-profile-detail')) $('qa-player-profile-detail').textContent = scope?.summary ?? '';
 		if ($('journey-review-scope-row')) $('journey-review-scope-row').hidden = !scope;
 		if ($('journey-review-scope')) $('journey-review-scope').textContent = scope?.summary ?? '';

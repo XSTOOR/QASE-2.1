@@ -53,6 +53,7 @@ import { channelFor as channelForClient } from './browserChannels.js';
 import { fallbackOptionsFor, availabilityMeta, describeQueue } from './deviceRuntimeUi.js';
 import { resolveActiveRuntimeEnvironment, viewForSelection, deviceKindFor } from './activeRuntimeEnvironment.js';
 import { playerCompanionLayout } from './qaPlayerPlanView.js';
+import { PLAYER_PILOT_CASES, playerPilotTag, playerPilotTags } from './qaPlayerPilotCases.js';
 import { appendToolBadge, appendJevStatusLine, appendActivityMeta, activityRunIdOf } from './activityToolView.js';
 import { chromeViewModel } from './browserChrome.js';
 import {
@@ -6704,6 +6705,7 @@ function showQaStartPage() {
 	renderTestOn('qa-test-on');
 	qaUi._testCaseId = undefined;
 	qaUi._testCaseSnapshot = undefined;
+	$('qa-selected-case').textContent = '';
 	if (qaUi.deviceLandscape) qaUi.deviceLandscape.checked = pendingLandscape();
 	qaUi.testsState.hidden = false;
 	qaUi.testsState.textContent = 'Loading standard tests…';
@@ -7170,7 +7172,10 @@ if (qaUi.dialog) {
 		// group in the coverage section). [] = no per-run selection; the
 		// server-side env default then applies exactly as before.
 		const crossBrowserEngines = selectedFanoutEngines();
-		const scopeMessage = buildQaKickoffMessage(scopeValues);
+		const searchPilot = playerPilotTags(qaUi._testCaseSnapshot).length && selectedTests.includes('search');
+		const scopeMessage = searchPilot && !scopeValues?.length
+			? 'Test the selected catalog search and filter workflow.'
+			: buildQaKickoffMessage(scopeValues);
 		if (scopeMessage === null && Array.isArray(scopeValues) && scopeValues.length === 0) {
 			setQaFormError('Check at least one item under “What to test”.');
 			$('qa-customize').open = true;
@@ -8576,7 +8581,7 @@ openDeviceMatrixButton?.addEventListener('click', () => deviceMatrix?.open());
 
 /* ── Test cases (Phase 4) ───────────────────────────────────────── */
 async function startRunForTestCase(testCase) {
-	await openQaStart();
+	if (!qaUi.dialog.open) await openQaStart();
 	// DX Phase 3: assigned-env prefill goes through the ONE picker's data, not
 	// a disabled select. If the current selection isn't assigned to the case,
 	// switch to the first assigned environment (still one source of truth).
@@ -8595,6 +8600,15 @@ async function startRunForTestCase(testCase) {
 	}
 	qaUi._testCaseId = testCase.caseNumber;
 	qaUi._testCaseSnapshot = testCase;
+	$('qa-selected-case').textContent = testCase.caseNumber + ' · ' + testCase.title;
+	const pilot = PLAYER_PILOT_CASES.find(item => testCase.tags?.includes(playerPilotTag(item)));
+	if (pilot) {
+		$('qa-goal').value = '';
+		qaGoalDraft = undefined;
+		for (const input of qaSelectableInputs()) input.checked = pilot.checks.includes(input.value);
+		for (const input of qaUi.scopeOptions.querySelectorAll('.qa-scope')) input.checked = pilot.checks.includes(input.value);
+		refreshQaSelection();
+	}
 	if (testCase.generation) { qaUi.targetUrl.value = testCase.sourceUrl; syncQaSubmitState(); }
 	el.composerInput.placeholder = `Run ${testCase.caseNumber} — ${testCase.title}`;
 }
@@ -8620,7 +8634,10 @@ const workflow = {
 	platformsOf,
 	caseEnvLines,
 	oneClickRun(testCase) {
-		if (testCase.generation) return startRunForTestCase(testCase);
+		if (testCase.generation || playerPilotTags(testCase).length) {
+			$('test-cases')?.close();
+			return startRunForTestCase(testCase);
+		}
 		const assigned = testCase.environmentIds ?? [];
 		if (!assigned.length) {
 			// Zero assigned environments → current device emulation with a note.

@@ -35,6 +35,14 @@ function readPage() {
 	}));
 	const looseInputs = [...document.querySelectorAll('input, textarea, select')].filter(el => !el.closest('form') && el.type !== 'hidden' && visible(el)).length;
 	const count = selector => [...document.querySelectorAll(selector)].filter(visible).length;
+	const catalog = '[data-qa-pilot-catalog="v1"]';
+	const has = selector => count(catalog + ' ' + selector) === 1;
+	const caseFeatures = [];
+	if (count(catalog) === 1 && has('[data-qa-pilot-results="ready"]')) {
+		if (has('input[data-qa-pilot-search]') && has('button[data-qa-pilot-clear]')) caseFeatures.push('clear-search');
+		if (has('select[data-qa-pilot-category]') && has('a[data-qa-pilot-item="P150"]')) caseFeatures.push('filter-back');
+		if (has('input[data-qa-pilot-from]') && has('input[data-qa-pilot-to]') && has('button[data-qa-pilot-apply]')) caseFeatures.push('date-range');
+	}
 	const animated = (() => {
 		let n = 0;
 		for (const el of document.body?.querySelectorAll('*') ?? []) {
@@ -73,6 +81,7 @@ function readPage() {
 		links,
 		forms,
 		looseInputs,
+		caseFeatures,
 		widgets: {
 			buttons: count('button, [role=button], input[type=button], input[type=submit]'),
 			menus: count('nav, [role=navigation], [role=menu], [aria-haspopup]'),
@@ -151,6 +160,7 @@ export async function observePage(page, { log, inScope, origin }) {
 		internal,
 		external,
 		forms: raw.forms,
+		caseFeatures: raw.caseFeatures,
 		features,
 		api: apiCallsFrom(log, origin),
 		fingerprint: sha(`${status}|${raw.shape}`),

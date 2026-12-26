@@ -37,6 +37,7 @@ import { FounderHandoffError } from './founderHandoff.js';
 import { computeMatrixCoverage } from './matrixCoverage.js';
 import { createCatalogRoutes } from './catalogApi.js';
 import { createTestCaseRoutes } from './testCaseApi.js';
+import { playerPilotTags } from '../public/qaPlayerPilotCases.js';
 import { createDomIntelligenceRoutes } from './domIntelligence/api.js';
 import { createAuditLog } from './security/auditLog.js';
 import { createPostgresAuditRepository } from './postgres/auditRepository.js';
@@ -3795,6 +3796,10 @@ export function createApplication(options = {}) {
 			// The engine follows the selected browser (Safari → WebKit, Firefox →
 			// Gecko); an unrunnable selection fails here, before a run exists.
 			const testCase = await resolveTestCaseForRun(services, request.body?.testCaseId, environment?.envId, {role:request.auth?.role, allowWrites:request.body?.allowTestWrites === true, riskApproval:request.body?.riskApproval === true});
+			if (playerPilotTags(testCase).length && (!playerProfile || approvedSignedInJourney)) {
+				response.status(422).json({ error: 'Choose a Focused run or Site audit to run this Player pilot case.' });
+				return;
+			}
 			const engine = await preflightQaRuntime({ environment, engine: request.body?.engine ?? 'chromium' });
 			const cohort = cohortFor(request.auth?.role).cohort;
 			const scopeSelection = normalizeQaScopeSelection(request.body?.scopeSelection);

@@ -71,6 +71,10 @@ export function createPostgresTestCaseRepository(pool, { tenantContext } = {}) {
 					params.push(String(filters.tag).toLowerCase());
 					clauses.push(`$${params.length} = ANY(tags)`);
 				}
+				if (filters.anyTags) {
+					params.push(filters.anyTags);
+					clauses.push(`tags && $${params.length}::text[]`);
+				}
 				if (filters.environmentId) {
 					params.push(String(filters.environmentId));
 					clauses.push(`$${params.length} = ANY(environment_ids)`);

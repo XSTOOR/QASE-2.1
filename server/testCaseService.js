@@ -194,7 +194,25 @@ export function createLocalTestCaseBackend(options = {}) {
 	const stateFile = options.stateFile ?? path.join(stateDir, 'test-cases.json');
 	/** @type {Map<string, any>} */
 	const byCaseNumber = new Map();
+	// Only build the tag index when a caller requests a multi-tag lookup.
+	let byTag;
 	let loaded = false;
+
+	function recordsWithTags(tags) {
+		if (!byTag) {
+			byTag = new Map();
+			for (const record of byCaseNumber.values()) {
+				if (record.deleted || !Array.isArray(record.tags)) continue;
+				for (const tag of record.tags) {
+					if (!byTag.has(tag)) byTag.set(tag, new Set());
+					byTag.get(tag).add(record);
+				}
+			}
+		}
+		const matches = new Set();
+		for (const tag of tags) for (const record of byTag.get(tag) ?? []) matches.add(record);
+		return matches;
+	}
 
 	function loadFromDisk() {
 		if (loaded) return;
@@ -219,6 +237,7 @@ export function createLocalTestCaseBackend(options = {}) {
 		} catch (error) {
 			loaded = false;
 			byCaseNumber.clear();
+			byTag = undefined;
 			throw error;
 		}
 	}
@@ -229,7 +248,8 @@ export function createLocalTestCaseBackend(options = {}) {
 			const term = filters.search ? String(filters.search).toLowerCase() : '';
 			const tag = filters.tag ? String(filters.tag).toLowerCase() : '';
 			const environmentId = filters.environmentId ?? '';
-			return [...byCaseNumber.values()]
+			const records = filters.anyTags ? recordsWithTags(filters.anyTags) : byCaseNumber.values();
+			return [...records]
 				.filter((record) => !record.deleted)
 				.filter((record) => (term
 					? `${record.caseNumber} ${record.title} ${(record.tags ?? []).join(' ')}`.toLowerCase().includes(term)
@@ -238,7 +258,7 @@ export function createLocalTestCaseBackend(options = {}) {
 				.filter((record) => (environmentId ? (record.environmentIds ?? []).includes(environmentId) : true))
 		.filter((record) => (filters.source ? (record.source ?? 'manual') === filters.source : true))
 			.filter((record) => (filters.sourceRunId ? record.sourceRunId === filters.sourceRunId : true))
-			.filter((record) => (filters.reviewStatus ? (record.reviewStatus ?? 'approved') === filters.reviewStatus : true))
+				.filter((record) => !filters.reviewStatus || (record.reviewStatus ?? (filters.anyTags ? null : 'approved')) === filters.reviewStatus)
 				// P13-4 (#24992) · generation-context filters (audit Table D
 				// traceability: query cases by channel/module/generation source).
 				.filter((record) => (filters.browserChannel ? record.browserChannel === filters.browserChannel : true))
@@ -279,6 +299,7 @@ export function createLocalTestCaseBackend(options = {}) {
 				updatedAt: new Date().toISOString()
 			};
 			byCaseNumber.set(record.caseNumber, record);
+			byTag = undefined;
 			persistNow();
 			return record;
 		},
@@ -298,6 +319,7 @@ export function createLocalTestCaseBackend(options = {}) {
 			if (patch.generation) record.generation = patch.generation;
 			if (patch.title !== undefined || patch.description !== undefined
 				|| patch.expected !== undefined || patch.steps !== undefined || patch.tags !== undefined) {
+				if (patch.tags !== undefined) byTag = undefined;
 				const merged = normalizeTestCaseInput({
 					title: patch.title !== undefined ? patch.title : record.title,
 					description: patch.description !== undefined ? patch.description : record.description,
@@ -336,6 +358,7 @@ export function createLocalTestCaseBackend(options = {}) {
 			const record = byCaseNumber.get(String(caseNumber));
 			if (!record || record.deleted) return null;
 			record.deleted = true;
+			byTag = undefined;
 			record.updatedAt = new Date().toISOString();
 			persistNow();
 			return record;

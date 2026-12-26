@@ -40,6 +40,10 @@ import { observePage, describeFeatures, templateGroup } from './observe.js';
 import { chooseTools, prioritizeSignInPages } from './decide.js';
 import { observedJourneys, followObservedJourney } from './observedJourneys.js';
 import { executeSignedInJourney } from './signedInJourney.js';
+import { pilotCaseFor, recordPilotExecution, runPilotCase } from './pilotCases.js';
+import { selectReviewedCases } from './caseSelection.js';
+import { planOptionalCases } from './casePlanner.js';
+import { runAssistedCases } from './assistedCases.js';
 import { clearBlockers } from './blockers.js';
 import { PAGE_TOOLS, SITE_TOOLS, selectedMedia } from './tools.js';
 import { playerLaunchScope } from './launchPlan.js';
@@ -208,10 +212,16 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	}
 	const pageTools = launchPlan ? PAGE_TOOLS.filter(tool => launchPlan.pageTools.includes(tool.id)) : PAGE_TOOLS;
 	const siteTools = launchPlan ? SITE_TOOLS.filter(tool => launchPlan.siteTools.includes(tool.id)) : SITE_TOOLS;
+	const pilot = pilotCaseFor(session.testCaseSnapshot);
+	const plannerMode = env.QASE_PLAYER_PLANNER;
+	const observations = [];
 	const state = session.hybrid = {
 		version: PLAYER_VERSION, architecture: PLAYER_ARCHITECTURE, engine: 'qase-player', status: 'running', startedAt: Date.now(), updatedAt: Date.now(),
 		allowWrites: previous.allowWrites, auth: previous.auth, engineChoice: 'player', requestedViews: session.qaViews,
 		...(launchPlan ? { launchPlan } : {}),
+		...(pilot ? { pilotCase: pilot.result } : {}),
+		...(previous.planning ? { planning: previous.planning } : {}),
+		...(previous.optionalCases ? { optionalCases: previous.optionalCases } : {}),
 		phase: 'open', phases: {}, limitations: [], candidates: [], findingDetails: {}, models: {},
 		pages: [], decisions: { jev: 0, rules: 0, msTotal: 0, skipped: 0 }, replayEnabled: replay.enabled, replayed: 0,
 		coverage: { pages: 0, viewports: [], viewportNames: [], interactions: 0, hoverMenus: 0, forms: 0, securityChecks: 0, injectionUrls: 0, linksChecked: 0, exploration: 0, visualReviews: 0, scenarios: 0 }
@@ -246,7 +256,13 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	const persist = async ({ checkpoint = false } = {}) => {
 		state.updatedAt = Date.now();
 		state.elapsedMs = Date.now() - started - pausedMs;
-		try { await runStore.commit(session, 'hybrid.state', { hybrid: publicPlayerState(session), ...(checkpoint ? { checkpoint: true } : {}) }); } catch (error) { console.warn('[qa-player] checkpoint failed:', error?.message); }
+		try {
+			await runStore.commit(session, 'hybrid.state', { hybrid: publicPlayerState(session), ...(checkpoint ? { checkpoint: true } : {}) });
+			return true;
+		} catch (error) {
+			console.warn('[qa-player] checkpoint failed:', error?.message);
+			return false;
+		}
 	};
 	const todoStatus = status => ['done', 'skipped', 'failed', 'passed'].includes(status) ? 'completed' : status === 'running' ? 'in_progress' : 'pending';
 	const syncTodos = async () => {
@@ -273,6 +289,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	// Keep the transport trace separate from the aggregate token meter.
 	const usage = [];
 	const modelCalls = [];
+	let planning;
 	const outageNotes = [];
 	const shots = [];
 	let challenge;
@@ -557,6 +574,14 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					await askForAccount().catch(error => limitation('signin', `The sign-in question failed: ${String(error?.message ?? error).slice(0, 120)}`));
 				}
 				if (url === session.targetUrl && obs.url === url && obs.status === 200) entryLinks = obs.internal;
+				if (launchPlan && obs.caseFeatures?.length && primary.browser.inScope(obs.url)
+					&& new URL(obs.url).origin === origin && !replay.enabled) {
+					observations.push({
+						pageId: 'page-' + state.pages.indexOf(pageRecord), viewKey: primary.key, url: obs.url,
+						status: obs.status, public: !pageRecord.login && pageRecord.auth === 'public',
+						blocked: Boolean(stillBlocked), features: obs.caseFeatures
+					});
+				}
 				for (const link of [...obs.internal, ...obs.external]) {
 					const entry = allLinks.get(link.url) ?? { text: link.label, pages: [] };
 					if (entry.pages.length < 3) entry.pages.push(url);
@@ -781,16 +806,43 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		try { await runStore.updateActivity(session, progressActivity, { status: 'done', summary: state.phases.pages.detail }); } catch { /* best effort */ }
 
 		showLane(0); // journeys and suites run in the first browser
+		if (launchPlan && !replay.enabled && (observations.length || pilot)) {
+			// Use scheduler order even when pages complete out of order.
+			observations.sort((a, b) => Number(a.pageId.slice(5)) - Number(b.pageId.slice(5)));
+			state.caseSelection = await selectReviewedCases({
+				cases: runStore.testCases?.(), session, launchPlan, observations, stopped
+			}).catch(() => ({
+				status: 'unavailable', requiredChecks: [...launchPlan.checks],
+				...(session.testCaseId ? { requiredCase: session.testCaseId } : {}), candidates: []
+			}));
+			if (plannerMode === 'shadow' || plannerMode === 'assisted') {
+				planning = planOptionalCases({
+					mode: plannerMode,
+					selection: state.caseSelection, previous: previous.planning, settings, deadline, signal, stopped,
+					fetchImpl: modelFetch, onUsage: entry => usage.push(entry),
+					checkpoint: claim => {
+						state.planning = claim;
+						return persist({ checkpoint: true });
+					}
+				}).then(result => { state.planning = result; });
+			}
+		}
+		if (pilot && loaded && !stopped()) {
+			await stage('journey', 'running', 'Running the reviewed case');
+			await runPilotCase({ pilot, runStore, session, launchPlan, browser: primaryBrowser, view: views[0],
+				target: session.targetUrl, deadline: deadline(), stopped, signal, save, onStep: () => persist({ checkpoint: true }) });
+			await stage('journey', 'done', `${pilot.result.caseNumber}: ${pilot.result.state}`);
+		}
 
 		// Owner journeys use JEV actions and require a browser-verifiable outcome.
-		const workflow = playerJourneyRequest(requestedWorkflow(session), session.testCaseSnapshot?.expected);
+		const workflow = pilot ? {} : playerJourneyRequest(requestedWorkflow(session), session.testCaseSnapshot?.expected);
 		const journeys = [
 			...(workflow.goal ? [{ ...workflow, owner: true }] : []),
 			...(!state.allowWrites && (!launchPlan || launchPlan.discoverJourneys) ? observedJourneys({ source: session.targetUrl, links: entryLinks, pages: state.pages, limit: options.journeys }) : [])
 		];
 		state.journeys = [];
-		if (!journeys.length) state.phases.journey = { status: 'skipped', detail: 'No requested journey or verified link suitable for a read-only journey' };
-		else if (loaded && !stopped()) {
+		if (!journeys.length && !pilot) state.phases.journey = { status: 'skipped', detail: 'No requested journey or verified link suitable for a read-only journey' };
+		else if (journeys.length && loaded && !stopped()) {
 			await stage('journey', 'running');
 			for (const [index, journey] of journeys.entries()) {
 				const record = { id: `journey-${index}`, goal: journey.goal, owner: Boolean(journey.owner), steps: 0 };
@@ -942,6 +994,13 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			}));
 			await stage('site', 'done', `${siteTools.length} site-wide checks`);
 		}
+		if (plannerMode === 'assisted' && planning && loaded) {
+			await planning;
+			await runAssistedCases({
+				session, runStore, observations, browser: primaryBrowser, view: views[0], deadline, stopped, signal, save,
+				checkpoint: () => persist({ checkpoint: true })
+			}).catch(() => note('Optional case execution stopped early. See the individual case outcomes.'));
+		}
 	} catch (error) {
 		console.error('[qa-player] run failed:', error);
 		limitation(state.phase, `The run stopped early: ${String(error?.message ?? error).split('\n')[0].slice(0, 200)}`, true);
@@ -954,6 +1013,15 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 
 	// ── Verify and publish (same path as every QA run) ──────────────────────
 	if (stopped()) limitation(state.phase, 'Stopped by the owner; the report covers the pages tested until then.', true);
+	if (pilot) {
+		const result = pilot.result;
+		if (['pending', 'running'].includes(result.state)) Object.assign(result, {
+			state: 'not_executed', reason: 'The run ended before the reviewed case could finish.'
+		});
+		if (!['passed', 'failed'].includes(result.state)) {
+			limitation('journey', `${result.caseNumber}: ${result.reason ?? 'The reviewed case was not verified.'}`, true);
+		}
+	}
 	for (const [id] of STAGES) if (!state.phases[id] && !['triage', 'publish'].includes(id)) state.phases[id] = { status: 'skipped', detail: 'Not reached' };
 	// An AI reading of a screenshot that says one thing overlaps or covers another is kept only when a
 	// measured check (text boxes and what is on top at each point) found an overlap on the same page.
@@ -1050,6 +1118,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	if (previousStored && !previousRun) note(`Not compared with the last run of ${host}: that run was ${previousStored.ai ? 'verified by AI' : 'not verified by AI'} and this one ${verifiedByAi ? 'was' : 'was not'}, so their findings are not comparable.`);
 	await stage('publish', 'running');
 	try {
+		if (planning) await planning;
 		const { plan } = publicPlayerState(session);
 		const selections = selectedCoverage({
 			selectedTests: launchPlan?.checks ?? session.selectedTests, scenarios: plan.scenarios, signedIn: state.signedIn,
@@ -1104,6 +1173,8 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		const report = redact(session.id, buildReport({ session, findings: published, dismissed: result.dismissed, coverage: state.coverage, limitations: state.limitations, notes: state.notes, models, triageStats: result.stats, loaded, refined,
 			runtime: { engine: session.runtimeFacts?.launchedEngineId, version: session.runtimeFacts?.browserVersion } }));
 		report.qaEngine.plan = redact(session.id, plan);
+		if (state.caseSelection) report.qaEngine.caseSelection = redact(session.id, state.caseSelection);
+		if (state.planning) report.qaEngine.planning = redact(session.id, state.planning);
 		if (launchPlan) report.qaEngine.launchPlan = redact(session.id, publicLaunchPlan(launchPlan));
 		report.qaEngine.selectedCoverage = redact(session.id, selections);
 		report.qaEngine.unvisitedPages = redact(session.id, state.unvisitedPages ?? []);
@@ -1146,10 +1217,27 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		}
 		report.engine = { architecture: PLAYER_ARCHITECTURE, views: state.views, pages: state.pages.length, replayEnabled: state.replayEnabled, replayed: state.replayed, decisions: { jev: state.decisions.jev, rules: state.decisions.rules, averageMs: state.decisions.jev ? Math.round(state.decisions.msTotal / state.decisions.jev) : undefined, toolsSkipped: state.decisions.skipped }, elapsedMs: Date.now() - started - pausedMs, planning: 'observed-pages' };
 		report.engine.modelCalls = redact(session.id, modelCalls);
+		if (pilot) {
+			const result = pilot.result;
+			const verified = result.steps.filter(step => step.state === 'passed').length;
+			if (result.state === 'failed') report.verdict = 'fail';
+			report.summary = `${result.caseNumber} ${result.state.replaceAll('_', ' ')}. ${verified} of ${result.steps.length} step expectations matched. ${report.summary}`;
+		}
+		if (state.optionalCases?.length) {
+			const outcomes = state.optionalCases.map(item => item.pilotId + ' ' + item.state.replaceAll('_', ' '));
+			report.summary = 'Optional cases: ' + outcomes.join(', ') + '. ' + report.summary;
+			if (state.optionalCases.some(item => item.state === 'failed')) report.verdict = 'fail';
+		}
 		session.report = report;
 		state.status = 'done';
 		await stage('publish', 'done', `${published.length} findings, verdict ${report.verdict}`);
 		await runStore.commit(session, 'report', { report });
+		const reviewedCases = [...(pilot ? [pilot.result] : []), ...(state.optionalCases ?? []).filter(item => item.view)];
+		for (const result of reviewedCases) {
+			await recordPilotExecution(runStore, session, result).catch(() => {
+				console.warn('[qa-player] Could not record the reviewed case execution.');
+			});
+		}
 		await flushUsage();
 		const ordered = [...published].sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
 		for (const finding of ordered.slice(0, 15)) await say(`**${finding.severity.toUpperCase()}** · ${finding.title}`, { kind: 'qa-finding', id: `qaf-${finding.id}` });
@@ -1335,6 +1423,16 @@ export function publicPlayerState(session) {
 	const journeyState = item => item.outcome === 'failed' ? 'failed' : item.outcome === 'passed' ? 'passed' : item.outcome === 'blocked' ? 'blocked' : item.outcome === 'not_executed' ? 'not_executed' : item.outcome ? 'inconclusive' : 'running';
 	const journeys = state.journeys ?? (state.journey ? [{ ...state.journey, id: 'journey', owner: true }] : []);
 	scenarios.unshift(...journeys.map((item, index) => ({ id: item.id ?? `journey-${index}`, unit: 'explore', workflow: Boolean(item.owner), title: `${item.owner ? 'Your journey' : 'Journey'}: ${item.goal}`, state: journeyState(item), reason: item.reason, evidence: item.evidence ?? [], artifactId: item.artifactId, priority: -1, origin: item.owner ? 'owner' : 'observed', revision: 0, findings: 0, candidates: 0 })));
+	if (state.pilotCase) {
+		const pilot = redact(session.id, state.pilotCase);
+		scenarios.unshift({ id: pilot.id, unit: 'reviewed_case', title: `${pilot.caseNumber} · ${pilot.title}`,
+			state: pilot.state, reason: pilot.reason, origin: 'owner', reviewedCase: pilot });
+	}
+	for (const item of state.optionalCases ?? []) {
+		const reviewed = redact(session.id, item);
+		scenarios.push({ id: reviewed.id, unit: 'reviewed_case', title: reviewed.caseNumber + ' · ' + reviewed.title + ' · Optional',
+			state: reviewed.state, reason: reviewed.reason, origin: 'optional', reviewedCase: reviewed });
+	}
 	for (const suite of state.suites ?? []) scenarios.push({ id: `suite-${suite.id}`, unit: suite.id, title: suite.label, state: suite.state === 'error' ? 'inconclusive' : suite.state, tested: suite.tested, reason: suite.reason, evidence: [suite.targets?.length ? `Pages: ${suite.targets.slice(0, 6).map(pathOf).join(', ')}` : 'Whole site', ...(suite.evidence ?? [])], priority: scenarios.length, origin: 'suite', revision: 0, findings: suite.findings ?? 0, candidates: suite.findings ?? 0 });
 	if (state.phases?.site && (!state.launchPlan || state.launchPlan.siteTools.includes('links'))) scenarios.push({ id: 'site', unit: 'site', title: 'Site-wide link checks',
 		state: state.phases.site.status === 'running' ? 'running' : state.siteLinks?.state ?? 'inconclusive',
@@ -1351,6 +1449,9 @@ export function publicPlayerState(session) {
 		signedIn: Boolean(state.signedIn), awaitingCredentials: Boolean(state.awaitingCredentials), loginWall: Boolean(state.loginWall),
 		views: state.views, replayEnabled: state.replayEnabled, replayed: state.replayed ?? 0, decisions: state.decisions,
 		signedInJourney: state.signedInJourney,
+		...(state.caseSelection ? { caseSelection: redact(session.id, state.caseSelection) } : {}),
+		...(state.planning ? { planning: redact(session.id, state.planning) } : {}),
+		...(state.optionalCases ? { optionalCases: redact(session.id, state.optionalCases) } : {}),
 		...(state.launchPlan ? { launchPlan: redact(session.id, publicLaunchPlan(state.launchPlan)) } : {}),
 		plan: { ...plan, summary: planSummary(plan) }
 	};

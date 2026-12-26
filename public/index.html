@@ -1572,6 +1572,10 @@
         <select id="qa-player-profile"><option value="focused">Focused run</option><option value="site-audit">Site audit</option></select>
         <small id="qa-player-profile-detail" aria-live="polite"></small>
       </label>
+      <div id="qa-player-case-picker" hidden>
+        <button type="button" class="link-btn" id="nav-test-cases">Choose a test case</button>
+        <small id="qa-selected-case" aria-live="polite"></small>
+      </div>
       <div class="qa-full-review" id="qa-full-review-options" hidden>
         <p id="qa-full-review-help">QASE runs this QA test, a compliance assessment and a Founder review on the same product, asks for a test account once, and gives you one combined report. It takes about as long as the longest part and uses about as many tokens as the three runs together.</p>
         <label class="field"><span>Where is the product sold or used?<span class="field-hint">optional, for compliance</span></span><input id="qa-full-regions" type="text" maxlength="200" placeholder="e.g. US and EU"></label>

@@ -245,6 +245,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 					const body = await reasonerRequest({
 						messages, max_tokens: maxTokens, temperature,
 						...(settings.reasoner.disableThinking ? { thinking: { type: 'disabled' } } : {}),
+						...(settings.reasoner.reasoningEffort ? { reasoning_effort: settings.reasoner.reasoningEffort } : {}),
 						...(tools?.length ? { tools, tool_choice: 'auto' } : {})
 					}, signal);
 					const usage = body?.usage ?? {};
