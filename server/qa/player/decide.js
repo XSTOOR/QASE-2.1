@@ -41,7 +41,7 @@ export async function chooseTools(tools, obs, ctx, { models, site, goal, signal,
 	const discretionary = optional.filter(tool => !required.includes(tool.id));
 	const fallback = reason => ({ run: [...always, ...optional], skipped: [], by: 'rules', reason });
 	if (!discretionary.length) return fallback(scheduled.length ? 'Selected checks apply to this page.' : 'No optional tools apply to this page.');
-	if (!models?.jevAvailable?.()) return fallback('JEV unavailable; all applicable tools were selected by their prerequisites.');
+	if (!models?.jevAvailable?.('tool selection')) return fallback('Tool-selection decisions are unavailable or reserved for required checks; all applicable tools were selected by their prerequisites.');
 	const questions = Object.fromEntries(discretionary.map(tool => [tool.id, { type: 'noul', instructions: `${tool.question} Probability that running "${tool.label}" on this page finds something useful or is needed for coverage.` }]));
 	const started = Date.now();
 	const answers = await models.decide(decisionState(obs, { site, goal }), questions, { signal, purpose: 'tool selection' }).catch(() => undefined);

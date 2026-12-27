@@ -2,6 +2,7 @@
  * Page discovery and link checking.
  */
 import { candidate } from './findings.js';
+import { readLink } from './linkRequests.js';
 
 const SKIP_PATH = /\/(log-?out|sign-?out|delete|remove|unsubscribe|destroy|cancel)(\/|$|\?)/i;
 const SKIP_EXTENSION = /\.(pdf|zip|gz|tar|rar|7z|dmg|exe|msi|apk|jpe?g|png|gif|webp|avif|svg|ico|mp4|webm|mov|mp3|wav|woff2?|ttf|css|js|json|xml|txt|csv|xlsx?|docx?|pptx?)$/i;
@@ -57,15 +58,20 @@ export function createFrontier({ start, inScope, maxPages }) {
 }
 
 /** HEAD/GET every distinct link once. Internal 404/5xx are defects; external ones are low severity. */
-export async function checkLinks({ links, origin, fetchImpl = fetch, deadline = Infinity, maxInternal = 80, maxExternal = 25, onResponse }) {
+export async function checkLinks({ links, origin, fetchImpl = fetch, deadline = Infinity, signal, retryTimeouts = false, reuseResponse, maxInternal = 80, maxExternal = 25, onResponse }) {
 	const out = [];
 	let checked = 0;
 	const internal = [...links.entries()].filter(([url]) => url.startsWith(origin)).slice(0, maxInternal);
 	const external = [...links.entries()].filter(([url]) => !url.startsWith(origin)).slice(0, maxExternal);
 	const check = async url => {
-		try {
-			let response = await fetchImpl(url, { method: 'HEAD', redirect: 'follow', signal: AbortSignal.timeout(8000), headers: { 'User-Agent': 'QASE-QA/2 (+authorized testing)' } });
-			if ([405, 403, 501].includes(response.status)) response = await fetchImpl(url, { method: 'GET', redirect: 'follow', signal: AbortSignal.timeout(10000), headers: { 'User-Agent': 'QASE-QA/2 (+authorized testing)' } });
+		const reused = reuseResponse?.(url);
+		if (reused) return reused;
+		let methodUsed;
+		const request = (method, timeoutMs) => readLink({ deadline, signal, timeoutMs, retry: retryTimeouts, run: async requestSignal => {
+			// A timed-out HEAD can be a server's method-specific behavior. Use
+			// the existing retry slot for a GET and cancel its body immediately.
+			methodUsed = retryTimeouts && methodUsed === 'HEAD' ? 'GET' : method;
+			const response = await fetchImpl(url, { method: methodUsed, redirect: 'follow', signal: requestSignal, headers: { 'User-Agent': 'QASE-QA/2 (+authorized testing)' } });
 			// Phase XB3 (Gap 5): the structured link destination triple — the
 			// ACTUAL final URL after every redirect hop, recorded so findings
 			// distinguish source → href → destination. response.url is the
@@ -73,13 +79,20 @@ export async function checkLinks({ links, origin, fetchImpl = fetch, deadline = 
 			const finalUrl = String(response.url || url);
 			await response.body?.cancel?.();
 			return { status: response.status, finalUrl };
-		} catch (error) { return { status: `error: ${String(error.cause?.code ?? error.message).slice(0, 80)}`, finalUrl: url }; }
+		} });
+		let response = await request('HEAD', 8000);
+		let retried = response.attempts > 1;
+		if (methodUsed === 'HEAD' && [405, 403, 501].includes(response.status)) {
+			response = await request('GET', 10000);
+			retried ||= response.attempts > 1;
+		}
+		return { status: response.status ?? `error: ${response.error}`, finalUrl: response.finalUrl ?? url, retried };
 	};
 	const run = async (entries, isInternal) => {
 		let next = 0;
 		const statuses = [];
 		async function worker() {
-			while (next < entries.length && Date.now() < deadline) {
+			while (next < entries.length && Date.now() < deadline && !signal?.aborted) {
 				const index = next++;
 				statuses[index] = await check(entries[index][0]);
 			}
@@ -89,8 +102,8 @@ export async function checkLinks({ links, origin, fetchImpl = fetch, deadline = 
 		await Promise.all(Array.from({ length: Math.min(6, entries.length) }, worker));
 		checked += next;
 		entries.slice(0, next).forEach(([url, info], position) => {
-			const { status, finalUrl } = statuses[position];
-			onResponse?.({ status, url, finalUrl });
+			const { status, finalUrl, reused, retried } = statuses[position];
+			onResponse?.({ status, url, finalUrl, ...(reused ? { reused: true } : {}), ...(retried ? { retried: true } : {}) });
 			const broken = typeof status === 'number' ? status === 404 || status === 410 || status >= 500 : isInternal;
 			if (!broken) return;
 			// Phase XB3 (Gap 5): the destination triple rides the finding

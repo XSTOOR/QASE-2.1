@@ -73,6 +73,16 @@ const servedWithTools = {
 	dismissed: []
 };
 
+test('Results distinguishes planned screenshot views, captures, verified headings and views outside the sample', () => {
+	const report = new El('div');
+	const workspace = createQaEvidenceWorkspace({ api: async () => ({}), plan: new El('div'), report });
+	const session = structuredClone(sessionWithToolRecords);
+	session.report.qaEngine.models = { vision: { model: 'fixture-reviewer', calls: 4 } };
+	session.report.qaEngine.coverage = { screenshotReview: { planned: 6, captured: 4, verified: 3, outsideSample: 42 } };
+	workspace.update(session, true);
+	assert.match(report.textContent, /Screenshot heading review · 6 planned page views, 4 captured, 3 verified\. 42 page views were outside the screenshot sample\./);
+});
+
 test('run with four-tool records renders the tool outcomes, blockers and metadata cards', async () => {
 	const reportEl = new El('div');
 	const api = async (path) => path.includes('/layout-analysis') ? layoutAnalysisServed : servedWithTools;

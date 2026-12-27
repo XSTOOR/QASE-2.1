@@ -90,6 +90,18 @@ export function selectedCoverage({ selectedTests, scenarios = [], graph, loaded,
 			JSON.stringify([view.viewport?.width, view.viewport?.height]))).size < 2) {
 			return row('Limited', 'Layout was measured at one viewport size.');
 		}
+		if (playerViews && !matches.length && (id === 'search' || id === 'forms')) {
+			const tool = id === 'search' ? 'case_filter' : 'case_boundaries';
+			const local = scenarios.filter(check => check.toolEvidence?.[tool]?.cases?.length);
+			if (local.length) {
+				matches.push(...local);
+				if (!local.some(check => check.toolEvidence[tool].tested > 0))
+					return row('Unverified', 'Local interactions did not establish a verifiable outcome.');
+				return row('Limited', id === 'search'
+					? 'Local filtering was checked. The full search workflow remains unverified.'
+					: 'Field constraints were checked. The full form workflow remains unverified.');
+			}
+		}
 		if (!matches.length) {
 			if (mapped && graph.features && ['search', 'forms', 'media'].includes(id) && !graph.features[id])
 				return absent('No matching control was detected on the mapped pages.');

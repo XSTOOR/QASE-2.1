@@ -268,6 +268,21 @@ export async function navigateDocument(page, url, timeout, commitTimeoutMs) {
 	return response;
 }
 
+/** One bounded retry for an uncommitted public document, before interaction. */
+export async function openInteractionPage(launch, deadline, stopped, evidence) {
+	const end = Math.min(deadline, Date.now() + 30000);
+	const budget = Math.max(1, Math.floor(end - Date.now()));
+	if (budget < 20000) return launch({ timeoutMs: budget });
+	try {
+		return await launch({ timeoutMs: budget, commitTimeoutMs: 15000 });
+	} catch (error) {
+		const left = Math.floor(end - Date.now());
+		if (stopped() || left < 5000 || error.name !== 'TimeoutError' || !error.message.startsWith('page.goto:')) throw error;
+		evidence.push('The initial page load timed out. Retried in a fresh tab before clicking any controls.');
+		return launch({ timeoutMs: left });
+	}
+}
+
 export async function createQaBrowser({ session, localOnly = false, allowWrites = false, publishFrame, onBlocked, onScreenMismatch, limitPageLoads, diagnostics = createRuntimeDiagnostics({ session }), runId, logger, trustedOrigins = [], env = process.env, headless = env.QASE_HEADLESS !== 'false' } = {}) {
 	// One plan for every mode: the engine follows the selected browser, an
 	// unrunnable selection is refused, a branded binary or device farm is used
@@ -375,6 +390,7 @@ export async function createQaBrowser({ session, localOnly = false, allowWrites 
 	// side-effects (a blocked write or sign-in redirect) from real site defects.
 	const blockedCounts = { write_blocked: 0, offsite_navigation: 0, policy: 0 };
 	const blockedByPage = new WeakMap();
+	const blockedNavigations = new WeakMap();
 	const recentBlocked = [];
 	const noteBlocked = (event, request) => {
 		diagnostics.markBlocked(request);
@@ -462,7 +478,11 @@ export async function createQaBrowser({ session, localOnly = false, allowWrites 
 				const topLevel = request.isNavigationRequest() && (() => { try { return request.frame() === request.frame().page().mainFrame(); } catch { return true; } })();
 				// A blocked top-level navigation answers 204 No Content, so the tab stays on
 				// the current page (with its state) instead of showing a browser error page.
-				const refuse = () => topLevel ? route.fulfill({ status: 204, body: '' }) : route.abort('blockedbyclient');
+				const refuse = () => {
+					if (!topLevel) return route.abort('blockedbyclient');
+					blockedNavigations.set(created, (blockedNavigations.get(created) ?? 0) + 1);
+					return route.fulfill({ status: 204, body: '' });
+				};
 				if (topLevel && !originAllowed(request.url(), origins)) {
 					noteBlocked({ kind: 'offsite_navigation', url: request.url(), method: request.method() }, request);
 					return await refuse();
@@ -1093,6 +1113,7 @@ export async function createQaBrowser({ session, localOnly = false, allowWrites 
 		startFrames, stopFrames,
 		getLastFrame: () => lastFrame,
 		/** Counts of refused requests by kind, and the most recent refusals. */
+		blockedNavigations: page => blockedNavigations.get(page.context()) ?? 0,
 		blocked: page => page ? { write_blocked: 0, offsite_navigation: 0, policy: 0, ...blockedByPage.get(page) } : { ...blockedCounts },
 		recentBlocked: (sinceTs = 0) => recentBlocked.filter(event => event.ts >= sinceTs),
 		setActivePage: page => { activePage = page; },

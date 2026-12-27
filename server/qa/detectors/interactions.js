@@ -315,17 +315,23 @@ async function arm(page, id, readOnlyPublic = false, following = false) {
 			record.copyButton = standalone && /^copy$/i.test(trigger.innerText.trim()) && displayed(trigger);
 			// Theme switches may leave the button unchanged. Require the theme
 			// marker and both computed colors to change on the same page.
-			if (standalone && /^(?:toggle|switch) (?:colou?r )?theme$/i.test((trigger.getAttribute('aria-label') || trigger.innerText).trim())) {
-				const root = [document.body, document.documentElement].find(node => /^(dark|light)$/.test(node.dataset.theme));
-				if (root) {
-					const from = root.dataset.theme, to = from === 'dark' ? 'light' : 'dark';
-					const { color, backgroundColor } = getComputedStyle(document.body);
-					record.theme = () => {
-						const painted = getComputedStyle(document.body);
-						if (root.isConnected && trigger.isConnected && root.dataset.theme === to
-							&& painted.color !== color && painted.backgroundColor !== backgroundColor) return from + ' to ' + to;
-					};
-				}
+			if (readOnlyPublic && trigger.matches('button') && !trigger.form && !trigger.closest('form,a,[contenteditable]')
+				&& !trigger.matches('[form],[formaction],[data-action],[command]')
+				&& /^(?:toggle|switch) (?:colou?r )?theme$/i.test((trigger.getAttribute('aria-label') || trigger.innerText).trim())) {
+				const themeState = () => {
+					for (const node of [document.body, document.documentElement]) {
+						if (/^(dark|light)$/.test(node.dataset.theme)) return node.dataset.theme;
+						if (node.classList.contains('dark') !== node.classList.contains('light')) return node.classList.contains('dark') ? 'dark' : 'light';
+					}
+				};
+				const from = themeState();
+				const { color, backgroundColor } = getComputedStyle(document.body);
+				record.theme = () => {
+					const to = themeState();
+					const painted = getComputedStyle(document.body);
+					if (trigger.isConnected && to && to !== from && painted.color !== color && painted.backgroundColor !== backgroundColor)
+						return (from ?? 'default') + ' to ' + to;
+				};
 			}
 			record.wasActive = trigger.getAttribute('aria-pressed') === 'true';
 			record.clickedAt = performance.now();
@@ -821,9 +827,11 @@ async function exerciseControls(page, { url, originalUrl, viewport, browser, rel
 				if (!await matches(trigger, true) || Date.now() >= deadline) return;
 				if (readOnlyPublic && seen?.has(triggerKey(trigger))) {
 					if (themeButton(trigger) && !seen.has(themeMarker(trigger, url))) {
-						if (!await control.evaluate(el => el.matches('button[type="button"]') && !el.form
-							&& !el.closest('form,a,[contenteditable]') && !el.matches('[form],[formaction],[data-action],[command]')
-							&& [document.body, document.documentElement].some(node => /^(dark|light)$/.test(node.dataset.theme)))) return;
+						// A standalone button outside a form cannot submit a form even
+						// when its type or initial theme marker is omitted. The click
+						// still needs a verified theme change to earn coverage.
+						if (!await control.evaluate(el => el.matches('button') && !el.form
+							&& !el.closest('form,a,[contenteditable]') && !el.matches('[form],[formaction],[data-action],[command]'))) return;
 					} else {
 						const key = await control.evaluate(el => window.__qaseInteraction?.disclosureKey);
 						if (!key || !seen.has(key) || !await sameClosedDisclosure(control, key)) return;
@@ -871,6 +879,7 @@ async function exerciseControls(page, { url, originalUrl, viewport, browser, rel
 		const blockedAfter = browser.blocked?.(page) ?? {};
 		const blockedAction = blockedAfter.write_blocked !== blockedBefore.write_blocked;
 		const samePage = readOnlyPublic && !result.navigated && page.url() === originalUrl;
+		if (readOnlyPublic && themeButton(trigger) && (!samePage || !result.theme)) gap(trigger, 'did not show a verified theme change.');
 		const localFaq = samePage && result.faqToggle;
 		const localChange = samePage && (localFaq || result.localResponse || result.inlineExpanded || result.reselected || result.copied || result.filter || result.theme);
 		if (!canMeasureToggle(blockedBefore, blockedAfter, samePage && (localChange || result.region))) {

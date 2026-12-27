@@ -4,6 +4,7 @@
  * local backend) — the integration seam the reviewer found broken.
  */
 import test from 'node:test';
+import { testStateDir } from '../../scripts/test-state-dir.mjs';
 import assert from 'node:assert/strict';
 import express from 'express';
 import { createDomIntelligenceRoutes } from './api.js';
@@ -11,7 +12,7 @@ import { createTestCaseService, createLocalTestCaseBackend } from '../testCaseSe
 import { createAuditLog } from '../security/auditLog.js';
 
 function buildServices({ runs = {}, cases = [] } = {}) {
-	const backend = createLocalTestCaseBackend({ stateDir: `/tmp/qase-domintel-test-${Date.now()}-${Math.floor(Math.random() * 1e6)}` });
+	const backend = createLocalTestCaseBackend({ stateDir: testStateDir() });
 	const testCases = createTestCaseService(backend, { environments: null, tenantContext: null });
 	return { testCases };
 }

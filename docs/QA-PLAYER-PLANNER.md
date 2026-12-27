@@ -179,3 +179,26 @@ The [qualification script](../scripts/qualify-player-planning.mjs) starts a disp
 ```powershell
 node --env-file=PATH_TO_PRIVATE_ENV --test scripts/qualify-player-planning.mjs
 ```
+
+## Phase 6.3 · Browser and discovery integration
+
+The baseline is `43bcd0a`. The local integration takes browser scheduling, link response sharing, interaction snapshots, review limits and related tests from the saved Player work. It adapts discovery and read-only checks from Mishal's `2a7c611`. Keep the existing launcher, replay policy and AI planner. The assisted model can reorder only the approved optional candidates.
+
+- Public browser contexts can reuse a live document only after confirming the page, DOM, control values and focus still match. A changed page reloads. This optimization is independent of saved journey replay.
+- Secondary views contribute links when they opened the same page. Only the primary view supplies the reviewed case bindings. Menu journeys still require a unique original link, the expected destination, a visible matching heading and fresh screenshot evidence. Blocked navigation and unsuccessful HTTP responses remain incomplete.
+- A route such as `#/offers` has a separate browser page identity. A plain section anchor does not. HTTP link probes alone cannot verify a client-side route.
+- In a public Site audit with replay off, Forms can add local input limits and Search can add local list filtering. Each uses an anonymous isolated context, blocks writes and prevents network requests during interaction. These optional checks contribute step evidence. They cannot substitute for a missing form or search workflow. Focused runs, pinned cases, sign-in and authorized write workflows stay on their existing paths.
+- Cart and quantity actions have no corresponding approved launcher selection. They remain excluded. The separate engine, alternate dashboard, dependency changes and release identity from the other branch are outside this integration.
+
+### Repeat the checks
+
+Run the following from the checkout with the project's Playwright browsers installed.
+
+```sh
+node --test --test-concurrency=2 server/qa/player/*.test.js
+node scripts/benchmark-player-case-selection.mjs
+npm run verify
+npm run release:verify
+```
+
+Use the Phase 5 qualification script above for the live off/assisted comparison. Require identical saved scope, matching required outcomes and the same pinned screenshot hashes in each pair. Check browser events against the actual returned ranking. The navigation-only control must have zero optional actions. These are local controlled workflows. Their timings do not measure a full public site audit.

@@ -36,7 +36,8 @@ import { checkMobileMenu } from './detectors/mobileMenu.js';
 import { createTenantContext } from '../tenancy.js';
 import { createRuntimeDiagnostics } from './runtimeDiagnostics.js';
 import { assignEvidenceIds, correlate as correlateEvidence } from './correlation.js';
-import { createQaBrowser, primaryProfile, VIEWPORTS } from './browser.js';
+import { createQaBrowser, primaryProfile, VIEWPORTS, openInteractionPage } from './browser.js';
+export { openInteractionPage } from './browser.js';
 // Phase XB2 (#23154): cross-engine execution fan-out — after the primary
 // engine completes, one sub-execution per ADDITIONAL engine (real browsers,
 // honest BLOCKED/FAILED reporting, additive only; default OFF).
@@ -179,22 +180,6 @@ export function executionQueue(group) {
 		return QUICK_UNITS.has(item.unit) ? 2 : 3;
 	};
 	return [...group].sort((a, b) => rank(a) - rank(b) || (a.order ?? 0) - (b.order ?? 0));
-}
-
-// Only the initial read-only document fetch may be retried. Both attempts
-// share the normal 30-second navigation budget and precede any interaction.
-export async function openInteractionPage(launch, deadline, stopped, evidence) {
-	const end = Math.min(deadline, Date.now() + 30000);
-	const budget = Math.max(1, Math.floor(end - Date.now()));
-	if (budget < 20000) return launch({ timeoutMs: budget });
-	try {
-		return await launch({ timeoutMs: budget, commitTimeoutMs: 15000 });
-	} catch (error) {
-		const left = Math.floor(end - Date.now());
-		if (stopped() || left < 5000 || error.name !== 'TimeoutError' || !error.message.startsWith('page.goto:')) throw error;
-		evidence.push('The initial page load timed out. Retried in a fresh tab before clicking any controls.');
-		return launch({ timeoutMs: left });
-	}
 }
 
 export function pageDeadline({ now, end, first, checks, share, remainingPages, parallel }) {

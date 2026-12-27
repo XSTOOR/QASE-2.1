@@ -57,10 +57,12 @@ export async function followObservedJourney({ browser, profile, journey, deadlin
 	const description = journey.region ? `${journey.region} link` : 'link';
 	evidence.push(`Expected the ${description} “${journey.label}” to open ${expectedPath} and show “${journey.heading}”.`);
 	let page;
+	let isolated;
 	let pending = 'open the observed source page';
 	try {
 		let log;
 		({ page, log } = await browser.openPage(profile, { isolated: true }));
+		isolated = page.context();
 		const timeout = (limit = 8000) => Math.max(1, Math.min(limit, deadline - Date.now()));
 		const response = await browser.goto(page, journey.source, log, { timeoutMs: timeout(20000), restoringLinks: true });
 		if (!response?.ok() || page.url() !== journey.source) {
@@ -77,11 +79,32 @@ export async function followObservedJourney({ browser, profile, journey, deadlin
 		evidence.push(`Identified the original ${description} “${journey.label}” pointing to ${expectedPath}.`);
 
 		pending = 'activate the original link';
-		await browser.interact(() => browser.activate(matches[0], { timeout: timeout() }, page));
-		steps = 1;
-		evidence.push(`Activated “${journey.label}”.`);
-		pending = 'confirm the expected destination';
-		await page.waitForURL(journey.destination, { waitUntil: 'domcontentloaded', timeout: timeout() });
+		// Observe only this click's main document. A refused beacon cannot prove
+		// a visit, and a matching error page must never earn a pass.
+		let document;
+		page.on('response', response => {
+			const request = response.request();
+			if (request.isNavigationRequest() && response.frame() === page.mainFrame()) {
+				document = { method: request.method(), status: response.status(), url: response.url() };
+			}
+		});
+		const blockedBefore = browser.blockedNavigations(page);
+		const writes = browser.blocked(page).write_blocked;
+		await browser.interact(async () => {
+			await browser.activate(matches[0], { timeout: timeout(), noWaitAfter: true }, page);
+			steps = 1;
+			evidence.push(`Activated “${journey.label}”.`);
+			pending = 'confirm the expected destination';
+			await page.waitForURL(url => url.href !== journey.source, { waitUntil: 'commit', timeout: timeout(15000) });
+		});
+		const blocked = () => browser.blockedNavigations(page) !== blockedBefore;
+		const verifiedDocument = () => document?.method === 'GET' && document.status >= 200
+			&& document.status < 300 && document.url === journey.destination;
+		if (blocked() || page.url() !== journey.destination) return gap('Navigation was blocked or reached another destination.');
+		if (document && !verifiedDocument()) return gap('The destination did not return a successful GET (HTTP ' + document.status + ').');
+		await page.waitForLoadState('domcontentloaded', { timeout: timeout(3500) }).catch(error => {
+			if (error.name !== 'TimeoutError') throw error;
+		});
 		evidence.push(`Arrived at ${expectedPath}.`);
 		if (ended() || page.url() !== journey.destination) return gap('The run or page changed before the destination heading could be verified.');
 
@@ -100,6 +123,9 @@ export async function followObservedJourney({ browser, profile, journey, deadlin
 		await visibleHeading.scrollIntoViewIfNeeded({ timeout: timeout(2000) });
 		const screenshot = await page.screenshot({ type: 'jpeg', quality: 60, timeout: Math.min(2000, timeout()) }).catch(() => undefined);
 		const artifactId = screenshot && await save(screenshot, 'Observed journey destination');
+		const refused = browser.blocked(page).write_blocked - writes;
+		if (blocked() || ((document || refused) && !verifiedDocument())) return gap('A blocked request or changed document prevented verification.');
+		if (refused) evidence.push('Blocked background writes: ' + refused + '. Verified a fresh destination GET.');
 		if (!artifactId || ended() || page.url() !== journey.destination || !await visibleHeading.isVisible()) {
 			return gap('The matching destination and heading could not be saved with a stable evidence image.');
 		}
@@ -111,6 +137,6 @@ export async function followObservedJourney({ browser, profile, journey, deadlin
 		return gap(ended() ? `The run ended before QASE could ${pending}.`
 			: `QASE could not ${pending}${error?.name === 'TimeoutError' ? ' within the time limit' : ''}.`);
 	} finally {
-		await page?.close().catch(() => {});
+		await isolated?.close().catch(() => {});
 	}
 }

@@ -72,16 +72,21 @@ export function graphAdapter({ pages, state }) {
 }
 
 /** Runs the planned suites `parallel` at a time. Returns [{ id, label, targets, tested, evidence, candidates, error }]. */
-export async function runSuites(plan, ctx, { parallel = 3, onStart = () => {}, onDone = () => {} } = {}) {
+export async function runSuites(plan, ctx, { parallel = 3, workerContexts = [], workerReady = [], onStart = () => {}, onDone = () => {} } = {}) {
 	const results = [];
 	const queue = [...plan];
-	const worker = async () => {
+	const worker = async context => {
 		while (queue.length) {
 			const suite = queue.shift();
-			if (Date.now() >= ctx.deadline) { results.push({ ...suite, tested: 0, evidence: [], candidates: [], skipped: 'The run time limit was reached first.' }); continue; }
+			if (Date.now() >= context.deadline) {
+				const skipped = { ...suite, tested: 0, evidence: [], candidates: [], skipped: 'The run time limit was reached first.' };
+				results.push(skipped);
+				onDone(skipped);
+				continue;
+			}
 			onStart(suite);
 			try {
-				const result = await EXECUTORS[suite.id](ctx, { id: `suite:${suite.id}`, unit: suite.id, targets: suite.targets }, { auditPage });
+				const result = await EXECUTORS[suite.id](context, { id: `suite:${suite.id}`, unit: suite.id, targets: suite.targets }, { auditPage });
 				const done = { ...suite, tested: result.tested ?? 0, evidence: result.evidence ?? [], candidates: result.candidates ?? [], inconclusive: result.inconclusive };
 				results.push(done);
 				onDone(done);
@@ -92,7 +97,10 @@ export async function runSuites(plan, ctx, { parallel = 3, onStart = () => {}, o
 			}
 		}
 	};
-	await Promise.all(Array.from({ length: Math.max(1, parallel) }, worker));
+	await Promise.all(Array.from({ length: Math.max(1, parallel) }, async (_, index) => {
+		await workerReady[index];
+		return worker(workerContexts[index] ?? ctx);
+	}));
 	return results;
 }
 

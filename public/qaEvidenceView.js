@@ -856,6 +856,11 @@ function present(root, session, evidence, { api, live, error, retry, onFinding, 
 				: `${calls} ${calls === 1 ? 'call' : 'calls'}${model?.failures ? `, ${model.failures} failed` : ''}`;
 			list.append(create('li', '', `${label} ${model?.model ?? ''}: ${usage}`));
 		}
+		const screenshotReview = session.report?.qaEngine?.coverage?.screenshotReview;
+		if (screenshotReview) {
+			const { planned, captured, verified, outsideSample } = screenshotReview;
+			list.append(create('li', '', `Screenshot heading review · ${planned} planned page views, ${captured} captured, ${verified} verified.${outsideSample ? ` ${outsideSample} page views were outside the screenshot sample.` : ''}`));
+		}
 		card.append(list);
 		workspace.append(card);
 	}

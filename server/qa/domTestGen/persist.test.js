@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { testStateDir } from '../../../scripts/test-state-dir.mjs';
 import assert from 'node:assert/strict';
 import { persistGeneratedCases, generateAndPersistForRun, PERSIST_VERSION } from './persist.js';
 import { createDomTestGenerationService } from './service.js';
@@ -56,7 +57,7 @@ function recordFixture(overrides = {}) {
 }
 
 function memoryService() {
-	const backend = createLocalTestCaseBackend({ stateDir: `/tmp/qase-persist-test-${Date.now()}-${Math.random().toString(36).slice(2)}` });
+	const backend = createLocalTestCaseBackend({ stateDir: testStateDir() });
 	return createTestCaseService(backend, {});
 }
 

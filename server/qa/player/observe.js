@@ -7,7 +7,7 @@
  * replay to tell whether the page changed since the last run.
  */
 import { createHash } from 'node:crypto';
-import { normalizeUrl } from '../crawl.js';
+import { routeUrl } from './discovery.js';
 
 /** Runs in the page. Kept self-contained: Playwright serialises it. */
 function readPage() {
@@ -129,7 +129,7 @@ export async function observePage(page, { log, inScope, origin }) {
 	const external = [];
 	const seen = new Set();
 	for (const link of raw.links) {
-		const url = normalizeUrl(link.href, raw.url);
+		const url = routeUrl(link.href, raw.url);
 		if (!url || seen.has(url)) continue;
 		seen.add(url);
 		(inScope(url) ? internal : external).push({ ...link, url });

@@ -16,12 +16,13 @@
  * QASE QA run, so findings, the PDF, the Full review and the UI all work as before.
  */
 import { CLIP_CLAIM, OVERLAP_CLAIM } from '../visualRules.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import { redact, secretScopeTag } from '../../secrets.js';
 import { createArtifactStore } from '../../artifactStore.js';
 import { checkRuntimeIdentity } from '../../runRuntime.js';
-import { createQaBrowser, primaryProfile, VIEWPORTS } from '../browser.js';
+import { createQaBrowser, primaryProfile, VIEWPORTS, openInteractionPage } from '../browser.js';
+import { measurePerformance } from '../executors.js';
 import { contextOptionsFor } from '../../deviceProfiles.js';
 import { candidate, severityRank } from '../findings.js';
 import { triage } from '../triage.js';
@@ -36,6 +37,8 @@ import { requestedWorkflow, workflowInstructions, savesData } from '../workflow.
 import { journeyHeading, observeJourneyOutcome, playerJourneyRequest } from './workflowEvidence.js';
 import { createPlayerModels, playerModelSettings } from './models.js';
 import { captureReview, reviewScreenshots, visionChallenge } from './screenshotReview.js';
+import { prioritizeLinks, routePath, routeUrl } from './discovery.js';
+import { caseTools, inspectCases } from './cases.js';
 import { observePage, describeFeatures, templateGroup } from './observe.js';
 import { chooseTools, prioritizeSignInPages } from './decide.js';
 import { observedJourneys, followObservedJourney } from './observedJourneys.js';
@@ -47,6 +50,8 @@ import { runAssistedCases } from './assistedCases.js';
 import { clearBlockers } from './blockers.js';
 import { PAGE_TOOLS, SITE_TOOLS, selectedMedia } from './tools.js';
 import { playerLaunchScope } from './launchPlan.js';
+import { createPlayerLinkReader } from './linkReader.js';
+import { rememberInteractionStart } from './interactionStart.js';
 import { playerCompanionLayout } from '../../../public/qaPlayerPlanView.js';
 import { createReplayStore, settingsKey } from './replay.js';
 import { offlineFallout, polishFindings, compareWithPrevious, identityOf } from './polish.js';
@@ -70,7 +75,7 @@ const STAGES = [
 // Tools that change the page (clicks, typing) run last, after everything that only reads it.
 // A page with the same layout as two fully tested siblings: the audit only.
 const LIGHT_TOOLS = ['page_audit'];
-const TOOL_ORDER = ['page_audit', 'media', 'ui_walk', 'navigation', 'idle_dom', 'reduced_motion', 'forms', 'hover_menus', 'interactions'];
+const TOOL_ORDER = ['page_audit', 'media', 'ui_walk', 'navigation', 'idle_dom', 'reduced_motion', 'forms', 'hover_menus', 'interactions', 'case_boundaries', 'case_filter'];
 const SKIP_LINK = /\/(log-?out|sign-?out|logoff|delete|remove|unsubscribe|cancel)(\/|$|\?)|[?&](logout|delete|action=delete)/i;
 const ASSET = /\.(pdf|zip|png|jpe?g|gif|svg|webp|avif|ico|mp4|mp3|webm|docx?|xlsx?|pptx?|csv|dmg|exe|apk|xml|json|txt|rss|atom|ics|gz|css|js|map|woff2?)(\?|$)/i;
 const DEFAULT_FIX = {
@@ -81,7 +86,7 @@ const DEFAULT_FIX = {
 	functional: 'Reproduce with the steps, fix the cause, and add a regression test.'
 };
 
-const TOOL_LABEL = Object.fromEntries([...PAGE_TOOLS, selectedMedia, ...SITE_TOOLS].map(tool => [tool.id, tool.label]));
+const TOOL_LABEL = Object.fromEntries([...PAGE_TOOLS, ...caseTools, selectedMedia, ...SITE_TOOLS].map(tool => [tool.id, tool.label]));
 /** Checks that measure overlap from the page's boxes, not from a picture. */
 const MEASURED_OVERLAP = /^page\.(text_overlap|text_obscured|control_obscured|text_clipped|text_overflow_box|horizontal_overflow)$/;
 const MEASURED_CLIP = /^(page\.(text_clipped|text_overflow_box|horizontal_overflow)|motion\.opens_offscreen)$/;
@@ -93,7 +98,7 @@ function withinLimit(promise, ms) {
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-const pathOf = url => { try { const u = new URL(url); return `${u.pathname}${u.search}` || '/'; } catch { return url; } };
+const pathOf = url => { try { const u = new URL(url); return u.hash ? routePath(url) : u.pathname + u.search; } catch { return url; } };
 const positive = (value, fallback, max) => { const n = Math.round(Number(value)); return Number.isFinite(n) && n > 0 ? Math.min(n, max) : fallback; };
 
 export function pageStartBudget(budgetMs, { suites, maxPages }, startedPages, viewCount = 1) {
@@ -210,7 +215,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		options.maxPages = launchPlan.maxPages;
 		options.suites = launchPlan.suiteIds.length > 0;
 	}
-	const pageTools = launchPlan ? PAGE_TOOLS.filter(tool => launchPlan.pageTools.includes(tool.id)) : PAGE_TOOLS;
+	const pageTools = launchPlan ? [...PAGE_TOOLS, ...caseTools].filter(tool => launchPlan.pageTools.includes(tool.id)) : PAGE_TOOLS;
 	const siteTools = launchPlan ? SITE_TOOLS.filter(tool => launchPlan.siteTools.includes(tool.id)) : SITE_TOOLS;
 	const pilot = pilotCaseFor(session.testCaseSnapshot);
 	const plannerMode = env.QASE_PLAYER_PLANNER;
@@ -272,8 +277,8 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		];
 		try { await runStore.commit(session, 'todos', { todos: session.todos }); } catch { /* best effort */ }
 	};
-	const stage = async (id, status, detail) => {
-		state.phase = id;
+	const stage = async (id, status, detail, background = false) => {
+		if (!background) state.phase = id;
 		state.phases[id] = { ...state.phases[id], status, ...(detail ? { detail } : {}), ...(status === 'running' ? { startedAt: Date.now() } : { endedAt: Date.now() }) };
 		await syncTodos();
 		await persist({ checkpoint: status !== 'running' });
@@ -292,8 +297,12 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	let planning;
 	const outageNotes = [];
 	const shots = [];
+	let plannedScreenshotViews = 0;
+	let outsideScreenshotSample = 0;
 	let challenge;
 	const { execution: models, beginFinalReview, vision } = createPlayerModels({ sessionId: session.id, phase: () => state.phase, trace: modelCalls,
+		ownerJourney: !pilot && Boolean(playerJourneyRequest(requestedWorkflow(session), session.testCaseSnapshot?.expected).goal),
+		navigationRemaining: () => pageTools.some(tool => tool.id === 'navigation') ? Math.max(0, options.maxPages - state.coverage.pages) : 0,
 		settings, state: state.models, fetchImpl: modelFetch, onUsage: entry => usage.push(entry), log: line => console.warn(`[qa-player] ${line}`),
 		onOutage: ({ role, down, error }) => {
 			const name = role === 'jev' ? 'JEV' : 'The reasoning model';
@@ -323,6 +332,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	const allLinks = new Map();
 	const candidates = state.candidates;
 	const pageReviews = new Map();
+	const performanceObservations = new Map();
 	const blocked = { writes: 0, offsite: 0, samples: [] };
 	const noteBlocked = event => {
 		if (event.kind === 'write_blocked') {
@@ -332,6 +342,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	};
 	const browsers = new Map(); // engine id → QaBrowser
 	const laneBrowsers = []; // the extra browsers of the parallel lanes
+	const publicBrowserRun = () => !state.allowWrites && !session.qaAuth?.authorized && !state.signedIn && !state.loginWall && !replay.enabled;
 	// Live preview: one lane streams at a time (the page that started last); its frames go to the app.
 	const preview = { lane: 0, running: new Map() };
 	const previewFrames = laneIndex => frame => {
@@ -399,6 +410,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		state.coverage.engine = [...browsers.values()].map(instance => `${instance.engine} ${instance.version}`).join(', ');
 		state.views = active.map(view => ({ key: view.key, label: view.label, engine: view.engine, viewport: view.profile.viewport }));
 		const fetchGuarded = primaryBrowser.guardedFetch(fetchImpl);
+		const publicLinkReader = createPlayerLinkReader(fetchGuarded, { signal });
 		if (visualRequested) {
 			if (!vision) limitation('open', `Screenshot interpretation is unavailable. JEV Decisions uses text inputs only. ${models.screenshotReviewReason} Browser measurements and screenshot evidence are still collected.`, settings.reasoner.enabled && settings.reasoner.vision);
 			else if (!session.qaAuth?.authorized) challenge = await visionChallenge(primaryBrowser, views[0].profile).catch(() => undefined);
@@ -479,6 +491,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			else for (const instance of lane.values()) await instance.close?.().catch(() => {});
 		}
 		laneOf = laneIndex => lanes[laneIndex]?.get(views[0].engine);
+		state.executionLanes = lanes.length;
 		const syncLaneSignIn = async () => {
 			const signedInState = primaryBrowser.signedInState?.();
 			for (const lane of lanes.slice(1)) {
@@ -495,15 +508,24 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			state.pages.push(pageRecord);
 			void syncTodos().then(() => persist()); // the page shows as running right away
 			const openView = async view => {
-				let openedPage;
-				try {
+				const evidence = [];
+				const launch = async budget => {
 					const { page, log } = await view.browser.openPage(view.profile);
-					openedPage = page;
-					const response = await view.browser.goto(page, url, log, { quietMs: 1500 });
-					return { ...view, page, log, status: response?.status?.() ?? log.mainResponse?.status };
+					try {
+						const response = await view.browser.goto(page, url, log, { quietMs: 1500, ...budget });
+						return { ...view, page, log, status: response?.status?.() ?? log.mainResponse?.status };
+					} catch (error) {
+						await page.close().catch(() => {});
+						throw error;
+					}
+				};
+				try {
+					return await (!state.signedIn && !session.qaAuth?.authorized && !state.allowWrites && !state.loginWall
+						? openInteractionPage(launch, deadline(), stopped, evidence) : launch({}));
 				} catch (error) {
-					await openedPage?.close().catch(() => {});
 					return { ...view, error: String(error?.message ?? error).split('\n')[0].slice(0, 200) };
+				} finally {
+					if (evidence.length) (pageRecord.openEvidence ??= []).push(...evidence.map(line => `${view.label} · ${line}`));
 				}
 			};
 			// Only defer secondary views when template sampling could omit them.
@@ -544,7 +566,20 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				if (notes.length) pageRecord.popups = [...new Set(notes)].slice(0, 6);
 				const stillBlocked = cleared.find(item => item.blocked)?.blocked;
 				if (stillBlocked) (blockedBy[stillBlocked] ??= []).push(pathOf(url)); // one note per pop-up, at the end
-				const obs = await observePage(primary.page, { log: primary.log, inScope: primary.browser.inScope, origin });
+				// Secondary views contribute links only. Keep the primary page authoritative for actions and the planner.
+				const observed = await Promise.all(ready.map(async (view, index) => {
+					if (view !== primary && (cleared[index].blocked || view.page.url() !== primary.page.url() || !(view.status >= 200 && view.status < 300))) return;
+					const observation = observePage(view.page, { log: view.log, inScope: view.browser.inScope, origin });
+					return view === primary ? observation : observation.catch(() => undefined);
+				}));
+				const obs = observed[ready.indexOf(primary)];
+				const discovered = new Map();
+				for (const view of [obs, ...observed]) {
+					if (!view || view.url !== obs.url || (view !== obs && view.features.passwordFields)) continue;
+					for (const link of view.internal) if (!discovered.get(link.url)?.visible) discovered.set(link.url, link);
+				}
+				const links = prioritizeLinks([...discovered.values()], focus);
+				if (observed.length > 1) obs.fingerprint = createHash('sha256').update(JSON.stringify(observed.map(view => view?.fingerprint))).digest('hex');
 				pageRecord.title = obs.title;
 				pageRecord.status = obs.status;
 				pageRecord.features = describeFeatures(obs.features);
@@ -573,7 +608,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					// Only this page's slot waits for the answer; other pages keep testing.
 					await askForAccount().catch(error => limitation('signin', `The sign-in question failed: ${String(error?.message ?? error).slice(0, 120)}`));
 				}
-				if (url === session.targetUrl && obs.url === url && obs.status === 200) entryLinks = obs.internal;
+				if (url === session.targetUrl && obs.url === url && obs.status === 200) entryLinks = prioritizeLinks(obs.internal, focus);
 				if (launchPlan && obs.caseFeatures?.length && primary.browser.inScope(obs.url)
 					&& new URL(obs.url).origin === origin && !replay.enabled) {
 					observations.push({
@@ -582,7 +617,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 						blocked: Boolean(stillBlocked), features: obs.caseFeatures
 					});
 				}
-				for (const link of [...obs.internal, ...obs.external]) {
+				for (const link of [...links, ...obs.external]) {
 					const entry = allLinks.get(link.url) ?? { text: link.label, pages: [] };
 					if (entry.pages.length < 3) entry.pages.push(url);
 					allLinks.set(link.url, entry);
@@ -599,11 +634,11 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					state.coverage.replayed = (state.coverage.replayed ?? 0) + 1;
 					for (const [key, value] of Object.entries(stored.coverage ?? {})) state.coverage[key] = (state.coverage[key] ?? 0) + (Number(value) || 0);
 					for (const link of stored.links) enqueue(link);
-					for (const link of obs.internal) enqueue(link.url);
+					for (const link of links) enqueue(link.url);
 					pageRecord.state = 'passed';
 					return;
 				}
-				for (const link of obs.internal) enqueue(link.url);
+				for (const link of links) enqueue(link.url);
 				// An error response is not a page to audit: the browser's "401 Not authorized" or a server's
 				// 404 page has no title, language or viewport tag, and reporting those would be noise.
 				// A page behind HTTP sign-in is protected, not broken; a broken link is reported by the link
@@ -646,9 +681,13 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 						steps: [`Open ${url}`], data: { key: String(obs.status) } }));
 				}
 				const errorPage = obs.status >= 500;
-				if (vision && challenge && !stopped() && !errorPage && !state.signedIn && !session.qaAuth?.authorized && !state.loginWall) {
+				if (vision && visualRequested && !errorPage && !pageRecord.login && !state.signedIn && !session.qaAuth?.authorized && !state.loginWall) {
 					const index = state.pages.indexOf(pageRecord);
-					if (index < options.visualPages) {
+					if (index >= options.visualPages) outsideScreenshotSample += views.length;
+					else {
+						plannedScreenshotViews += views.length;
+					}
+					if (index < options.visualPages && challenge && !stopped()) {
 						const captures = await Promise.all(ready.map(async view => {
 							if (view.status >= 400 || view.page.url() !== primary.page.url()) return;
 							const record = view === primary ? pageRecord : { auth: pageRecord.auth, login: pageRecord.login };
@@ -660,7 +699,18 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 						shots.push(...captures.filter(Boolean));
 					}
 				}
-				const context = { views: ready, primary, models, signedIn: state.signedIn, uiWalkDone: uiWalk.barren >= 3 };
+				const allowLocalCases = launchPlan?.profile === 'site-audit' && !pilot && !session.testCaseSnapshot
+					&& !state.allowWrites && !state.signedIn && !session.qaAuth?.authorized && !state.loginWall
+					&& !stillBlocked && !pageRecord.login && obs.status === 200 && obs.url === url && !obs.caseFeatures?.length
+					&& new URL(url).origin === origin && primary.key === active[0].key && !lightOf && !replay.enabled;
+				if (allowLocalCases && pageTools.some(tool => caseTools.includes(tool))) {
+					const inventory = await primary.page.evaluate(inspectCases).catch(() => undefined);
+					if (inventory) {
+						if (launchPlan.checks.includes('forms')) obs.features.case_boundaries = inventory.fields.length;
+						if (launchPlan.checks.includes('search')) obs.features.case_filter = inventory.filter;
+					}
+				}
+				const context = { allowLocalCases, views: ready, primary, models, signedIn: state.signedIn, uiWalkDone: uiWalk.barren >= 3 };
 				const choice = errorPage
 					? { run: [], skipped: [], by: 'error page' }
 					: lightOf
@@ -685,6 +735,18 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				const pageEnds = Date.now() + options.pageLimitMs;
 				const publicReadOnly = !state.allowWrites && !state.signedIn && !session.qaAuth?.authorized && !state.loginWall
 					&& pageRecord.auth === 'public' && !pageRecord.login && !errorPage;
+				if (publicReadOnly && !replay.enabled && options.suites && (!launchPlan || launchPlan.suiteIds.includes('performance'))
+					&& state.pages.indexOf(pageRecord) < 4 && primary.key === activeViews[0].key && primary.page.url() === url) {
+					const measurement = await withinLimit(measurePerformance(primary.page), 5000).catch(() => undefined);
+					if (measurement) performanceObservations.set(url, measurement);
+				}
+				const interactionStarts = new Map();
+				if (publicReadOnly && tools.some(tool => tool.id === 'interactions')) {
+					await Promise.all(ready.map(async view => {
+						const start = await rememberInteractionStart(view.page);
+						if (start) interactionStarts.set(view.key, start);
+					}));
+				}
 				const runTool = async tool => {
 					if (stopped()) return;
 					await progress(`${pathOf(url)}: ${tool.label}`);
@@ -694,14 +756,15 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					try {
 						const result = await Promise.race([
 							tool.run({ url, obs, views: ready, primary, browser: primaryBrowser, models, save, signal, fetchImpl: fetchGuarded, deadline: Math.min(deadline(), toolStarted + limitMs), signedIn: state.signedIn,
-								publicReadOnly, ...shared }),
+								publicReadOnly, interactionStarts, linkReader: publicReadOnly ? publicLinkReader : undefined, ...shared }),
 							new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('timed out'), { timedOut: true })), limitMs); })
 						]);
 						for (const item of result.candidates ?? []) found.push(item);
 						pageRecord.tools.push(tool.id);
 						(pageRecord.toolEvidence ??= {})[tool.id] = { tested: result.tested ?? 0,
 							evidence: tool.id === 'interactions' ? result.evidence ?? [] : (result.evidence ?? []).slice(0, 12),
-								...(tool.id === 'media' ? { observed: result.observed } : {}),
+							...(tool.id === 'media' ? { observed: result.observed } : {}),
+							...(result.cases ? { cases: result.cases } : {}),
 							...(result.auditedViews ? { auditedViews: result.auditedViews } : {}),
 							...(result.inconclusive ? { inconclusive: result.inconclusive } : {}) };
 						if (tool.id === 'page_audit') {
@@ -714,7 +777,13 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 						(pageRecord.toolMs ??= {})[tool.id] = Date.now() - toolStarted;
 						if (tool.id === 'forms') pageCoverage.forms += result.tested ?? 0;
 						if (tool.id === 'interactions') pageCoverage.interactions += result.tested ?? 0;
-						if (tool.id === 'hover_menus') pageCoverage.hoverMenus += result.tested ?? 0;
+						if (tool.id === 'hover_menus') {
+							pageCoverage.hoverMenus += result.tested ?? 0;
+							if (result.tested) {
+								await interactionStarts.get(primary.key)?.dispose().catch(() => {});
+								interactionStarts.delete(primary.key);
+							}
+						}
 						if (tool.id === 'ui_walk') {
 							uiWalk.barren = result.screens ? 0 : uiWalk.barren + 1;
 							if (uiWalk.barren === 3 && !uiWalk.noted) { uiWalk.noted = true; state.uiWalkStopped = 'Clicking through buttons found no screen without a link on 3 pages in a row, so it stopped; the site\'s links reach its pages.'; }
@@ -733,6 +802,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				const alongside = Promise.all(tools.filter(independent).map(runTool));
 				for (const tool of tools.filter(item => !independent(item))) await runTool(tool);
 				await alongside;
+				await Promise.allSettled([...interactionStarts.values()].map(start => start.dispose()));
 				// Findings under a pop-up that could not be closed are not trusted.
 				const kept = stillBlocked ? found.filter(item => !['functional', 'navigation', 'forms'].includes(item.category)) : found;
 				candidates.push(...kept);
@@ -755,7 +825,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 					templates.set(group, entry);
 				}
 				for (const [key, value] of Object.entries(pageCoverage)) state.coverage[key] = (state.coverage[key] ?? 0) + value;
-				await replay.remember(host, obs.url, { fingerprint: obs.fingerprint, settings: replaySettings, candidates: kept, tools: pageRecord.tools, links: obs.internal.map(link => link.url), coverage: pageCoverage });
+				await replay.remember(host, obs.url, { fingerprint: obs.fingerprint, settings: replaySettings, candidates: kept, tools: pageRecord.tools, links: links.map(link => link.url), coverage: pageCoverage });
 			} finally {
 				pageRecord.endedAt = Date.now();
 				// Closing the page's tabs also ends any check still waiting on them.
@@ -795,7 +865,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		await drain();
 		const notReached = queue.splice(0);
 		if (notReached.length) {
-			const paths = notReached.slice(0, 6).map(url => new URL(url).pathname).join(', ');
+			const paths = notReached.slice(0, 6).map(routePath).join(', ');
 			const text = `${stopped() ? 'Run stopped' : 'Page execution time limit reached'} before checking ${paths}${notReached.length > 6 ? ' and other queued pages' : ''}.`;
 			limitation('pages', text, true);
 		}
@@ -840,56 +910,74 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			...(workflow.goal ? [{ ...workflow, owner: true }] : []),
 			...(!state.allowWrites && (!launchPlan || launchPlan.discoverJourneys) ? observedJourneys({ source: session.targetUrl, links: entryLinks, pages: state.pages, limit: options.journeys }) : [])
 		];
+		// With a full, freshly audited public page inventory, a journey cannot
+		// admit another page into the plan. Begin the independent suites on the
+		// other existing lanes while the primary lane completes its journey.
+		const overlapSuites = options.suites && publicBrowserRun() && loaded && !stopped()
+			&& lanes.length > 1 && journeys.length > 0 && !savesData(workflow.goal ?? '')
+			&& state.pages.length === options.maxPages && !unopened && !notReached.length;
+		let releaseSuitePrimary;
+		const primaryReady = overlapSuites ? new Promise(resolve => { releaseSuitePrimary = resolve; }) : undefined;
+		const earlySuites = overlapSuites ? executeSuiteStage(primaryReady).catch(error => ({ error })) : undefined;
 		state.journeys = [];
-		if (!journeys.length && !pilot) state.phases.journey = { status: 'skipped', detail: 'No requested journey or verified link suitable for a read-only journey' };
-		else if (journeys.length && loaded && !stopped()) {
-			await stage('journey', 'running');
-			for (const [index, journey] of journeys.entries()) {
-				const record = { id: `journey-${index}`, goal: journey.goal, owner: Boolean(journey.owner), steps: 0 };
-				state.journeys.push(record);
-				if (stopped() || Date.now() >= deadline()) {
-					record.outcome = 'not_executed';
-					record.reason = 'The run ended before this journey could start.';
-					limitation('journey', `“${journey.goal}” was not run. ${record.reason}`, true);
-					continue;
-				}
-				const saveJourney = (bytes, label) => save(bytes, label, record.id);
-				if (!journey.owner) {
-					const outcome = await followObservedJourney({ browser: primaryBrowser, profile: views[0].profile, journey, deadline: deadline(), stopped, save: saveJourney });
+		try {
+			if (!journeys.length && !pilot) state.phases.journey = { status: 'skipped', detail: 'No requested journey or verified link suitable for a read-only journey' };
+			else if (journeys.length && loaded && !stopped()) {
+				await stage('journey', 'running');
+				for (const [index, journey] of journeys.entries()) {
+					const record = { id: `journey-${index}`, goal: journey.goal, owner: Boolean(journey.owner), steps: 0 };
+					state.journeys.push(record);
+					if (stopped() || Date.now() >= deadline()) {
+						record.outcome = 'not_executed';
+						record.reason = 'The run ended before this journey could start.';
+						limitation('journey', `“${journey.goal}” was not run. ${record.reason}`, true);
+						continue;
+					}
+					const saveJourney = (bytes, label) => save(bytes, label, record.id);
+					if (!journey.owner) {
+						const outcome = await followObservedJourney({ browser: primaryBrowser, profile: views[0].profile, journey, deadline: deadline(), stopped, save: saveJourney });
+						Object.assign(record, outcome);
+						state.coverage.exploration += record.steps;
+						if (outcome.outcome !== 'passed') limitation('journey', `Observed link journey: ${outcome.reason}`, true);
+						continue;
+					}
+					const countWrites = () => overlapSuites ? primaryBrowser.blocked().write_blocked : blocked.writes;
+					const writesBefore = countWrites();
+					const saving = savesData(journey.goal);
+					const heading = journeyHeading(journey.expected);
+					const stopAfterAction = heading && !saving ? async (page, fromUrl) => page.url() !== fromUrl && primaryBrowser.inScope(page.url())
+						&& await page.getByRole('heading', { name: heading, exact: true }).filter({ visible: true }).count().catch(() => 0) > 0 : undefined;
+					const startUrl = state.signedInUrl ?? session.targetUrl;
+					const trail = [];
+					let finalUrl;
+					const journeyMs = 6 * 60_000;
+					const result = await withinLimit(explore({ browser: primaryBrowser, profile: views[0].profile, startUrl, models, knownIssues: candidates.map(item => item.title).slice(0, 40), maxSteps: 30, deadline: Math.min(deadline(), Date.now() + journeyMs), signal,
+						blockedWrites: countWrites, save, signedIn: Boolean(state.signedIn), pages: state.pages.map(page => pathOf(page.url)), goal: [workflowInstructions(journey.goal, { allowWrites: state.allowWrites === true }), journey.expected].filter(Boolean).join(' '), focus: journey.goal, stopAfterAction,
+						onStep: step => { finalUrl = step.url; trail.push(String(step.line ?? step.name)); void progress(`Journey ${index + 1}: ${String(step.line ?? step.name).slice(0, 120)}`); } }), journeyMs + 60_000)
+						.catch(error => ({ candidates: [], summary: { steps: trail.length, trail: [...trail], error: error?.timedOut ? 'the journey did not finish in time and was stopped' : String(error?.message ?? error) } }));
+					for (const item of result.candidates ?? []) candidates.push({ ...item, journey: record.id });
+					for (const url of result.summary.visited ?? []) enqueueLate.add(url);
+					record.steps = result.summary.steps ?? 0;
+					const outcome = await observeJourneyOutcome({
+						expected: journey.expected,
+						saving, finalUrl, steps: record.steps, blockedWrites: countWrites() - writesBefore, deadline: deadline(),
+						allowWrites: state.allowWrites === true, browser: primaryBrowser, profile: views[0].profile, save: saveJourney, signal
+					}).catch(() => ({ evidence: [], outcome: 'inconclusive', reason: 'The browser could not verify the final page.' }));
 					Object.assign(record, outcome);
-					state.coverage.exploration += record.steps;
-					if (outcome.outcome !== 'passed') limitation('journey', `Observed link journey: ${outcome.reason}`, true);
-					continue;
+					record.evidence = [`${record.steps} step(s) executed, ${result.summary.jevDecisions ?? 0} JEV decisions.`, ...trail.slice(-6), ...outcome.evidence];
+					if (outcome.reason) limitation('journey', `Your journey "${journey.goal}": ${outcome.reason}`, true);
+					state.coverage.exploration = (state.coverage.exploration ?? 0) + record.steps;
 				}
-				const writesBefore = blocked.writes;
-				const saving = savesData(journey.goal);
-				const heading = journeyHeading(journey.expected);
-				const stopAfterAction = heading && !saving ? async (page, fromUrl) => page.url() !== fromUrl && primaryBrowser.inScope(page.url())
-					&& await page.getByRole('heading', { name: heading, exact: true }).filter({ visible: true }).count().catch(() => 0) > 0 : undefined;
-				const startUrl = state.signedInUrl ?? session.targetUrl;
-				const trail = [];
-				let finalUrl;
-				const journeyMs = 6 * 60_000;
-				const result = await withinLimit(explore({ browser: primaryBrowser, profile: views[0].profile, startUrl, models, knownIssues: candidates.map(item => item.title).slice(0, 40), maxSteps: 30, deadline: Math.min(deadline(), Date.now() + journeyMs), signal,
-					blockedWrites: () => blocked.writes, save, signedIn: Boolean(state.signedIn), pages: state.pages.map(page => pathOf(page.url)), goal: [workflowInstructions(journey.goal, { allowWrites: state.allowWrites === true }), journey.expected].filter(Boolean).join(' '), focus: journey.goal, stopAfterAction,
-					onStep: step => { finalUrl = step.url; trail.push(String(step.line ?? step.name)); void progress(`Journey ${index + 1}: ${String(step.line ?? step.name).slice(0, 120)}`); } }), journeyMs + 60_000)
-					.catch(error => ({ candidates: [], summary: { steps: trail.length, trail: [...trail], error: error?.timedOut ? 'the journey did not finish in time and was stopped' : String(error?.message ?? error) } }));
-				for (const item of result.candidates ?? []) candidates.push({ ...item, journey: record.id });
-				for (const url of result.summary.visited ?? []) enqueueLate.add(url);
-				record.steps = result.summary.steps ?? 0;
-				const outcome = await observeJourneyOutcome({
-					expected: journey.expected,
-					saving, finalUrl, steps: record.steps, blockedWrites: blocked.writes - writesBefore, deadline: deadline(),
-					allowWrites: state.allowWrites === true, browser: primaryBrowser, profile: views[0].profile, save: saveJourney, signal
-				}).catch(() => ({ evidence: [], outcome: 'inconclusive', reason: 'The browser could not verify the final page.' }));
-				Object.assign(record, outcome);
-				record.evidence = [`${record.steps} step(s) executed, ${result.summary.jevDecisions ?? 0} JEV decisions.`, ...trail.slice(-6), ...outcome.evidence];
-				if (outcome.reason) limitation('journey', `Your journey "${journey.goal}": ${outcome.reason}`, true);
-				state.coverage.exploration = (state.coverage.exploration ?? 0) + record.steps;
+				state.journey = state.journeys.find(item => item.owner); // kept for older views
+				const done = state.journeys.filter(item => item.outcome === 'passed').length;
+				await stage('journey', 'done', `${done} of ${plural(state.journeys.length, 'journey')} completed`);
 			}
-			state.journey = state.journeys.find(item => item.owner); // kept for older views
-			const done = state.journeys.filter(item => item.outcome === 'passed').length;
-			await stage('journey', 'done', `${done} of ${plural(state.journeys.length, 'journey')} completed`);
+		} finally {
+			releaseSuitePrimary?.();
+			if (earlySuites) {
+				const result = await earlySuites;
+				if (result?.error) throw result.error;
+			}
 		}
 		// Screens journeys reached that the page loop never saw get the full page tests too.
 		const late = [...enqueueLate].filter(url => primaryBrowser.inScope(url) && !queued.has(url));
@@ -900,22 +988,23 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		// A shared layout cannot establish the behaviour of an unopened route.
 		if (overflow.size) {
 			const missing = [...overflow];
-			limitation('pages', `The ${options.maxPages}-page plan excluded ${plural(missing.length, 'additional page')}: ${missing.slice(0, 30).map(url => new URL(url).pathname).join(', ')}${missing.length > 30 ? ', and other pages' : ''}.`, true);
+			limitation('pages', `The ${options.maxPages}-page plan excluded ${plural(missing.length, 'additional page')}: ${missing.slice(0, 30).map(routePath).join(', ')}${missing.length > 30 ? ', and other pages' : ''}.`, true);
 		}
 		// Journey discovery can add new routes after the initial crawl.
 		if (queue.length) {
-			limitation('pages', `The page time limit left ${plural(queue.length, 'journey-discovered page')} unchecked: ${queue.slice(0, 30).map(url => new URL(url).pathname).join(', ')}.`, true);
+			limitation('pages', `The page time limit left ${plural(queue.length, 'journey-discovered page')} unchecked: ${queue.slice(0, 30).map(routePath).join(', ')}.`, true);
 		}
 		state.unvisitedPages = [...new Map([
-			...notReached.map(url => [url, { path: new URL(url).pathname, reason: 'time limit' }]),
-			...queue.map(url => [url, { path: new URL(url).pathname, reason: 'time limit' }]),
-			...[...overflow].map(url => [url, { path: new URL(url).pathname, reason: 'page limit' }])
+			...notReached.map(url => [url, { path: routePath(url), reason: 'time limit' }]),
+			...queue.map(url => [url, { path: routePath(url), reason: 'time limit' }]),
+			...[...overflow].map(url => [url, { path: routePath(url), reason: 'page limit' }])
 		]).values()];
 
 		// ── Specialised suites (executors.js), aimed at the pages where they mean something ──
 		if (!options.suites) state.phases.suites = { status: 'skipped', detail: launchPlan ? 'No additional suites in the saved scope' : 'Turned off (QASE_PLAYER_SUITES=false)' };
-		else if (loaded && !stopped()) {
-			await stage('suites', 'running');
+		else if (!earlySuites && loaded && !stopped()) await executeSuiteStage();
+		async function executeSuiteStage(primaryReady) {
+			await stage('suites', 'running', undefined, Boolean(primaryReady));
 			let suitesStopped = false;
 			const suitePlan = planSuites({ pages: state.pages, signedIn: Boolean(state.signedIn), signedInUrl: state.signedInUrl, start: session.targetUrl, manifest: Boolean(state.manifest) })
 				.filter(suite => !launchPlan || launchPlan.suiteIds.includes(suite.id));
@@ -927,28 +1016,33 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 				const again = await signIn({ browser: primaryBrowser, profile: views[0].profile, session, candidates: [session.qaAuth?.loginUrl, session.targetUrl].filter(Boolean) }).catch(() => ({ ok: false }));
 				return Boolean(again.ok);
 			};
-			const suiteContext = {
-				browser: primaryBrowser, profile: views[0].profile, fetchImpl: fetchGuarded, deadline: Math.min(deadline() + 120_000, Date.now() + 6 * 60_000), save,
-				functionalSearchOnly: Boolean(launchPlan),
+			const suiteDeadline = Math.min(deadline() + 120_000, Date.now() + 6 * 60_000);
+			const makeSuiteContext = browser => ({
+				browser, profile: views[0].profile, fetchImpl: fetchGuarded, deadline: suiteDeadline, save,
+				functionalSearchOnly: Boolean(launchPlan), performanceObservations: publicBrowserRun() ? performanceObservations : undefined,
 				open: async (url, opts = {}) => {
-					const opened = await primaryBrowser.openPage(opts.profile ?? views[0].profile, { anonymous: opts.anonymous, colorScheme: opts.colorScheme, reducedMotion: opts.reducedMotion, isolated: opts.isolated });
+					const opened = await browser.openPage(opts.profile ?? views[0].profile, { anonymous: opts.anonymous, colorScheme: opts.colorScheme, reducedMotion: opts.reducedMotion, isolated: opts.isolated });
 					if (url && url !== 'about:blank') {
-						await primaryBrowser.goto(opened.page, url, opened.log, opts.quietMs ? { quietMs: opts.quietMs } : undefined).catch(() => {});
+						await browser.goto(opened.page, url, opened.log, opts.quietMs ? { quietMs: opts.quietMs } : undefined).catch(() => {});
 						await clearBlockers(opened.page).catch(() => {});
 					}
 					return opened;
 				},
 				model: graphAdapter({ pages: () => state.pages, state }), signedIn: Boolean(state.signedIn), isSignInPage, isLoginUrl: url => /login|signin|sign-in|auth/i.test(String(url)),
 				origin, targetUrl: session.targetUrl, start: session.targetUrl, signedInUrl: state.signedInUrl, reauthenticate
-			};
+			});
+			const suiteContext = makeSuiteContext(primaryBrowser);
+			const suiteWorkers = publicBrowserRun() ? lanes.map(lane => makeSuiteContext(lane.get(views[0].engine))) : [];
 			state.suites = suitePlan.map(suite => ({ id: suite.id, label: suite.label, targets: suite.targets, state: 'pending' }));
 			await persist();
 			const results = storedSuites ? storedSuites.suites.map(item => ({ ...item, candidates: (item.candidates ?? []).map(candidate => ({ ...candidate, id: randomUUID() })), replayed: true })) : await withinLimit(runSuites(suitePlan, suiteContext, {
-				parallel: Math.min(3, options.parallel + 1),
+				parallel: suiteWorkers.length > 1 ? Math.min(suiteWorkers.length, suitePlan.length) : Math.min(3, options.parallel + 1),
+				workerContexts: suiteWorkers,
+				workerReady: primaryReady ? [primaryReady] : [],
 				onStart: suite => { const entry = state.suites.find(item => item.id === suite.id); if (entry) entry.state = 'running'; void progress(`Suite: ${suite.label}`); },
 				onDone: result => {
 					const entry = state.suites.find(item => item.id === result.id);
-					if (entry) Object.assign(entry, { state: result.error ? 'error' : result.inconclusive && !result.tested ? 'inconclusive' : result.candidates.some(item => ['critical', 'high'].includes(item.severity)) ? 'failed' : 'passed', tested: result.tested, evidence: result.evidence.slice(0, 6), reason: result.error ?? result.inconclusive ?? result.skipped, findings: result.candidates.length });
+					if (entry) Object.assign(entry, { state: result.skipped ? 'not_executed' : result.error ? 'error' : result.inconclusive && !result.tested ? 'inconclusive' : result.candidates.some(item => ['critical', 'high'].includes(item.severity)) ? 'failed' : 'passed', tested: result.tested, evidence: result.evidence.slice(0, 6), reason: result.error ?? result.inconclusive ?? result.skipped, findings: result.candidates.length });
 					for (const item of result.candidates) candidates.push({ ...item, suite: result.id });
 					void persist();
 				}
@@ -973,7 +1067,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			for (const result of results.filter(item => item.error)) limitation('suites', `${result.label}: the suite failed (${result.error}).`);
 			for (const result of results.filter(item => item.skipped)) limitation('suites', `${result.label}: not run because the run time limit was reached.`, true);
 			state.coverage.suites = results.filter(item => !item.error && !item.skipped).length;
-			await stage('suites', 'done', storedSuites ? `${plural(results.length, 'suite')} reused: the site is unchanged` : `${state.coverage.suites} of ${plural(results.length, 'suite')} run on the key pages`);
+			await stage('suites', 'done', storedSuites ? `${plural(results.length, 'suite')} reused: the site is unchanged` : `${state.coverage.suites} of ${plural(results.length, 'suite')} run on the key pages`, Boolean(primaryReady));
 		}
 
 		// ── Site-wide tools ──────────────────────────────────────────────────
@@ -982,12 +1076,14 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			const pages = state.pages.map(page => page.url);
 			await Promise.all(siteTools.map(async tool => {
 				try {
-					const result = await withinLimit(tool.run({ targetUrl: session.targetUrl, origin, mainResponse, cookies, pages, allLinks, fetchImpl: fetchGuarded, deadline: Date.now() + 120_000 }), 180_000);
+					const result = await withinLimit(tool.run({ targetUrl: session.targetUrl, origin, mainResponse, cookies, pages, allLinks,
+						fetchImpl: fetchGuarded, deadline: Math.min(deadline(), Date.now() + 120_000), signal,
+						linkReader: !state.signedIn && !session.qaAuth?.authorized && !state.loginWall ? publicLinkReader : undefined }), 180_000);
 					for (const item of result.candidates) siteWide.add(item.fingerprint);
 					candidates.push(...result.candidates);
 					if (tool.id === 'links') {
 						state.coverage.linksChecked = result.tested;
-						state.siteLinks = { evidence: result.evidence, state: result.candidates.length ? 'failed'
+						state.siteLinks = { evidence: result.evidence, records: result.records, state: result.candidates.length ? 'failed'
 							: result.verified && !result.inconclusive ? 'passed' : 'inconclusive', reason: result.inconclusive };
 					} else state.coverage.securityChecks += result.tested ?? 0;
 				} catch (error) { limitation('site', `${tool.label} failed: ${String(error?.message ?? error).slice(0, 160)}`); }
@@ -1075,12 +1171,12 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		if (state.signedIn || session.qaAuth?.authorized || state.loginWall) {
 			limitation('triage', 'Screenshot interpretation is restricted to public runs. No account screenshots were sent.', true);
 		} else {
-			imageReview = reviewScreenshots({ vision, challenge, shots, signal, stopped, deadline: () => reviewDeadline, coverage: state.coverage, limitation })
-				.catch(() => limitation('triage', 'Screenshot interpretation is incomplete. The image review was interrupted.', true));
-			const expectedShots = state.pages.length * (state.views?.length ?? 0);
-			if (shots.length && shots.length < expectedShots) {
-				limitation('triage', `Screenshot interpretation is incomplete. Captured ${shots.length} of ${expectedShots} page and viewport combinations.`, true);
+			if (plannedScreenshotViews > shots.length) {
+				limitation('triage', `Screenshot interpretation is incomplete. Captured ${shots.length} of ${plannedScreenshotViews} planned page views.`, true);
 			}
+			if (!challenge && plannedScreenshotViews) limitation('triage', 'Screenshot interpretation is incomplete. The browser could not capture the test image.', true);
+			if (shots.length) imageReview = reviewScreenshots({ vision, challenge, shots, signal, stopped, deadline: () => reviewDeadline, coverage: state.coverage, limitation })
+				.catch(() => limitation('triage', 'Screenshot interpretation is incomplete. The image review was interrupted.', true));
 		}
 	}
 	let result;
@@ -1094,6 +1190,14 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		result = { findings: candidates.filter(item => item.source === 'detector' && item.confidence >= 0.7), dismissed: [], stats: { candidates: candidates.length, verifiedBy: [] } };
 		limitation('triage', 'Verification failed; findings were selected by detector confidence only.');
 		await stage('triage', 'failed', 'Detector confidence used');
+	}
+	if (vision && visualRequested && !state.signedIn && !session.qaAuth?.authorized && !state.loginWall) {
+		state.coverage.screenshotReview = {
+			planned: plannedScreenshotViews,
+			captured: shots.length,
+			verified: shots.filter(shot => shot.record.screenshotReview?.verified).length,
+			outsideSample: outsideScreenshotSample
+		};
 	}
 	shots.length = 0;
 	// Do not freeze provisional detector failures into the final plan before
@@ -1143,16 +1247,16 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			limitation('pages', row.title + ': ' + row.reason, true);
 		}
 		const refined = await refineWithReasoner({ models: reviewModels, target: session.targetUrl, findings: result.findings, checks: plan.scenarios, coverage: state.coverage, limitations: state.limitations, signal: AbortSignal.timeout(150_000) }).catch(() => ({}));
-		if (!refined.summary) note('The final reasoning summary was unavailable. The report was generated from the recorded checks and findings.');
+		if (!refined.summary && !refined.recommendations?.length && !refined.fixes?.size) note('The final reasoning summary was unavailable. The report was generated from the recorded checks and findings.');
 		const published = [];
 		// Each finding belongs to the page steps it was found on; the rest to the site-wide step.
-		const pageIndex = new Map(state.pages.map((page, index) => [page.url.split('#')[0], `page-${index}`]));
+		const pageIndex = new Map(state.pages.map((page, index) => [routeUrl(page.url) ?? page.url, `page-${index}`]));
 		const stepsFor = item => {
 			if (item.journey) return [item.journey];
 			if (item.suite) return [`suite-${item.suite}`];
 			if (item.source === 'workflow' || item.detector === 'workflow') return [state.journeys?.find(journey => journey.owner)?.id ?? 'journey'];
 			if (siteWide.has(item.fingerprint) || item.category === 'security' && /header|cookie|cors|https|transport|security\.txt|exposed/i.test(`${item.detector} ${item.title}`) && !item.url?.includes('?')) return ['site'];
-			const ids = [...new Set([item.url, ...(item.urls ?? [])].map(url => pageIndex.get(String(url ?? '').split('#')[0])).filter(Boolean))];
+			const ids = [...new Set([item.url, ...(item.urls ?? [])].map(url => pageIndex.get(routeUrl(url))).filter(Boolean))];
 			return ids.length ? ids : ['site'];
 		};
 		for (const [index, item] of result.findings.entries()) {
@@ -1228,6 +1332,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 			report.summary = 'Optional cases: ' + outcomes.join(', ') + '. ' + report.summary;
 			if (state.optionalCases.some(item => item.state === 'failed')) report.verdict = 'fail';
 		}
+		report.engine.parallelLanes = state.executionLanes;
 		session.report = report;
 		state.status = 'done';
 		await stage('publish', 'done', `${published.length} findings, verdict ${report.verdict}`);
@@ -1405,6 +1510,7 @@ export function publicPlayerState(session) {
 		priority: index, origin: 'crawl', revision: 0, findings: page.findings ?? 0, candidates: page.candidates ?? page.findings ?? 0, startedAt: page.startedAt, endedAt: page.endedAt
 	}));
 	for (const [index, scenario] of scenarios.entries()) {
+		if (pages[index].openEvidence?.length) scenario.evidence.push(...redact(session.id, pages[index].openEvidence));
 		const review = pages[index].screenshotReview;
 		if (review) scenario.evidence.push(redact(session.id, review.evidence));
 		for (const view of pages[index].secondaryReviews ?? []) {
@@ -1415,6 +1521,7 @@ export function publicPlayerState(session) {
 			scenario.evidence.push(redact(session.id, view.label + ' · ' + secondary.evidence));
 		}
 		scenario.evidence.push(...(scenario.toolEvidence?.page_audit?.evidence ?? []));
+		for (const tool of caseTools) scenario.evidence.push(...(scenario.toolEvidence?.[tool.id]?.evidence ?? []));
 	}
 	for (const view of state.signedInJourney?.views ?? []) {
 		scenarios.push({ id: view.id, unit: 'signed_in_view', title: view.label, state: view.state === 'queued' ? 'pending' : view.state,
@@ -1438,6 +1545,7 @@ export function publicPlayerState(session) {
 		state: state.phases.site.status === 'running' ? 'running' : state.siteLinks?.state ?? 'inconclusive',
 		tested: state.coverage?.linksChecked ?? 0,
 		reason: state.siteLinks?.reason ?? state.phases.site.detail, evidence: state.siteLinks?.evidence ?? [],
+		linkRecords: state.siteLinks?.records,
 		priority: scenarios.length, origin: 'crawl', revision: 0, findings: 0, candidates: 0 });
 	const plan = { revisions: [], scenarios };
 	return {

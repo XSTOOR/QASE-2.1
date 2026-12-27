@@ -10,10 +10,69 @@ import { createReplayStore, settingsKey } from './replay.js';
 import { resolveViews, publicPlayerState, finalizePageReview, pageStartBudget } from './engine.js';
 import { describeFeatures } from './observe.js';
 import { PAGE_TOOLS } from './tools.js';
+import { runSuites } from './suites.js';
+import { EXECUTORS } from '../executors.js';
 import { qaEngineFor, validateQaViews } from '../index.js';
 
 const obs = (features = {}, extra = {}) => ({ url: 'https://shop.test/', title: 'Shop', headings: ['Shop'], internal: [], external: [], forms: [], api: [], features: { forms: 0, inputs: 0, navigation: 0, links: 0, disclosures: 0, dialogs: 0, menus: 0, carousels: 0, search: 0, passwordFields: 0, media: 0, animated: false, queryParams: 0, apiCalls: 0, ...features }, ...extra });
 const ctx = { views: [{ profile: { hasTouch: false } }], primary: { profile: { hasTouch: false } }, models: { visionAvailable: () => false }, signedIn: false };
+
+test('public suite workers retain every target and use their own browser context', async () => {
+	const visits = [];
+	const worker = name => ({ deadline: Infinity, profile: { name },
+		open: async () => ({ page: { addInitScript: async () => {}, waitForTimeout: async () => {}, evaluate: async () => [], close: async () => {} }, log: {} }),
+		browser: { goto: async (_page, url) => { visits.push([name, url]); } } });
+	const plan = [{ id: 'permissions', label: 'First', targets: ['https://shop.test/a'] },
+		{ id: 'permissions', label: 'Second', targets: ['https://shop.test/b'] }];
+	const results = await runSuites(plan, worker('primary'), { parallel: 2, workerContexts: [worker('lane A'), worker('lane B')] });
+	assert.deepEqual(visits.sort(), [['lane A', 'https://shop.test/a'], ['lane B', 'https://shop.test/b']]);
+	assert.deepEqual(results.map(result => result.tested), [1, 1]);
+	assert.ok(results.every(result => !result.error));
+});
+
+test('a suite worker starts on a free lane while the primary lane is reserved', async () => {
+	let release;
+	const ready = new Promise(resolve => { release = resolve; });
+	const visits = [];
+	const primary = { deadline: Infinity, open: async () => assert.fail('Reserved primary lane must not open a suite page') };
+	const free = { deadline: Infinity, profile: { name: 'desktop' },
+		open: async () => ({ page: { addInitScript: async () => {}, waitForTimeout: async () => {}, evaluate: async () => [], close: async () => {} }, log: {} }),
+		browser: { goto: async (_page, url) => { visits.push(url); release(); } } };
+	const target = 'https://shop.test/a';
+	const results = await runSuites([{ id: 'permissions', label: 'Permission', targets: [target] }], primary,
+		{ parallel: 2, workerContexts: [primary, free], workerReady: [ready] });
+	assert.deepEqual(visits, [target]);
+	assert.equal(results[0].tested, 1);
+});
+
+test('a suite that exhausts the available time still publishes its unexecuted outcome', async () => {
+	const observed = [];
+	const results = await runSuites([{ id: 'permissions', label: 'Permission', targets: ['https://shop.test/a'] }],
+		{ deadline: 0, open: async () => assert.fail('Expired suite must not open a page') }, { onDone: result => observed.push(result) });
+	assert.deepEqual(observed, results);
+	assert.equal(results[0].tested, 0);
+	assert.ok(results[0].skipped);
+});
+
+test('fresh performance measurements avoid an extra document load and retain all findings and cache probes', async () => {
+	const url = 'https://shop.test/page';
+	const data = { ttfb: 1800, docEncoded: 70000, docDecoded: 70000, blocking: 5,
+		resources: Array.from({ length: 6 }, (_, i) => ({ name: `https://shop.test/script${i}.js`, type: 'script', encoded: 100, decoded: 200 })),
+		images: [{ src: 'https://shop.test/image.jpg', natural: 2000, shown: 300 }] };
+	const requests = [];
+	let opened = 0;
+	const context = { deadline: Infinity, origin: 'https://shop.test', profile: { name: 'desktop' },
+		open: async () => { opened++; return { page: { evaluate: async () => data, close: async () => {} }, log: {} }; },
+		fetchImpl: async (asset, init) => { assert.equal(init.method, 'HEAD'); requests.push(asset); return new Response(); } };
+	const scenario = { targets: [url] };
+	const baseline = await EXECUTORS.performance(context, scenario);
+	const fresh = await EXECUTORS.performance({ ...context, performanceObservations: new Map([[url, data]]) }, scenario);
+	assert.equal(opened, 1);
+	assert.equal(fresh.tested, 1);
+	assert.deepEqual(fresh.candidates.map(item => item.detector), baseline.candidates.map(item => item.detector));
+	assert.deepEqual(requests.slice(6), requests.slice(0, 6));
+	assert.match(fresh.evidence[0], /fresh primary document/);
+});
 
 test('last page at 191.581 seconds can start with suites off and a bounded reserve', () => {
 	const options = { suites: false, maxPages: 3 };

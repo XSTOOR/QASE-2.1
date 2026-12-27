@@ -297,6 +297,18 @@ The QA player defaults to `z-ai/glm-5.2` for final review and reporting. JEV mak
 
 When the separate screenshot reviewer is configured, the player first checks that it can read a random number and background color. Only then does it send masked viewport images and heading close-ups for final review. The reviewer uses the existing gateway key and shares the reasoning call and token limits. Account runs, login walls and password forms are excluded. Only enable this for approved public content. Form masking cannot remove sensitive information displayed elsewhere on the page.
 
+Results lists planned, captured and verified screenshot page views. The sample uses public pages in the first `QASE_PLAYER_VISION_PAGES` page slots (default 3). Additional fresh public page views appear outside the screenshot sample. A missed capture or unverified heading within the sample remains a coverage gap. If a text finding review reaches its response limit, the player discards that reply and preserves the reserved final report call.
+
+For the player, optional JEV tool selection yields calls to the remaining navigation checks and reserves a portion of the action budget for an explicit owner journey. Applicable tools still run under their deterministic prerequisites when optional selection calls cannot run. The configured total and triage reserve remain hard limits. A 30-page live audit can be configured for 94 calls (up to 30 page selections, 30 navigation reviews, 30 journey actions and four triage calls). Actual usage depends on observed controls and destinations.
+
+Site-wide link results retain one outcome per discovered destination, including blocked, unverified and unscheduled links. A timed-out HEAD uses the existing retry slot for GET; an unresolved link remains a coverage gap.
+
+Public page openings can retry once before the document commits, within the original 30-second navigation budget. A committed page that misses DOM readiness remains a gap. The retry is recorded in page evidence.
+
+For a public player run with replay disabled, the performance suite can use the same live primary-page measurements captured before interactive checks, with a fresh page open if no matching measurement exists. Caching-header probes still run for every planned asset. Independent suites use available browser lanes; when the complete page inventory has reached its cap, a public read-only journey can overlap suites on the other lanes. Checks that miss the deadline remain explicitly unexecuted.
+
+On a Windows host where the approved operating-system trust store verifies a public link that Node's bundled trust store rejects, start the local application using `node --use-system-ca scripts/start-local.mjs` (with the usual `--env-file` option if needed). Node must support the flag. Certificate verification remains enabled. The original audit keeps its recorded outcome; a fresh request is required to establish verification.
+
 The reviewer reads the heading in both images and checks visibility. QASE independently locates the close-up by matching text edges in the viewport, then compares its position and size with the browser measurement in CSS pixels. A missing, ambiguous or displaced match requires manual review. The two images must also agree with the browser text. A successful check covers the heading only.
 
 Up to three image pairs run concurrently with finding verification. Each image request allows 2,304 response tokens. Truncation, a timeout or an unusable reply affects that page and leaves later pages eligible within the remaining budget. QASE reserves one shared call for the final report and waits for both reviews before publishing.
@@ -312,6 +324,14 @@ the selected checks. Link destinations can be requested during navigation
 without being added to the page-audit count. Both profiles show the crawl
 limit before launch. The server saves the selected checks, views, page limit
 and eligible suites with the run. Plan and Results display the saved scope.
+
+For public, read-only runs, the player can start interaction checks on an
+already-open document if it still matches the captured starting state. A
+changed document takes the normal reload path. Restores between control
+actions still run where required. Menu and footer checks share destination
+responses during the current run, and the site link check can reuse a
+successful response. A timed-out read gets one retry if time remains.
+Unresolved destinations stay visible as incomplete coverage.
 
 - `npm test` includes `server/qa/*.test.js`: model layer, triage, report,
   fix prompts, crawl rules, browser safety, and end-to-end engine runs against

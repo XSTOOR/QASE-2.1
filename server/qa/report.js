@@ -106,7 +106,7 @@ export function checkedSummary(checks, findings, coverage, limitations = []) {
 
 /** Optional: let the reasoner write the summary and sharpen fix guidance. */
 export async function refineWithReasoner({ models, target, findings, checks, coverage, limitations = [], signal }) {
-	if (!models.reasonerAvailable() || (!findings.length && !checks?.length)) return {};
+	if (!models.reasonerAvailable('report') || (!findings.length && !checks?.length)) return {};
 	const recorded = checks?.some(c => c.navigation?.controls?.length);
 	const results = {};
 	const failures = checks?.filter(check => check.state === 'failed').length;

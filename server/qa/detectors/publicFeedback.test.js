@@ -57,6 +57,19 @@ for (const mode of ['applied', 'attribute only', 'paint only', 'wrong control', 
 	} else assert.ok(r.timingGap);
 });
 
+test('a type-less standalone public theme control is verified on each route, including an initially unmarked theme', async t => {
+	const { run, actions } = await setup(t, () => `<body style="color:white;background:black">
+		<button id="toggle" aria-label="Toggle theme">Switch</button>
+		<script>toggle.onclick = () => {document.documentElement.classList.add('light');document.body.style='color:black;background:white';};</script>`);
+	for (const route of ['/legal/terms', '/legal/privacy']) {
+		const result = await run(route);
+		assert.equal(result.tested, 1);
+		assert.equal(result.timingGap, undefined);
+		assert.match(result.timings.join(' '), /default to light/);
+	}
+	assert.equal(actions.length, 2);
+});
+
 function dialog({ slow = false, label = 'Details', form = false } = {}) {
 	return `<meta name="viewport" content="width=device-width"><style>
 		@keyframes opening {from{opacity:.1}to{opacity:1}} #panel { animation:opening 700ms linear }

@@ -14,6 +14,7 @@
  *      generationSource filters.
  */
 import test from 'node:test';
+import { testStateDir } from '../scripts/test-state-dir.mjs';
 import assert from 'node:assert/strict';
 import express from 'express';
 import { createTestCaseRoutes } from './testCaseApi.js';
@@ -22,7 +23,7 @@ import { createTestCaseService, createLocalTestCaseBackend } from './testCaseSer
 const SESSION_ID = '99999999-8888-7777-6666-555555555555';
 
 function buildServices() {
-	const backend = createLocalTestCaseBackend({ stateDir: `/tmp/qase-p13-4-test-${Date.now()}-${Math.floor(Math.random() * 1e6)}` });
+	const backend = createLocalTestCaseBackend({ stateDir: testStateDir() });
 	return { testCases: createTestCaseService(backend, { environments: null, tenantContext: null }) };
 }
 

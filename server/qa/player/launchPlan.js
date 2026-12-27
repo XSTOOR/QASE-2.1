@@ -20,6 +20,10 @@ export function playerLaunchScope(profile, { maxPages, suites, selectedTests, sc
 	if (layout) pageTools.push('idle_dom', 'reduced_motion');
 	if (has('forms')) pageTools.push('forms');
 	if (has('media')) pageTools.push('media');
+	if (profile === 'site-audit') {
+		if (has('forms')) pageTools.push('case_boundaries');
+		if (has('search')) pageTools.push('case_filter');
+	}
 
 	const suiteIds = [];
 	if (suites) {

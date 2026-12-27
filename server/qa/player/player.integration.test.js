@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { runPlayer } from './engine.js';
+import { createPlayerLaunchPlan, runPlayer } from './engine.js';
+import { playerModelSettings } from './models.js';
 import { createReplayStore } from './replay.js';
 import { startQaLab } from '../fixtureSite.js';
 import { qaModelSettings } from '../models.js';
@@ -33,7 +34,7 @@ const json = body => new Response(JSON.stringify(body), { status: 200, headers: 
 
 /** JEV answers each eligible tool question; the reasoner handles verification and reporting. */
 function simulatedModels({ toolProbability = 0.9 } = {}) {
-	const seen = { jev: 0, toolQuestions: 0, navQuestions: 0, plan: 0, layout: 0, report: 0, vision: 0 };
+	const seen = { jev: 0, ranking: 0, toolQuestions: 0, navQuestions: 0, plan: 0, layout: 0, report: 0, vision: 0 };
 	const fetchImpl = async (url, init) => {
 		const body = JSON.parse(init.body);
 		if (String(url).includes('/decisions')) {
@@ -55,6 +56,7 @@ function simulatedModels({ toolProbability = 0.9 } = {}) {
 			return json({ choices: [{ message: { content: match ? '{"digit":"?","background":"?"}' : '{}' } }], usage });
 		}
 		const system = String(typeof first === 'string' ? first : '');
+		if (system.includes('Rank optional QA cases')) seen.ranking++;
 		if (system.includes('planning an automated test run')) seen.plan++;
 		if (system.includes('comparing screenshots')) { seen.layout++; return json({ choices: [{ message: { content: '{"issues":[]}' } }], usage }); }
 		if (system.includes('conclusion of a website QA report')) { seen.report++; return json({ choices: [{ message: { content: JSON.stringify({ summary: 'Simulated executive summary.', recommendations: [], fixes: [] }) } }], usage }); }
@@ -262,6 +264,54 @@ test('player: selected layouts are measured and pages omitted by the cap appear 
 	} finally { server.close(); }
 });
 
+test('player: screenshot Results use the sampled page views and publish after a response limit', { timeout: 150_000 }, async t => {
+	const { createServer } = await import('node:http');
+	const fixture = createServer((request, response) => {
+		const pathname = new URL(request.url, 'http://fixture').pathname;
+		if (!['/', '/about', '/no-heading'].includes(pathname)) return response.writeHead(404).end();
+		response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+		response.end(`<!doctype html><html><meta name="viewport" content="width=device-width">
+			<title>Screenshot fixture</title><style>@media (max-width: 600px) { h1 { display: none } }</style>
+			<main>${pathname === '/no-heading' ? '<p>Text without a heading</p>' : '<h1>Screenshot witness</h1>'}
+			${pathname === '/' ? '<a href="/about">About</a>' : ''}</main></html>`);
+	});
+	await new Promise(resolve => fixture.listen(0, '127.0.0.1', resolve));
+	t.after(() => new Promise(resolve => { fixture.close(resolve); fixture.closeAllConnections(); }));
+	const base = `http://127.0.0.1:${fixture.address().port}`;
+	const env = { ...ENV, QASE_PLAYER_MAX_PAGES: '2', QASE_PLAYER_VISION_PAGES: '1', QASE_PLAYER_JOURNEYS: '0', QASE_PLAYER_PARALLEL: '1' };
+	const settings = playerModelSettings({ QASE_API_KEY: 'test-key', QASE_QA_JEV: 'false', QASE_PLAYER_VISION_MODEL: 'fixture-vision', QASE_QA_REASONER_CALLS: '3' });
+	const recommendation = 'Review the recorded browser results.';
+	const modelFetch = async (_url, init) => {
+		const request = JSON.parse(init.body);
+		const prompt = request.messages[0].content;
+		const findingReview = typeof prompt === 'string' && prompt.includes('You triage automated QA results');
+		const content = Array.isArray(prompt) || findingReview ? '{}' : JSON.stringify({
+			recommendations: [recommendation]
+		});
+		return json({ choices: [{ finish_reason: findingReview ? 'length' : 'stop', message: { content } }] });
+	};
+	for (const [path, captured, outsideSample] of [['/', 1, 2], ['/no-heading', 0, 0]]) {
+		const { session, runStore, artifactStore } = harness(base + path, {
+			selectedTests: ['responsive'], scopeSelection: ['desktop-layout', 'mobile-layout', 'accessibility'],
+			qaViews: [{ engine: 'chromium', size: 'desktop' }, { engine: 'chromium', size: 'mobile' }], messages: []
+		});
+		session.hybrid = { launchPlan: createPlayerLaunchPlan(session, 'focused', env) };
+		await runPlayer({ session, runStore, artifactStore, record: {}, env, settings, modelFetch });
+		assert.equal(session.status, 'done');
+		assert.deepEqual(session.report.qaEngine.coverage.screenshotReview, { planned: 2, captured, verified: 0, outsideSample });
+		assert.ok(session.report.notCovered.includes(`Screenshot interpretation is incomplete. Captured ${captured} of 2 planned page views.`));
+		assert.equal(session.report.recommendations[0], recommendation);
+		assert.equal(session.report.coverageGaps, true);
+		assert.match(session.report.summary, /QASE audited \d+ pages? across 2 viewports and confirmed \d+ findings?\./);
+		assert.ok(session.hybrid.pages.every(page => page.toolEvidence.page_audit.auditedViews.length === 2));
+		assert.doesNotMatch(session.report.notes.join(' '), /final reasoning summary was unavailable/i);
+		assert.ok(session.report.engine.modelCalls.some(call => call.purpose === 'triage' && call.failure === 'Response limit reached'), JSON.stringify(session.report.engine.modelCalls));
+		assert.equal(session.report.engine.modelCalls.filter(call => call.purpose === 'report' && !call.failure).length, 1);
+		assert.equal(session.report.engine.modelCalls.filter(call => call.purpose === 'vision self-check').length, captured ? 1 : 0);
+		assert.equal(session.report.engine.modelCalls.filter(call => call.purpose === 'screenshot review').length, 0);
+	}
+});
+
 test('player: a check that hangs (a page that freezes when clicked) is stopped and noted; the run finishes', { timeout: 300_000 }, async () => {
 	const http = await import('node:http');
 	const page = (title, body) => `<!doctype html><html lang="en"><head><title>${title}</title><meta name="viewport" content="width=device-width"></head><body><main><h1>${title}</h1>${body}</main></body></html>`;
@@ -323,4 +373,56 @@ test('player: a server that refuses the browser (HTTP 403, no sign-in) is a bloc
 		assert.ok(members, JSON.stringify(site.session.hybrid.pages.map(item => item.url)));
 		assert.equal(members.auth, 'protected', 'a 403 sign-in page is protected, not refused');
 	} finally { server.close(); }
+});
+
+test('site audit discovers mobile routes without expanding a scoped search into forms', { timeout: 90000 }, async t => {
+	const { createServer } = await import('node:http');
+	const writes = [];
+	const server = createServer((req, res) => {
+		if (req.method !== 'GET') writes.push(req.method);
+		res.writeHead(200, { 'content-type': 'text/html' });
+		res.end(`<!doctype html><meta name="viewport" content="width=device-width"><title>Public store</title>
+			<h1>Catalog</h1><form><input type="number" min="3" max="7"></form>
+			<input type="search" oninput="filter(this.value)">
+			<p data-search-result>Maple</p><p data-search-result>Willow</p><span hidden>No matches</span>
+			<a href="#about">Local anchor</a><a href="/other">Other</a>
+			<script>
+				if (innerWidth < 700) document.body.insertAdjacentHTML('beforeend','<a href="#/offers">Special offers</a>');
+				function filter(term) {
+					const items = Array.from(document.querySelectorAll('p'));
+					for (const item of items) item.hidden = !item.textContent.toLowerCase().includes(term);
+					document.querySelector('span').hidden = items.some(item => !item.hidden);
+				}
+			</script>`);
+	});
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	t.after(() => { server.close(); server.closeAllConnections(); });
+	const url = 'http://127.0.0.1:' + server.address().port + '/';
+	const env = { ...ENV, QASE_PLAYER_PLANNER: 'assisted', QASE_PLAYER_MAX_PAGES: '2',
+		QASE_PLAYER_PARALLEL: '1', QASE_PLAYER_SUITES: 'false', QASE_PLAYER_JOURNEYS: '0' };
+	const { session, runStore, artifactStore } = harness(url, {
+		selectedTests: ['search'], messages: [{ role: 'user', text: 'Check special offers' }],
+		qaViews: [{ engine: 'chromium', size: 'desktop' }, { engine: 'chromium', size: 'mobile' }]
+	});
+	session.hybrid = { launchPlan: createPlayerLaunchPlan(session, 'site-audit', env) };
+	const models = simulatedModels();
+	await runPlayer({ session, runStore, artifactStore, record: {}, env, modelFetch: models.fetchImpl,
+		settings: qaModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'jev-key' }, {}) });
+	assert.equal(session.status, 'done', session.statusDetail);
+	const pages = session.report.qaEngine.plan.scenarios.filter(item => item.unit === 'page');
+	assert.deepEqual(pages.map(item => item.page), [url, url + '#/offers']);
+	for (const item of pages) {
+		assert.equal(item.toolEvidence?.case_filter?.tested, 3, JSON.stringify(item));
+		assert.deepEqual(item.toolEvidence.case_filter.cases.map(row => row.state), ['passed', 'passed', 'passed']);
+		assert.ok(item.evidence.some(line => line.includes('List restored')));
+		assert.ok(!item.toolEvidence.case_boundaries && !item.toolEvidence.forms);
+	}
+	const [coverage] = session.report.qaEngine.selectedCoverage;
+	assert.equal(coverage.status, 'Limited');
+	assert.equal(coverage.gap, true);
+	assert.deepEqual(coverage.checkIds, pages.map(item => item.id));
+	assert.match(pages[1].title, /#\/offers/);
+	assert.equal(session.hybrid.planning, undefined, 'no approved catalog features, so no planner proposal');
+	assert.equal(models.seen.ranking, 0);
+	assert.deepEqual(writes, []);
 });

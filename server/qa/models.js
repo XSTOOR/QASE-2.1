@@ -232,7 +232,7 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 		visionAvailable: () => reasonerAvailable() && settings.reasoner.vision && state.reasoner.visionOk !== false,
 
 		/** One chat completion: { message, text, toolCalls } or undefined. */
-		async chat(messages, { tools, maxTokens = 4096, temperature = 0.2, signal, purpose = 'chat', singleAttempt = false, requireComplete = false, callLimit = Infinity } = {}) {
+		async chat(messages, { tools, maxTokens = 4096, temperature = 0.2, signal, purpose = 'chat', singleAttempt = false, requireComplete = false, callLimit = Infinity, onResponseLimit } = {}) {
 			messages = withToday(messages, now());
 			// callLimit is the hard stage budget: a transient retry cannot spend
 			// the next stage's calls (b23a070 contract, dropped by the merge).
@@ -260,7 +260,10 @@ export function createQaModels({ settings = qaModelSettings(), state = {}, fetch
 					// Charge even an incomplete reply, but never extract a verdict
 					// from an interrupted completion or a provider refusal.
 					if (requireComplete && (choice?.message?.refusal || (choice?.finish_reason != null && choice.finish_reason !== 'stop'))) {
-						if (choice?.finish_reason === 'length') failure = 'Response limit reached';
+						if (choice?.finish_reason === 'length') {
+							failure = 'Response limit reached';
+							if (!choice.message?.refusal) onResponseLimit?.();
+						}
 						return undefined;
 					}
 					const message = choice?.message ?? {};

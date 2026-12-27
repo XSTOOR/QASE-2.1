@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DEFAULT_REASONER_MODEL, qaModelSettings } from '../models.js';
+import { candidate } from '../findings.js';
+import { refineWithReasoner } from '../report.js';
+import { triage } from '../triage.js';
 import { createPlayerModels, playerModelSettings } from './models.js';
 
 const settings = qaModelSettings({ QASE_API_KEY: 'fixture-key', JEV_API_KEY: 'fixture-key' }, {});
@@ -49,6 +52,64 @@ test('player model outages do not retry or give the reasoner execution access', 
 	assert.equal(await review.chat([]), undefined);
 	assert.deepEqual(trace.map(({ role, attempt, failure }) => [role, attempt, failure]),
 		[['jev', 1, 'HTTP 503'], ['reasoner', 1, 'HTTP 503']]);
+});
+
+test('page tool selection preserves navigation, owner journey and triage calls within the configured total', async () => {
+	const trace = [];
+	let stage = 'pages';
+	let remainingPages = 8;
+	const restricted = playerModelSettings({ QASE_API_KEY: 'fixture-key', QASE_QA_JEV_CALLS: '12', QASE_QA_JEV_TRIAGE_RESERVE: '2' });
+	const { execution, beginFinalReview } = createPlayerModels({ sessionId: 'player-budget', settings: restricted,
+		phase: () => stage, trace, ownerJourney: true, navigationRemaining: () => remainingPages,
+		fetchImpl: async () => Response.json({ answers: { test: { choice: 'run' } } }) });
+	for (let page = 0; page < 8; page++) {
+		assert.equal(execution.jevAvailable('tool selection'), false);
+		assert.equal(await execution.decide({}, question, { purpose: 'tool selection' }), undefined);
+		assert.equal((await execution.decide({}, question, { purpose: 'navigation match' })).test.choice, 'run');
+		remainingPages--;
+	}
+	assert.equal(execution.jevAvailable('navigation match'), false);
+	stage = 'journey';
+	for (let step = 0; step < 2; step++) assert.ok(await execution.decide({}, question, { purpose: 'action' }));
+	assert.equal(execution.jevActionsAvailable(), false);
+	stage = 'triage';
+	const review = beginFinalReview();
+	for (let call = 0; call < 2; call++) assert.ok(await review.decide({}, question));
+	assert.equal(review.jevAvailable(), false);
+	assert.equal(trace.length, 12);
+});
+
+test('a length-limited finding review cannot promote a candidate or consume the final report call', async () => {
+	const trace = [];
+	let stage = 'triage';
+	const restricted = playerModelSettings({ QASE_API_KEY: 'test-key', JEV_API_KEY: 'test-key', QASE_QA_REASONER_CALLS: '2' });
+	const { beginFinalReview } = createPlayerModels({ sessionId: 'player-response-limit', settings: restricted,
+		phase: () => stage, trace, fetchImpl: async (_url, init) => {
+			if (JSON.parse(init.body).questions) return Response.json({ answers: { g0: { noul: 0.6 }, s0: { score: 2 } } });
+			const content = stage === 'triage'
+				? '{"results":[{"index":0,"probability":1,"severity":"high"}]}'
+				: '{"summary":"The browser recorded the requested check.","recommendations":["Review the recorded navigation evidence."]}';
+			return Response.json({ choices: [{ finish_reason: stage === 'triage' ? 'length' : 'stop', message: { content } }] });
+		} });
+	const models = beginFinalReview();
+	const target = 'https://fixture.invalid/';
+	const coverage = { pages: 1, viewports: ['Desktop'] };
+	const result = await triage({ models, context: { target, ...coverage }, candidates: [candidate({
+		url: target, detector: 'fixture.uncertain', source: 'detector', category: 'functional', severity: 'medium',
+		title: 'Uncertain candidate', confidence: 0.6
+	})] });
+	assert.equal(result.findings.length, 0);
+	assert.equal(result.stats.escalated, 0);
+	assert.equal(models.reasonerAvailable(), false);
+	assert.equal(await models.chat([], { purpose: 'escalation' }), undefined);
+	stage = 'publish';
+	const refined = await refineWithReasoner({ models, target, findings: result.findings, coverage,
+		checks: [{ id: 'navigation', unit: 'navigation', state: 'passed' }] });
+	assert.equal(refined.summary, 'The browser recorded the requested check.');
+	assert.deepEqual(refined.recommendations, ['Review the recorded navigation evidence.']);
+	assert.deepEqual(trace.filter(call => call.role === 'reasoner').map(({ purpose, failure }) => [purpose, failure]), [
+		['escalation', 'Response limit reached'], ['report', undefined]
+	]);
 });
 
 test('the player keeps image inputs off both transports and can still use text review', async () => {

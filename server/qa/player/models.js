@@ -21,10 +21,11 @@ function containsImageInput(value) {
 
 // This boundary is shared by all player tools, including the legacy explorer.
 // Tool code cannot enable the reasoner. Only the player can open final review.
-export function createPlayerModels({ sessionId, phase, trace, ...options }) {
+export function createPlayerModels({ sessionId, phase, trace, navigationRemaining = () => 0, ownerJourney = false, ...options }) {
 	let finalReview = false;
 	let jevUnavailable = false;
 	let reasonerUnavailable = false;
+	let findingReviewExhausted = false;
 	function onCall(call) {
 		const started = performance.now();
 		const entry = { ...call, stage: phase() };
@@ -35,6 +36,8 @@ export function createPlayerModels({ sessionId, phase, trace, ...options }) {
 	}
 	const { settings = playerModelSettings() } = options;
 	const budget = settings.reasoner;
+	const actionBudget = Math.max(0, settings.jev.maxCalls - (settings.jev.triageReserve ?? 0));
+	const journeyReserve = ownerJourney ? Math.min(30, Math.max(1, Math.floor(actionBudget / 4))) : 0;
 	// The transports have separate failure circuits and usage records, but
 	// share one review budget. Leave a call for the final text report.
 	const remaining = other => ({
@@ -45,7 +48,7 @@ export function createPlayerModels({ sessionId, phase, trace, ...options }) {
 	const transport = createQaModels({
 		...options, onCall,
 		settings: { ...settings, reasoner: remaining(() => vision?.state.reasoner) },
-		reservedCalls: () => vision ? vision.state.reasoner.calls + Number(phase() === 'triage') : 0
+		reservedCalls: () => (vision?.state.reasoner.calls ?? 0) + Number(phase() === 'triage')
 	});
 	if (settings.visionModel && settings.visionModel !== budget.model && settings.visionModel !== settings.jev.model && budget.enabled && budget.vision) {
 		const reasoner = remaining(() => transport.state.reasoner);
@@ -59,15 +62,23 @@ export function createPlayerModels({ sessionId, phase, trace, ...options }) {
 		});
 		transport.state.vision = vision.state.reasoner;
 	}
-	const reasonerAvailable = () => finalReview && !reasonerUnavailable && transport.reasonerAvailable();
+	const reasonerAvailable = purpose => finalReview && !reasonerUnavailable
+		&& (!findingReviewExhausted || purpose === 'report') && transport.reasonerAvailable();
 	const screenshotReviewReason = transport.reasonerModel === PLAYER_REASONER_MODEL
 		? 'GLM-5.2 accepts text only.'
 		: 'Image input has not been verified for the configured reasoning model.';
 	function forPhase(review) {
-		const jevAvailable = () => !jevUnavailable && finalReview === review &&
-			(review ? transport.jevAvailable() : transport.jevActionsAvailable());
+		const jevAvailable = purpose => {
+			if (jevUnavailable || finalReview !== review) return false;
+			if (review) return transport.jevAvailable();
+			if (!transport.jevActionsAvailable()) return false;
+			const pages = phase() === 'pages';
+			const reserved = (pages || phase() === 'signin' || phase() === 'open' ? journeyReserve : 0)
+				+ (pages && purpose === 'tool selection' ? navigationRemaining() : 0);
+			return transport.state.jev.calls < actionBudget - reserved;
+		};
 		async function decide(context, questions, opts) {
-			if (!jevAvailable() || containsImageInput(context) || containsImageInput(questions)) return undefined;
+			if (!jevAvailable(opts?.purpose) || containsImageInput(context) || containsImageInput(questions)) return undefined;
 			const answers = await transport.decide(redact(sessionId, context), redact(sessionId, questions), {
 				...opts, singleAttempt: true, reserveForTriage: !review
 			});
@@ -80,16 +91,21 @@ export function createPlayerModels({ sessionId, phase, trace, ...options }) {
 		return {
 			...transport,
 			driver: 'jev',
-			reasonerAvailable: () => review && reasonerAvailable(),
+			reasonerAvailable: purpose => review && reasonerAvailable(purpose),
 			jevAvailable,
 			jevActionsAvailable: () => !review && jevAvailable(),
 			// Neither text transport receives images, even during final review.
 			visionAvailable: () => false,
 			screenshotReviewReason,
 			async chat(messages, opts) {
-				if (!review || !reasonerAvailable() || containsImageInput(messages)) return undefined;
-				const answer = await transport.chat(redact(sessionId, messages), { ...opts, singleAttempt: true, requireComplete: true });
-				if (!answer) reasonerUnavailable = true;
+				if (!review || !reasonerAvailable(opts?.purpose) || containsImageInput(messages)) return undefined;
+				let responseLimited = false;
+				const answer = await transport.chat(redact(sessionId, messages), {
+					...opts, singleAttempt: true, requireComplete: true,
+					onResponseLimit: () => { responseLimited = true; }
+				});
+				if (responseLimited && opts?.purpose !== 'report') findingReviewExhausted = true;
+				else if (!answer) reasonerUnavailable = true;
 				return answer;
 			},
 			decide

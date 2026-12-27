@@ -21,15 +21,16 @@ import { inspectMedia } from '../detectors/media.js';
 import { testInteractions, testHoverMenus, testReducedMotion } from '../detectors/interactions.js';
 import { testIdle } from '../detectors/dom.js';
 import { testForms } from '../detectors/forms.js';
+import { isClientRoute, routePath } from './discovery.js';
 import { checkLinks } from '../crawl.js';
+import { createPlayerLinkReader } from './linkReader.js';
+import { reuseInteractionStart } from './interactionStart.js';
 import { discoverViews, routeTemplate } from '../uiCrawl.js';
 import { dismissOverlays } from '../overlays.js';
 import { isSignInPage } from '../signin.js';
 
 const pathOf = url => { try { const u = new URL(url); return `${u.pathname}${u.search}` || '/'; } catch { return url; } };
 const empty = () => ({ candidates: [], tested: 0, evidence: [] });
-const textOf = html => String(html ?? '').replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-const tagText = (html, tag) => textOf((String(html).match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`, 'i')) ?? [])[1]).slice(0, 120);
 
 // ── Page tools ─────────────────────────────────────────────────────────────
 
@@ -75,48 +76,62 @@ const navigation = {
 	id: 'navigation', label: 'Menu and footer links (reach the right page)', scope: 'page', independent: true,
 	question: 'Does this page have a header, menu or footer whose links should be checked?',
 	applies: obs => obs.features.navigation > 0,
-	async run({ url, obs, fetchImpl, models, signal, checkedNav }) {
+	async run({ url, obs, fetchImpl, models, signal, checkedNav, deadline = Infinity, linkReader }) {
 		const targets = [];
+		const clientRoutes = [];
 		for (const link of obs.internal) {
 			if (link.region === 'body' || !link.label || targets.length >= 20) continue;
 			const key = `${link.label}|${link.url}`;
 			if (checkedNav.has(key)) continue;
-			checkedNav.add(key);
+			if (isClientRoute(new URL(link.url))) { clientRoutes.push(link.url); continue; }
 			targets.push(link);
 		}
-		if (!targets.length) return { ...empty(), evidence: ['Menu links were already checked on another page.'] };
-		const pages = await Promise.all(targets.map(async link => {
-			try {
-				const response = await fetchImpl(link.url, { redirect: 'follow', signal: AbortSignal.timeout(10_000), headers: { Accept: 'text/html' } });
-				const html = /html/i.test(response.headers.get('content-type') ?? '') ? (await response.text()).slice(0, 300_000) : '';
-				return { link, status: response.status, finalUrl: response.url, title: tagText(html, 'title'), h1: tagText(html, 'h1') };
-			} catch (error) { return { link, status: 0, error: String(error?.message ?? error).slice(0, 120) }; }
-		}));
+		if (!targets.length && !clientRoutes.length) return { ...empty(), evidence: ['Menu links were already checked on another page.'] };
+		const reader = linkReader ?? createPlayerLinkReader(fetchImpl, { signal });
+		const pages = await Promise.all(targets.map(async link => ({ ...await reader.read(link.url, deadline), link })));
 		const out = { candidates: [], tested: pages.length, evidence: [`Followed ${pages.length} menu/footer link(s) from ${pathOf(url)}.`] };
+		if (clientRoutes.length) {
+			out.evidence.push('Requires browser route verification: ' + clientRoutes.map(routePath).join(', '));
+			out.inconclusive = 'HTTP cannot verify the content of a client-side menu route.';
+		}
 		if (pages.some(entry => !entry.status)) out.inconclusive = 'Some links did not return a verifiable response.';
+		const reused = pages.filter(page => page.reused && page.status).length;
+		const retried = pages.filter(page => page.attempts > 1 && !page.reused).length;
+		if (reused) out.evidence.push(`Shared ${reused} destination response(s) from this run.`);
+		if (retried) out.evidence.push(`Retried ${retried} timed-out destination request(s).`);
+		const markChecked = link => checkedNav.add(`${link.label}|${link.url}`);
 		for (const item of pages.filter(entry => entry.status >= 400)) {
+			markChecked(item.link);
 			out.candidates.push(candidate({ detector: 'player.nav_broken', category: 'navigation', severity: item.link.region === 'footer' ? 'medium' : 'high', confidence: item.status >= 400 ? 0.9 : 0.6,
 				title: `Menu link "${item.link.label}" is broken`, url, actual: item.status ? `"${item.link.label}" (${item.link.region}) opens ${pathOf(item.link.url)}, which answers HTTP ${item.status}.` : `"${item.link.label}" could not be opened: ${item.error}.`,
 				expected: 'Every menu link opens a working page.', steps: [`Open ${url}`, `Click "${item.link.label}" in the ${item.link.region}`], fix: 'Point the link at the correct route, or restore the missing page.', data: { key: item.link.url } }));
 		}
 		// The match question needs a destination with a title or heading to compare.
 		const judged = pages.filter(entry => entry.status > 0 && entry.status < 400 && (entry.title || entry.h1));
+		if (pages.some(entry => entry.status > 0 && entry.status < 400 && !entry.title && !entry.h1)) {
+			out.inconclusive ??= 'Some destinations had no title or heading for label matching.';
+		}
 		if (judged.length) {
-			if (!models.jevAvailable?.()) return { ...out, inconclusive: 'Link responses were observed. JEV was unavailable for label matching.' };
+			if (Date.now() >= deadline || signal?.aborted) return { ...out, inconclusive: out.inconclusive ?? 'No time remained for label matching.' };
+			if (!models.jevAvailable?.('navigation match')) return { ...out, inconclusive: out.inconclusive ?? 'Link responses were observed. JEV was unavailable for label matching.' };
 			const questions = {};
 			judged.slice(0, 40).forEach((entry, index) => {
 				questions[`nav_${index}`] = { type: 'noul', instructions: `A link labelled "${entry.link.label}" opened a page titled "${entry.title}" with the main heading "${entry.h1}". Probability that this is the page a visitor expects from that link label (generic labels like "Home", "Learn more" or a logo match broadly).` };
 			});
-			const answers = await models.decide({ site: obs.url, task: 'Check that menu links open the page their label promises.' }, questions, { signal, purpose: 'navigation match' }).catch(() => undefined);
+			const timeLeft = Math.floor(deadline - Date.now());
+			const cutoff = Number.isFinite(timeLeft) ? AbortSignal.timeout(Math.max(1, timeLeft)) : undefined;
+			const labelSignal = signal && cutoff ? AbortSignal.any([signal, cutoff]) : signal ?? cutoff;
+			const answers = await models.decide({ site: obs.url, task: 'Check that menu links open the page their label promises.' }, questions, { signal: labelSignal, purpose: 'navigation match' }).catch(() => undefined);
 			let classified = 0;
 			judged.slice(0, 40).forEach((entry, index) => {
 				const p = answers?.answers?.[`nav_${index}`]?.noul ?? answers?.[`nav_${index}`]?.noul;
 				if (!Number.isFinite(p)) return;
 				classified++;
+				markChecked(entry.link);
 				if (p < 0.25) out.evidence.push(`Label review suggested a mismatch: "${entry.link.label}" reached "${entry.title || entry.h1}" (${pathOf(entry.finalUrl)}). An expected destination is needed to confirm it.`);
 			});
 			out.evidence.push(`JEV assessed ${classified} of ${judged.length} observed link labels.`);
-			if (classified < judged.length) out.inconclusive = 'Some observed link labels could not be assessed by JEV.';
+			if (classified < judged.length) out.inconclusive ??= 'Some observed link labels could not be assessed by JEV.';
 		}
 		return out;
 	}
@@ -126,7 +141,7 @@ const interactions = {
 	id: 'interactions', label: 'Menus, toggles, tabs, dialogs and carousels', scope: 'page',
 	question: 'Does this page have interactive controls (menus, toggles, tabs, accordions, dialogs, carousels) worth clicking through?',
 	applies: obs => (obs.features.disclosures || 0) + (obs.features.dialogs || 0) + (obs.features.menus || 0) + (obs.features.carousels || 0) > 0,
-	async run({ url, views, browser, save, deadline, seenControls, leakBudget, publicReadOnly }) {
+	async run({ url, views, browser, save, deadline, seenControls, leakBudget, publicReadOnly, interactionStarts }) {
 		const out = empty();
 		// The desktop view and one touch view: touch changes how menus open.
 		const chosen = [views[0], views.find(view => view.profile.hasTouch && view !== views[0])].filter(Boolean);
@@ -134,9 +149,12 @@ const interactions = {
 			const seen = (seenControls[view.name] ??= new Set());
 			// Restoring the base state between controls: a fresh load, but without waiting out analytics traffic.
 			const reload = async () => { await view.browser.goto(view.page, url, view.log, { quietMs: 300 }).catch(() => {}); await dismissOverlays(view.page).catch(() => []); };
-			// Earlier tools scrolled the page and opened menus: start from a fresh load, as a visitor would.
-			await view.browser.goto(view.page, url, view.log, { quietMs: 1000 }).catch(() => {});
-			await dismissOverlays(view.page).catch(() => []);
+			// Reuse a public start only when the earlier checks preserved the exact document state.
+			const reused = publicReadOnly && await reuseInteractionStart(view.page, interactionStarts?.get(view.key), url);
+			if (!reused) {
+				await view.browser.goto(view.page, url, view.log, { quietMs: 1000 }).catch(() => {});
+				await dismissOverlays(view.page).catch(() => []);
+			}
 			view.browser.setActivePage?.(view.page);
 			// Only offer a second document to the detector for a single public view.
 			// It partitions identical inventories before the first click, otherwise
@@ -163,6 +181,7 @@ const interactions = {
 			out.candidates.push(...result.candidates);
 			out.tested += result.tested;
 			out.evidence.push(`${view.label}: ${result.tested} control(s) clicked.`);
+			if (reused) out.evidence.push(`${view.label}: reused the unchanged document for the first interaction.`);
 			if (result.partitioned) out.evidence.push('Two tabs matched the same control list and split the checks.');
 			if (publicReadOnly) out.evidence.push(...result.timings);
 		}));
@@ -274,16 +293,37 @@ const uiWalk = {
 
 const links = {
 	id: 'links', label: 'Broken links across the site', scope: 'site', always: true,
-	async run({ allLinks, origin, fetchImpl, deadline }) {
+	async run({ allLinks, origin, fetchImpl, deadline, signal, linkReader }) {
 		const responses = [];
-		const result = await checkLinks({ links: allLinks, origin, fetchImpl, deadline, onResponse: row => responses.push(row) });
-		const verified = responses.filter(({ status }) => typeof status === 'number' && status >= 200 && status < 400);
-		const cleanUrl = value => { const url = new URL(value); return url.origin + url.pathname; };
-		const evidence = responses.filter(row => typeof row.status === 'number').slice(0, 10)
-			.map(row => `${cleanUrl(row.url)} → ${cleanUrl(row.finalUrl)} · HTTP ${row.status}`);
+		const documents = new Map([...allLinks].filter(([url]) => !isClientRoute(new URL(url))));
+		const result = await checkLinks({ links: documents, origin, fetchImpl, deadline, signal, retryTimeouts: true,
+			reuseResponse: linkReader ? url => linkReader.successful(url) : undefined, onResponse: row => responses.push(row) });
+		const cleanUrl = value => { const url = new URL(value); return url.origin + routePath(value); };
 		const candidates = result.candidates.filter(item => typeof item.data?.link?.status === 'number');
-		return { candidates, tested: result.checked, evidence, verified: verified.length,
-			inconclusive: verified.length < allLinks.size && !candidates.length ? 'Some destinations had no verified response.' : undefined };
+		const broken = new Set(candidates.map(item => item.data.link.href));
+		const byUrl = new Map(responses.map(row => [row.url, row]));
+		const records = [...allLinks].map(([url, info]) => {
+			if (isClientRoute(new URL(url))) return { url: cleanUrl(url), sources: info.pages.map(cleanUrl),
+				outcome: 'Unverified', reason: 'The route is handled in the browser and cannot be verified with HTTP alone.' };
+			const response = byUrl.get(url);
+			const status = response?.status;
+			const outcome = !response ? 'Not run' : broken.has(url) ? 'Broken'
+				: typeof status === 'number' && status >= 200 && status < 400 ? 'Verified'
+				: [401, 403, 429].includes(status) ? 'Blocked' : 'Unverified';
+			return { url: cleanUrl(url), sources: info.pages.map(cleanUrl), destination: response ? cleanUrl(response.finalUrl) : undefined,
+				outcome, status: typeof status === 'number' ? status : undefined,
+				reason: !response ? 'Link limit or run deadline reached.' : typeof status === 'number' ? undefined : status?.slice(0, 120),
+				reused: Boolean(response?.reused), retried: Boolean(response?.retried) };
+		});
+		const verified = records.filter(row => row.outcome === 'Verified');
+		const gaps = records.filter(row => !['Verified', 'Broken'].includes(row.outcome));
+		const evidence = records.map(row => `${row.url}${row.destination ? ' → ' + row.destination : ''} · ${row.outcome}${row.status ? ' (HTTP ' + row.status + ')' : ''}${row.reason ? ' — ' + row.reason : ''}`);
+		const reused = responses.filter(row => row.reused).length;
+		const retried = responses.filter(row => row.retried).length;
+		if (reused) evidence.push(`Reused ${reused} successful menu or footer destination response(s) from this run.`);
+		if (retried) evidence.push(`Retried ${retried} timed-out link request(s).`);
+		return { candidates, tested: result.checked, evidence, records, verified: verified.length,
+			inconclusive: gaps.length ? `${gaps.length} of ${records.length} destinations had no verified response.` : undefined };
 	}
 };
 

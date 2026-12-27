@@ -309,6 +309,17 @@ export async function throttle(page, engine, { latency = 400 } = {}) {
 	return 'route';
 }
 
+/** Capture the same live document measurements used by the performance suite. */
+export async function measurePerformance(page) {
+	return page.evaluate(() => {
+		const nav = performance.getEntriesByType('navigation')[0];
+		const resources = performance.getEntriesByType('resource').map(r => ({ name: r.name, type: r.initiatorType, encoded: r.encodedBodySize, decoded: r.decodedBodySize }));
+		const images = [...document.images].filter(img => img.complete && img.naturalWidth && img.getBoundingClientRect().width > 0).map(img => ({ src: img.currentSrc || img.src, natural: img.naturalWidth, shown: Math.round(img.getBoundingClientRect().width * devicePixelRatio) }));
+		const blocking = [...document.head.querySelectorAll('script[src]')].filter(s => !s.async && !s.defer && s.type !== 'module').length;
+		return { ttfb: nav ? Math.round(nav.responseStart - nav.requestStart) : undefined, docEncoded: nav?.encodedBodySize, docDecoded: nav?.decodedBodySize, resources, images, blocking };
+	}).catch(() => undefined);
+}
+
 /** TTFB, compression, caching, oversized images, render-blocking scripts. */
 async function performance(ctx, scenario) {
 	const candidates = [];
@@ -317,35 +328,27 @@ async function performance(ctx, scenario) {
 	const statics = new Set();
 	for (const url of scenario.targets) {
 		if (!timeLeft(ctx)) break;
-		await withPage(ctx, url, {}, async page => {
-			const data = await page.evaluate(() => {
-				const nav = performance.getEntriesByType('navigation')[0];
-				const resources = performance.getEntriesByType('resource').map(r => ({ name: r.name, type: r.initiatorType, encoded: r.encodedBodySize, decoded: r.decodedBodySize }));
-				const images = [...document.images].filter(img => img.complete && img.naturalWidth && img.getBoundingClientRect().width > 0).map(img => ({ src: img.currentSrc || img.src, natural: img.naturalWidth, shown: Math.round(img.getBoundingClientRect().width * devicePixelRatio) }));
-				const blocking = [...document.head.querySelectorAll('script[src]')].filter(s => !s.async && !s.defer && s.type !== 'module').length;
-				return { ttfb: nav ? Math.round(nav.responseStart - nav.requestStart) : undefined, docEncoded: nav?.encodedBodySize, docDecoded: nav?.decodedBodySize, resources, images, blocking };
-			}).catch(() => undefined);
-			if (!data) return;
-			tested++;
-			const base = { url, viewport: ctx.profile.name, category: 'performance' };
-			evidence.push(`${pathOf(url)}: TTFB ${data.ttfb ?? '?'} ms, ${data.resources.length} resources, ${data.blocking} render-blocking script(s).`);
-			if (data.ttfb > 1500) candidates.push(candidate({ ...base, detector: 'perf.slow_ttfb', severity: 'medium', confidence: 0.6, title: `Slow server response (${data.ttfb} ms)`, actual: `Time to first byte was ${data.ttfb} ms.`, expected: 'TTFB under 800 ms.', steps: [`Open ${url}`], data: { key: url } }));
-			const uncompressed = [{ name: url, encoded: data.docEncoded, decoded: data.docDecoded }, ...data.resources.filter(r => ['script', 'link', 'css'].includes(r.type))].filter(r => r.decoded > 60_000 && r.encoded >= r.decoded * 0.95);
-			if (uncompressed.length) candidates.push(candidate({ ...base, detector: 'perf.uncompressed', severity: 'low', confidence: 0.6, title: 'Large text files are served uncompressed', actual: uncompressed.slice(0, 3).map(r => `${pathOf(r.name)} ${(r.decoded / 1024).toFixed(0)} KB`).join(', '), expected: 'gzip or brotli compression for text responses.', steps: [`Open ${url}`, 'Inspect response sizes'], data: { key: uncompressed[0].name } }));
-			const oversized = data.images.filter(img => img.natural > 1000 && img.natural > img.shown * 2.5);
-			if (oversized.length) candidates.push(candidate({ ...base, detector: 'perf.oversized_image', severity: 'low', confidence: 0.6, title: 'Images are much larger than displayed', actual: oversized.slice(0, 3).map(img => `${pathOf(img.src)} is ${img.natural}px wide, shown at ${img.shown}px`).join('; '), expected: 'Responsive images close to the display size.', steps: [`Open ${url}`], data: { key: oversized[0].src } }));
-			if (data.blocking > 4) candidates.push(candidate({ ...base, detector: 'perf.render_blocking', severity: 'low', confidence: 0.5, title: `${data.blocking} render-blocking scripts in the page head`, actual: `${data.blocking} synchronous scripts in <head> delay the first render.`, expected: 'Scripts use defer/async or load after content.', steps: [`Open ${url}`], data: { key: url } }));
-			for (const r of data.resources) { try { if (new URL(r.name).origin === ctx.origin && ['script', 'link', 'css', 'img'].includes(r.type)) statics.add(r.name); } catch { /* skip */ } }
-		});
+		const observed = ctx.performanceObservations?.get(url);
+		const data = observed ?? await withPage(ctx, url, {}, measurePerformance);
+		if (!data) continue;
+		tested++;
+		const base = { url, viewport: ctx.profile.name, category: 'performance' };
+		evidence.push(`${pathOf(url)}: TTFB ${data.ttfb ?? '?'} ms, ${data.resources.length} resources, ${data.blocking} render-blocking script(s).${observed ? ' Measured on the fresh primary document during this run.' : ''}`);
+		if (data.ttfb > 1500) candidates.push(candidate({ ...base, detector: 'perf.slow_ttfb', severity: 'medium', confidence: 0.6, title: `Slow server response (${data.ttfb} ms)`, actual: `Time to first byte was ${data.ttfb} ms.`, expected: 'TTFB under 800 ms.', steps: [`Open ${url}`], data: { key: url } }));
+		const uncompressed = [{ name: url, encoded: data.docEncoded, decoded: data.docDecoded }, ...data.resources.filter(r => ['script', 'link', 'css'].includes(r.type))].filter(r => r.decoded > 60_000 && r.encoded >= r.decoded * 0.95);
+		if (uncompressed.length) candidates.push(candidate({ ...base, detector: 'perf.uncompressed', severity: 'low', confidence: 0.6, title: 'Large text files are served uncompressed', actual: uncompressed.slice(0, 3).map(r => `${pathOf(r.name)} ${(r.decoded / 1024).toFixed(0)} KB`).join(', '), expected: 'gzip or brotli compression for text responses.', steps: [`Open ${url}`, 'Inspect response sizes'], data: { key: uncompressed[0].name } }));
+		const oversized = data.images.filter(img => img.natural > 1000 && img.natural > img.shown * 2.5);
+		if (oversized.length) candidates.push(candidate({ ...base, detector: 'perf.oversized_image', severity: 'low', confidence: 0.6, title: 'Images are much larger than displayed', actual: oversized.slice(0, 3).map(img => `${pathOf(img.src)} is ${img.natural}px wide, shown at ${img.shown}px`).join('; '), expected: 'Responsive images close to the display size.', steps: [`Open ${url}`], data: { key: oversized[0].src } }));
+		if (data.blocking > 4) candidates.push(candidate({ ...base, detector: 'perf.render_blocking', severity: 'low', confidence: 0.5, title: `${data.blocking} render-blocking scripts in the page head`, actual: `${data.blocking} synchronous scripts in <head> delay the first render.`, expected: 'Scripts use defer/async or load after content.', steps: [`Open ${url}`], data: { key: url } }));
+		for (const r of data.resources) { try { if (new URL(r.name).origin === ctx.origin && ['script', 'link', 'css', 'img'].includes(r.type)) statics.add(r.name); } catch { /* skip */ } }
 	}
-	const noCache = [];
-	for (const asset of [...statics].slice(0, 6)) {
+	const noCache = (await Promise.all([...statics].slice(0, 6).map(async asset => {
 		try {
 			const response = await ctx.fetchImpl(asset, { method: 'HEAD', signal: AbortSignal.timeout(6000) });
 			const headers = response.headers;
-			if (!headers.get('cache-control') && !headers.get('etag') && !headers.get('last-modified') && !headers.get('expires')) noCache.push(asset);
+			if (!headers.get('cache-control') && !headers.get('etag') && !headers.get('last-modified') && !headers.get('expires')) return asset;
 		} catch { /* unreachable asset is reported by the page audit */ }
-	}
+	}))).filter(Boolean);
 	if (statics.size) evidence.push(`Checked caching headers on ${Math.min(6, statics.size)} static assets: ${noCache.length} without any caching header.`);
 	if (noCache.length >= 2) candidates.push(candidate({ url: scenario.targets[0], viewport: ctx.profile.name, category: 'performance', detector: 'perf.no_cache_static', severity: 'low', confidence: 0.6, title: 'Static assets have no caching headers', actual: `${noCache.length} assets (e.g. ${noCache.slice(0, 2).map(pathOf).join(', ')}) have no Cache-Control, ETag, Last-Modified or Expires.`, expected: 'Static assets are cacheable.', steps: ['Request the assets and inspect response headers'], data: { key: ctx.origin } }));
 	return { candidates, tested, evidence };

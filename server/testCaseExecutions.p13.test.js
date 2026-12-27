@@ -15,6 +15,7 @@
  *      stamp seam forwards session.rerunOfExecutionId onto the record.
  */
 import test from 'node:test';
+import { testStateDir } from '../scripts/test-state-dir.mjs';
 import assert from 'node:assert/strict';
 import express from 'express';
 import { createTestCaseRoutes } from './testCaseApi.js';
@@ -23,7 +24,7 @@ import { buildCaseExecutionRecord, stampCaseExecution, runVerdictToStatus } from
 import { moduleStatusToCaseStatus } from './qa/caseExecutionStatus.js';
 
 function buildServices() {
-	const backend = createLocalTestCaseBackend({ stateDir: `/tmp/qase-p13-5-test-${Date.now()}-${Math.floor(Math.random() * 1e6)}` });
+	const backend = createLocalTestCaseBackend({ stateDir: testStateDir() });
 	return { testCases: createTestCaseService(backend, { environments: null, tenantContext: null, executionHistory: createLocalExecutionHistory(backend) }), backend };
 }
 
@@ -111,7 +112,7 @@ test('P13-5: recordExecution appends a history row (local sink) and never double
 });
 
 test('P13-5: history failure never breaks the lastExecution stamp (best-effort sink)', async () => {
-	const backend = createLocalTestCaseBackend({ stateDir: `/tmp/qase-p13-5-fail-${Date.now()}` });
+	const backend = createLocalTestCaseBackend({ stateDir: testStateDir() });
 	const explodingHistory = {
 		async appendExecution() { throw new Error('history db down'); },
 		async listExecutions() { return []; },
