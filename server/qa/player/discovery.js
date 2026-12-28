@@ -14,6 +14,24 @@ export function routeUrl(href, base) {
 	} catch { return; }
 }
 
+export function pinnedAuditUrls(value, target, maxPages) {
+	if (!value) return [];
+	let urls;
+	try { urls = JSON.parse(value); }
+	catch { throw new Error('The fixed audit URL list must be a JSON array of page URLs.'); }
+	const entry = routeUrl(target);
+	if (!entry || !Array.isArray(urls) || !urls.length || urls.length > maxPages) {
+		throw new Error('The fixed audit URL list must fit the saved site-audit page limit.');
+	}
+	const origin = new URL(entry).origin;
+	const normalized = urls.map(url => typeof url === 'string' ? routeUrl(url) : undefined);
+	if (normalized.some(url => !url || new URL(url).origin !== origin)
+		|| new Set(normalized).size !== normalized.length || !normalized.includes(entry)) {
+		throw new Error('Fixed audit URLs must be distinct, share the target origin, and include the starting URL.');
+	}
+	return [entry, ...normalized.filter(url => url !== entry)];
+}
+
 export function prioritizeLinks(links, focus) {
 	const words = new Set(String(focus).toLowerCase().match(/[\p{L}\d]{4,}/gu) ?? []);
 	const score = link => {

@@ -223,7 +223,10 @@ test('a truncated first reply does not cancel later pages or consume the reserve
 	assert.ok(requests.every(req => req.max_tokens === 2304 && req.thinking.type === 'disabled'));
 	publish();
 	assert.equal((await final.json([{ role: 'user', content: 'report' }])).summary, 'done');
-	assert.equal(requests[4].thinking, undefined);
+	assert.equal(requests[4].model, 'z-ai/glm-5.2');
+	assert.deepEqual(requests[4].thinking, { type: 'disabled' });
+	assert.equal(requests[4].reasoning_effort, 'none');
+	assert.doesNotMatch(JSON.stringify(requests[4]), /image_url/);
 });
 
 test('a timed out page releases its worker and the queue never dispatches more than three image pairs at once', async () => {

@@ -37,7 +37,7 @@ import { requestedWorkflow, workflowInstructions, savesData } from '../workflow.
 import { journeyHeading, observeJourneyOutcome, playerJourneyRequest } from './workflowEvidence.js';
 import { createPlayerModels, playerModelSettings } from './models.js';
 import { captureReview, reviewScreenshots, visionChallenge } from './screenshotReview.js';
-import { prioritizeLinks, routePath, routeUrl } from './discovery.js';
+import { pinnedAuditUrls, prioritizeLinks, routePath, routeUrl } from './discovery.js';
 import { caseTools, inspectCases } from './cases.js';
 import { observePage, describeFeatures, templateGroup } from './observe.js';
 import { chooseTools, prioritizeSignInPages } from './decide.js';
@@ -367,10 +367,15 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	let mainResponse;
 	let cookies = [];
 	let entryLinks = [];
+	let fixedAudit = new Set();
 
 	const enqueue = (url, { front = false } = {}) => {
 		if (!url || queued.has(url) || SKIP_LINK.test(url) || ASSET.test(url)) return false;
-		if (queued.size >= options.maxPages) { if (overflow.size < 5000) overflow.add(url); state.overflow = overflow.size; return false; }
+		if ((fixedAudit.size && !fixedAudit.has(url)) || queued.size >= options.maxPages) {
+			if (overflow.size < 5000) overflow.add(url);
+			state.overflow = overflow.size;
+			return false;
+		}
 		queued.add(url);
 		if (front) queue.unshift(url); else queue.push(url);
 		wakeScheduler();
@@ -380,6 +385,12 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	await runStore.setStatus(session, 'running', 'Testing the site');
 	await stage('open', 'running');
 	try {
+		if (env.QASE_PLAYER_AUDIT_URLS && launchPlan?.profile === 'site-audit' && !state.allowWrites && !session.qaAuth?.authorized) {
+			const urls = pinnedAuditUrls(env.QASE_PLAYER_AUDIT_URLS, session.targetUrl, options.maxPages);
+			if (urls.some(url => SKIP_LINK.test(url) || ASSET.test(url))) throw new Error('Fixed audit URLs must identify pages.');
+			fixedAudit = new Set(urls);
+			state.fixedAuditUrls = urls;
+		}
 		// One browser per selected engine; every view of that engine is a context in it.
 		for (const engineId of [...new Set(views.map(view => view.engine))]) {
 			try {
@@ -417,7 +428,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		}
 
 		const focus = ownerFocus(session);
-		enqueue(session.targetUrl);
+		for (const url of fixedAudit.size ? fixedAudit : [session.targetUrl]) enqueue(url);
 		await sayOutages();
 		await stage('open', 'done', `Testing ${host} in ${plural(active.length, 'view')}`);
 		await say(`I'm testing ${host} in ${active.map(view => view.label).join(', ')}.`, { id: `player-start-${state.startedAt}` });
@@ -988,7 +999,8 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		// A shared layout cannot establish the behaviour of an unopened route.
 		if (overflow.size) {
 			const missing = [...overflow];
-			limitation('pages', `The ${options.maxPages}-page plan excluded ${plural(missing.length, 'additional page')}: ${missing.slice(0, 30).map(routePath).join(', ')}${missing.length > 30 ? ', and other pages' : ''}.`, true);
+			const label = fixedAudit.size ? 'The fixed audit route list' : `The ${options.maxPages}-page plan`;
+			limitation('pages', `${label} excluded ${plural(missing.length, 'additional page')}: ${missing.slice(0, 30).map(routePath).join(', ')}${missing.length > 30 ? ', and other pages' : ''}.`, true);
 		}
 		// Journey discovery can add new routes after the initial crawl.
 		if (queue.length) {
@@ -997,7 +1009,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		state.unvisitedPages = [...new Map([
 			...notReached.map(url => [url, { path: routePath(url), reason: 'time limit' }]),
 			...queue.map(url => [url, { path: routePath(url), reason: 'time limit' }]),
-			...[...overflow].map(url => [url, { path: routePath(url), reason: 'page limit' }])
+			...[...overflow].map(url => [url, { path: routePath(url), reason: fixedAudit.size ? 'outside the fixed audit route list' : 'page limit' }])
 		]).values()];
 
 		// ── Specialised suites (executors.js), aimed at the pages where they mean something ──

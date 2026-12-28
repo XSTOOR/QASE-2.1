@@ -1,6 +1,7 @@
 import test from 'node:test';
-import { routeUrl, prioritizeLinks } from './discovery.js';
+import { pinnedAuditUrls, routeUrl, prioritizeLinks } from './discovery.js';
 import { playerLaunchScope } from './launchPlan.js';
+import { observePage } from './observe.js';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createQaBrowser, VIEWPORTS } from '../browser.js';
@@ -41,6 +42,9 @@ test('local checks isolate user fields, verify local filtering and withhold cred
 	const { page } = await browser.openPage(VIEWPORTS.desktop);
 	await page.goto(url);
 	const inventory = await page.evaluate(inspectCases);
+	const observation = await observePage(page, { log: { mainResponse: { status: 200 } }, inScope: browser.inScope, origin: new URL(url).origin });
+	assert.deepEqual(observation.caseFeatures, [], 'a generic search box must not earn reviewed catalog coverage');
+	assert.ok(inventory.filter);
 	assert.deepEqual(inventory.fields.map(field => field.type), ['number']);
 	const primary = { browser, profile: VIEWPORTS.desktop, label: 'Desktop' };
 	const run = (id, path = '') => caseTools.find(tool => tool.id === id).run({ url: url + path, primary, deadline: Date.now() + 15000 });
@@ -64,6 +68,19 @@ test('only explicit site audit selections enable matching local tools', () => {
 	assert.deepEqual(tools('site-audit', 'search'), ['case_filter']);
 	assert.deepEqual(tools('site-audit', 'forms'), ['forms', 'case_boundaries']);
 });
+test('fixed audits start at the target, enforce the route budget and reject ambiguous lists', () => {
+	const root = 'https://test.example/';
+	const parse = list => pinnedAuditUrls(JSON.stringify(list), root, 2);
+	assert.deepEqual(pinnedAuditUrls('', root, 2), []);
+	assert.deepEqual(parse([root + '#/catalog', root]), [root, root + '#/catalog']);
+	for (const list of [[], [root + 'catalog'], [root, root + 'a', root + 'b'], [root, root + '#intro'],
+		[root, 'https://other.example/'], [root, 'https://user@test.example/'], [root, null]]) {
+		assert.throws(() => parse(list), /fixed audit/i);
+	}
+	assert.throws(() => pinnedAuditUrls('private invalid input', root, 2),
+		{ message: 'The fixed audit URL list must be a JSON array of page URLs.' });
+});
+
 test('discovery keeps application hash routes, removes anchors and rejects embedded credentials', () => {
 	const base = 'https://test.example/';
 	assert.equal(routeUrl('#/cart', base), base + '#/cart');

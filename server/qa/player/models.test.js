@@ -15,6 +15,28 @@ test('GLM-5.2 is the player final-review default and other QA settings keep thei
 	assert.equal(qaModelSettings({}, {}).reasoner.model, DEFAULT_REASONER_MODEL);
 });
 
+test('structured GLM-5.2 review reserves its output budget for the actual answer', async () => {
+	const requests = [];
+	const trace = [];
+	const models = createPlayerModels({
+		sessionId: 'bounded-glm-review', phase: () => 'publish', trace,
+		settings: playerModelSettings({ QASE_API_KEY: 'fixture-key' }),
+		fetchImpl: async (_url, init) => {
+			const request = JSON.parse(init.body);
+			requests.push(request);
+			return Response.json({ choices: [{
+				finish_reason: request.thinking?.type === 'disabled' && request.reasoning_effort === 'none' ? 'stop' : 'length',
+				message: { content: '{"summary":"Verified in the browser."}' }
+			}] });
+		}
+	}).beginFinalReview();
+	const result = await models.json([{ role: 'user', content: 'Summarize the recorded outcome.' }], { purpose: 'report', maxTokens: 500 });
+	assert.deepEqual(result, { summary: 'Verified in the browser.' });
+	assert.equal(requests.length, 1);
+	assert.equal(requests[0].max_tokens, 500);
+	assert.equal(trace[0].failure, undefined);
+});
+
 test('execution retains no reasoning access after final review begins', async () => {
 	const trace = [];
 	let stage = 'pages';

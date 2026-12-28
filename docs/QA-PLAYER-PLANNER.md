@@ -1,5 +1,7 @@
 # QA Player flow and AI planner interface
 
+For the current implementation, case counts and verification steps, see [QASE Player and AI planning](qa-planning/player-architecture.md). The early phases below document the original design.
+
 Phase 0.2 · `integration/qa-ai-planning` · baseline `289c904d8b77a8ec6c734d1865e1089e0fc19f6a`
 
 The Player will keep the launch scope and execute the checks. The AI planner will rank a bounded list of approved case revisions using evidence from an existing browser observation. The first implementation will record its proposal in shadow mode. Phase 0.2 defines the interface and verifies the current path.

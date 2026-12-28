@@ -46,8 +46,10 @@ test('normal QA launch saves and enforces the selected profile, checks and views
 	await new Promise(resolve => fixture.listen(0, '127.0.0.1', resolve));
 	t.after(() => new Promise(resolve => { fixture.close(resolve); fixture.closeAllConnections(); }));
 	const target = `http://127.0.0.1:${fixture.address().port}/`;
+	const fixedRoutes = ['/', ...sections.slice(-4)];
 	const runtime = await createSqaTestServer(directory, { env: {
 		QASE_QA_ENGINE: 'player', QASE_REPLAY: 'false', QASE_PLAYER_MAX_PAGES: '5',
+		QASE_PLAYER_AUDIT_URLS: JSON.stringify(fixedRoutes.map(route => new URL(route, target).href)),
 		QASE_PLAYER_PARALLEL: '2', QASE_PLAYER_JOURNEYS: '0', QASE_PLAYER_SUITES: 'true',
 		QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1', QASE_QA_ASK_CREDENTIALS: 'false',
 		QASE_API_KEY: 'fixture-key', QASE_PROVIDER: 'custom', QASE_MODEL: 'fixture-model', QASE_BASE_URL: target,
@@ -150,6 +152,8 @@ test('normal QA launch saves and enforces the selected profile, checks and views
 	}
 	const focused = await run('focused', 3, false);
 	const audit = await run('site-audit', 5, true);
+	assert.deepEqual([...audit.audited].sort(), [...fixedRoutes].sort());
+	assert.notDeepEqual([...focused.audited].sort(), [...fixedRoutes.slice(0, 3)].sort());
 	assert.ok(questions.some(id => id.startsWith('nav_')), 'JEV received real browser-derived link questions');
 	await writeFile(path.join(directory, 'scope-verification.json'), JSON.stringify({ focused, audit }, null, 2));
 	t.diagnostic('Browser verification artifacts are in ' + directory);

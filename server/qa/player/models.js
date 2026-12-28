@@ -45,9 +45,15 @@ export function createPlayerModels({ sessionId, phase, trace, navigationRemainin
 		get maxTokens() { return budget.maxTokens - (other()?.inputTokens ?? 0) - (other()?.outputTokens ?? 0); }
 	});
 	let vision;
+	const textReview = remaining(() => vision?.state.reasoner);
+	if (textReview.model === PLAYER_REASONER_MODEL) {
+		// Structured review should spend its completion tokens on the verdict and report.
+		textReview.disableThinking = true;
+		textReview.reasoningEffort = 'none';
+	}
 	const transport = createQaModels({
 		...options, onCall,
-		settings: { ...settings, reasoner: remaining(() => vision?.state.reasoner) },
+		settings: { ...settings, reasoner: textReview },
 		reservedCalls: () => (vision?.state.reasoner.calls ?? 0) + Number(phase() === 'triage')
 	});
 	if (settings.visionModel && settings.visionModel !== budget.model && settings.visionModel !== settings.jev.model && budget.enabled && budget.vision) {
