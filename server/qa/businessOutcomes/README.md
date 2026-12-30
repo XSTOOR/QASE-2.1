@@ -146,6 +146,17 @@ Use `#notebook-account[data-account]` for the visible account alias and
 Every row has a `data-reference` and a `.note-title`. A successful save returns
 HTTP 201 with the new ID and shows it in the visible `#note-receipt`.
 
+Select a case at server startup with `startBusinessOutcomeNotebook({ variant })`.
+Each case starts with a ready, empty list. The in-page save returns one matching
+row and receipt. A fresh load after a save displays the selected behavior.
+
+| Variant | List after reload | Expected BO-001 result |
+|---|---|---|
+| `healthy` (default) | The full list includes the new note once | passed · `persisted_once` |
+| `missing` | The list reports ready and complete, but omits the newest note | failed · `missing_after_refresh` |
+| `duplicate` | The list reports ready and complete and shows the newest ID twice | failed · `duplicate_row` |
+| `unavailable` | The list reports incomplete and shows “Saved notes are unavailable.” | inconclusive · `list_incomplete` |
+
 The snapshot returns copies of the received create attempts and stored records.
 Use it to check the fixture independently of the browser. Pass only the browser
 and response observations to the verifier. The snapshot can be read only by the

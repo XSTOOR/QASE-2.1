@@ -53,6 +53,7 @@ const notebookScript = String.raw`
 			const note = await response.json();
 			list.replaceChildren(...note.notes.map(renderRow));
 			list.dataset.complete = 'true';
+			document.querySelector('#notes-unavailable')?.remove();
 			form.reset();
 			status.textContent = 'Note saved. Reference ' + note.id;
 		} catch {
@@ -65,7 +66,18 @@ const notebookScript = String.raw`
 	});
 `;
 
-function notebookPage(account, notes) {
+// Apply faults only to the list rendered by a document load after a save.
+function notesForPage(notes, variant) {
+	if (notes.length === 0) return { notes, ready: true };
+	switch (variant) {
+		case 'missing': return { notes: notes.slice(0, -1), ready: true };
+		case 'duplicate': return { notes: [...notes, notes.at(-1)], ready: true };
+		case 'unavailable': return { notes: [], ready: false };
+		default: return { notes, ready: true };
+	}
+}
+
+function notebookPage(account, { notes, ready }) {
 	const rows = notes.map(note =>
 		'<li data-reference="' + note.id + '"><span class="note-title">' + escapeHtml(note.title) +
 		'</span> · Reference ' + note.id + '</li>').join('');
@@ -74,7 +86,8 @@ function notebookPage(account, notes) {
 		'<form id="add-note" action="/api/notes" method="post">' +
 		'<label>Note title <input name="title" required></label> <button type="submit">Add note</button></form>' +
 		'<p id="note-receipt" role="status"></p>' +
-		'<ul id="notes" aria-label="Saved notes" data-ready="true" data-complete="true" aria-busy="false">' +
+		(ready ? '' : '<p id="notes-unavailable" role="status">Saved notes are unavailable.</p>') +
+		'<ul id="notes" aria-label="Saved notes" data-ready="' + ready + '" data-complete="' + ready + '" aria-busy="false">' +
 		rows + '</ul></section><script>' + notebookScript + '</script>');
 }
 
@@ -93,7 +106,10 @@ async function readBody(request) {
 }
 
 /** Start an isolated, in-memory BO-001 target. The caller owns the server lifetime. */
-export async function startBusinessOutcomeNotebook() {
+export async function startBusinessOutcomeNotebook({ variant = 'healthy' } = {}) {
+	if (!['healthy', 'missing', 'duplicate', 'unavailable'].includes(variant)) {
+		throw new RangeError('Unknown BO-001 notebook variant.');
+	}
 	const accounts = ['A', 'B'].map(alias => ({
 		alias,
 		email: 'notebook-' + randomUUID() + '@example.test',
@@ -124,7 +140,7 @@ export async function startBusinessOutcomeNotebook() {
 			if (path === '/login') return sendHtml(200, loginPage);
 			if (path === '/notes') {
 				if (!account) return send(302, '', { Location: '/login' });
-				return sendHtml(200, notebookPage(account, notesByAccount.get(account)));
+				return sendHtml(200, notebookPage(account, notesForPage(notesByAccount.get(account), variant)));
 			}
 		}
 

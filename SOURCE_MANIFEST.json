@@ -2024,7 +2024,7 @@
     },
     {
       "path": "scripts/fixtures/business-outcome-notebook.mjs",
-      "sha256": "bc92041c918d1c2d9584f1f8a5ec3fca453ef5dca03f6070431c810271fb12e8"
+      "sha256": "72215ac5815d59dcca05efccbae4274a3319492dfb01a85b2a5a1a643be5b506"
     },
     {
       "path": "scripts/fixtures/field-notes.mjs",
@@ -6512,11 +6512,11 @@
     },
     {
       "path": "server/qa/businessOutcomes/notebook.test.js",
-      "sha256": "97faff9296c610522aced926e2bfd32c6706d1d3f02f26ce6b923f8f7798ffaa"
+      "sha256": "082533ae3c69ddbcaaf2be48979bb3624711a76b03dca6e2e4f5b1bdf37502fd"
     },
     {
       "path": "server/qa/businessOutcomes/README.md",
-      "sha256": "dddc44049c8b5406f5795738dfde17e0804cd770506d6de442dc23c4542c6800"
+      "sha256": "e46958afed2146c17a267faf14a2a53f2eb49e3c52aaafb31e05abe0b5a8cd8e"
     },
     {
       "path": "server/qa/businessOutcomes/verdict.js",

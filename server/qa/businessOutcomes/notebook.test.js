@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { startBusinessOutcomeNotebook } from '../../../scripts/fixtures/business-outcome-notebook.mjs';
 
-async function fixture(t) {
-	const notebook = await startBusinessOutcomeNotebook();
+async function fixture(t, options) {
+	const notebook = await startBusinessOutcomeNotebook(options);
 	t.after(() => notebook.close());
 	const origin = new URL(notebook.url).origin;
 	const login = account => fetch(origin + '/login', {
@@ -58,7 +58,7 @@ test('separate accounts keep persisted notes and server-issued IDs isolated acro
 	assert.equal(noteA.title, titleA);
 	assert.equal(noteB.title, titleB);
 
-	const [pageA, pageB] = await Promise.all([app.list(alice, '?account=B'), app.list(bob)]);
+	const [pageA, pageB] = await Promise.all([app.list(alice, '?account=B&variant=missing'), app.list(bob)]);
 	const documentId = page => page.match(/data-document-id="([^"]+)"/)?.[1];
 	assert.ok(documentId(before) && documentId(pageA));
 	assert.notEqual(documentId(before), documentId(pageA));
@@ -132,4 +132,46 @@ test('fresh fixture starts empty with new accounts and sessions', async t => {
 	const freshCookie = await second.signIn(second.accounts[0]);
 	assert.doesNotMatch(await second.list(freshCookie), /data-reference="/);
 	assert.deepEqual(second.getWriteSnapshot(), { attempts: [], records: [] });
+});
+
+for (const { variant, ready, rowCount } of [
+	{ variant: 'missing', ready: true, rowCount: 0 },
+	{ variant: 'duplicate', ready: true, rowCount: 2 },
+	{ variant: 'unavailable', ready: false, rowCount: 0 }
+]) {
+	test(variant + ' changes the reloaded display while the save still creates one record', async t => {
+		const app = await fixture(t, { variant });
+		const [alice, bob] = await Promise.all(app.accounts.map(app.signIn));
+		const before = await app.list(alice);
+		assert.match(before, /data-ready="true" data-complete="true"/);
+		assert.doesNotMatch(before, /<li data-reference=/);
+		const title = 'One notebook entry';
+		const response = await app.create(alice, JSON.stringify({ title }));
+		assert.equal(response.status, 201);
+		const note = await response.json();
+		assert.deepEqual(note, { id: note.id, title, notes: [{ id: note.id, title }] });
+		const expectedSnapshot = {
+			attempts: [{ account: 'A', status: 201, reference: note.id }],
+			records: [{ account: 'A', id: note.id, title }]
+		};
+		assert.deepEqual(app.getWriteSnapshot(), expectedSnapshot);
+
+		// A second read should show the same fault without creating any extra writes.
+		for (const page of [await app.list(alice), await app.list(alice, '?variant=healthy')]) {
+			assert.match(page, /data-account="A">Signed in as A/);
+			assert.ok(page.includes('data-ready="' + ready + '" data-complete="' + ready + '"'));
+			assert.equal(page.includes('Saved notes are unavailable.'), !ready);
+			const rows = [...page.matchAll(/<li data-reference="([^"]+)"[^>]*><span class="note-title">([^<]*)/g)];
+			assert.deepEqual(rows.map(match => match.slice(1)), Array.from({ length: rowCount }, () => [note.id, title]));
+		}
+		const otherAccount = await app.list(bob);
+		assert.match(otherAccount, /data-account="B">Signed in as B/);
+		assert.match(otherAccount, /data-ready="true" data-complete="true"/);
+		assert.doesNotMatch(otherAccount, /<li data-reference=/);
+		assert.deepEqual(app.getWriteSnapshot(), expectedSnapshot);
+	});
+}
+
+test('rejects an unknown notebook variant before starting a server', async () => {
+	await assert.rejects(startBusinessOutcomeNotebook({ variant: 'typo' }), RangeError);
 });
