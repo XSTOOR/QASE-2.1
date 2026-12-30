@@ -1,6 +1,6 @@
 # BO-001 · A saved note stays visible after refresh
 
-**Revision 1 · Phase 2.3 · Notebook verification**
+**Revision 1 · Phase 3.1 · Authorized notebook submission**
 
 A permitted user creates one note. A pass means that the same account sees the
 exact new record once immediately after saving and once after reloading the list.
@@ -170,6 +170,23 @@ assessment and checks for an inconclusive result. Only after grading all four
 does the test compare the account, ID and title against each server's write
 log. Match the diagnostic lines by run ID. Evidence stays in memory during
 this test.
+
+## Browser submission
+
+`submitNotebookNote(page, options)` in [notebookSubmission.js](notebookSubmission.js)
+takes the fixture's `url`, synthetic `account`, unique `label`, explicit
+`writeAllowed` flag, `saveArtifact(bytes, description)` callback and
+`attemptPath`. Give each logical attempt a file in an existing per-run
+directory and reuse that path for any repeat or resumed call. The workflow
+reserves the file exclusively before opening the page and leaves the
+reservation in place even if the browser stops. Keep that file for as long as
+the attempt can be resumed.
+
+The workflow verifies the signed-in account and initial list, observes the
+blank field's validation and permits at most one matching POST. It returns the
+browser-observed starting list, request count, response status and record,
+and the receipt observer's result. The four-case browser test uses this
+workflow for the save and evaluates the visible list after reload.
 
 ## T02 example · synthetic data
 

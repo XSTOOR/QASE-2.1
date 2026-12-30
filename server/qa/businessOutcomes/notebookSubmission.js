@@ -1,0 +1,124 @@
+import { open } from 'node:fs/promises';
+import { formOutcomeObserver } from '../formOutcome.js';
+
+export async function readNotebookList(page) {
+	await page.locator('#notes[data-ready="true"][data-complete="true"], #notes-unavailable:visible')
+		.waitFor({ state: 'attached' });
+	return page.evaluate(() => {
+		const account = document.querySelector('#notebook-account');
+		const list = document.querySelector('#notes');
+		const visible = node => node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+		const rows = [...list.querySelectorAll('li')].filter(visible).map(row => {
+			const title = row.querySelector('.note-title');
+			if (!visible(title) || !row.innerText.endsWith('Reference ' + row.dataset.reference)) {
+				throw new Error('The notebook row could not be read.');
+			}
+			return { reference: row.dataset.reference, label: title.innerText };
+		});
+		return {
+			account: visible(account) ? account.innerText.match(/^Signed in as (\S+)$/)?.[1] ?? null : null,
+			documentId: list.closest('[data-document-id]').dataset.documentId,
+			ready: list.dataset.ready === 'true' && list.getAttribute('aria-busy') === 'false',
+			complete: visible(list) && list.dataset.complete === 'true' && rows.length === list.children.length,
+			rows
+		};
+	});
+}
+
+async function reserveAttempt(attemptPath, origin, account) {
+	const marker = await open(attemptPath, 'wx').catch(error => {
+		if (error.code === 'EEXIST') throw new Error('The notebook attempt is already reserved.', { cause: error });
+		throw error;
+	});
+	try {
+		await marker.writeFile(JSON.stringify({ caseId: 'BO-001', origin, account, state: 'reserved' }) + '\n');
+		await marker.sync();
+	} finally {
+		await marker.close();
+	}
+}
+
+/** Use one browser page and the same attemptPath for every invocation of a logical attempt. */
+export async function submitNotebookNote(page, { url, account, label, attemptPath, writeAllowed, saveArtifact }) {
+	if (writeAllowed !== true) throw new Error('The notebook write requires explicit authorization.');
+	const target = new URL(url);
+	if (target.protocol !== 'http:' || target.hostname !== '127.0.0.1' || !target.port ||
+		target.href !== target.origin + '/notes') {
+		throw new Error('Expected the approved loopback notebook URL.');
+	}
+	if (typeof label !== 'string' || !/\S/u.test(label) || Array.from(label).length > 100) {
+		throw new Error('Expected a nonblank notebook title of at most 100 characters.');
+	}
+	await reserveAttempt(attemptPath, target.origin, account.alias);
+
+	const endpoint = target.origin + '/api/notes';
+	let permitted = false;
+	let acceptedRequest;
+	let createRequests = 0;
+	async function guardCreate(route) {
+		const request = route.request();
+		if (request.method() !== 'POST') return route.fallback();
+		createRequests++;
+		let payload;
+		try { payload = request.postDataJSON(); } catch { return route.abort(); }
+		if (!permitted || acceptedRequest || request.isNavigationRequest() ||
+			request.frame() !== page.mainFrame() || page.url() !== target.href || payload?.title !== label) {
+			return route.abort();
+		}
+		acceptedRequest = request;
+		await route.continue();
+	}
+	await page.route(endpoint, guardCreate);
+	let button;
+	try {
+		await page.goto(target.href);
+		if (page.url() === target.origin + '/login') {
+			await page.getByLabel('Email').fill(account.email);
+			await page.getByLabel('Password').fill(account.password);
+			await page.getByRole('button', { name: 'Sign in' }).click();
+			await page.waitForURL(target.href);
+		}
+		async function authorizedView() {
+			if (page.url() !== target.href) throw new Error('The notebook opened an unexpected page.');
+			const view = await readNotebookList(page);
+			if (view.account !== account.alias || !view.ready || !view.complete || !view.documentId ||
+				view.rows.some(row => row.label === label)) {
+				throw new Error('The notebook account or starting list could not be verified.');
+			}
+			return view;
+		}
+		const before = await authorizedView();
+		const form = page.locator('#add-note');
+		const action = await form.evaluate(node => ({ url: node.action, method: node.method }));
+		if (action.url !== endpoint || action.method !== 'post') throw new Error('Unexpected notebook form action.');
+		const title = form.getByLabel('Note title');
+		if (await title.inputValue() !== '') throw new Error('Expected an empty note title field.');
+		button = await form.getByRole('button', { name: 'Add note' }).elementHandle();
+		const observer = formOutcomeObserver(page, saveArtifact, { path: '/notes', form: 1 });
+		await observer.observe(button, () => button.click());
+		const validation = observer.outcomes[0]?.validation;
+		if (!validation || createRequests !== 0) throw new Error('The blank submission did not stop at browser validation.');
+		const previousReceipt = await page.locator('#note-receipt').innerText();
+		await title.fill(label);
+		const current = await authorizedView();
+		if (current.documentId !== before.documentId) throw new Error('The notebook document changed before submission.');
+
+		permitted = true;
+		const [response] = await Promise.all([
+			page.waitForResponse(candidate => candidate.request() === acceptedRequest, { timeout: 8000 }),
+			observer.observe(button, () => button.click())
+		]);
+		if (createRequests !== 1) throw new Error('Expected exactly one notebook create.');
+		const { id, title: savedTitle } = await response.json();
+		return {
+			before, createRequests, status: response.status(),
+			record: { id, title: savedTitle }, outcome: observer.outcomes[0], previousReceipt
+		};
+	} finally {
+		try {
+			await button?.dispose();
+		} finally {
+			if (!page.isClosed()) await page.unroute(endpoint, guardCreate);
+		}
+	}
+}

@@ -6512,15 +6512,19 @@
     },
     {
       "path": "server/qa/businessOutcomes/notebook.browser.test.js",
-      "sha256": "23677037b6ae0a4a9071e8c12a5644919dbd135633385657acef2ad433a50496"
+      "sha256": "11d12ae9f19a7e4126d1d3a07bfafff8a989ce6a970a871f34771206451fbd21"
     },
     {
       "path": "server/qa/businessOutcomes/notebook.test.js",
       "sha256": "082533ae3c69ddbcaaf2be48979bb3624711a76b03dca6e2e4f5b1bdf37502fd"
     },
     {
+      "path": "server/qa/businessOutcomes/notebookSubmission.js",
+      "sha256": "9d2e73b6a8292666e672ea6d2e6549bc140318e28387aee7925cfde0e3480b9e"
+    },
+    {
       "path": "server/qa/businessOutcomes/README.md",
-      "sha256": "760d24d2d252150a078dd1fe16e349e8d95ccb712185801cadd3f35013874b16"
+      "sha256": "bf1ad4a45a06df4c75074d98d2bff03929a5822fab065cd2189622d8ae707921"
     },
     {
       "path": "server/qa/businessOutcomes/verdict.js",
