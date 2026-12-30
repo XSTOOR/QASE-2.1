@@ -1,6 +1,6 @@
 # BO-001 · A saved note stays visible after refresh
 
-**Revision 1 · Phase 1.2 · Saved-observation verifier**
+**Revision 1 · Phase 1.3 · Saved-observation verifier**
 
 A permitted user creates one note. A pass means that the same account sees the
 exact new record once immediately after saving and once after reloading the list.
@@ -100,6 +100,14 @@ post-save state. If that state cannot be recreated safely, stop.
 These are recheck labels. Never replace the original verdict or declare a fix
 from a single recheck.
 
+`verifyReloadRecheck(original, originalEvidence, read, readEvidence)` grades a
+saved follow-up for an `afterReload` failure. Pass only `{ identity, afterReload }`
+as the read. Use the same run with a new attempt ID, document and proof ID.
+The verifier uses the original submission's reference and label. It returns
+`reproduced`, `not_reproduced` or `inconclusive`. A changed duplicate count
+or different incorrect label is inconclusive. The browser harness owns the
+one-read limit and independent write count.
+
 ## Acceptance cases
 
 | ID | Observation | Expected result |
@@ -119,6 +127,10 @@ from a single recheck.
 
 Also cover missing immediately after save, label mismatch, filtered lists,
 stale documents, pre-existing IDs, missing evidence and mixed identities.
+
+Run `node --test server/qa/businessOutcomes/verdict.test.js` from the repository
+root. These cases use synthetic saved facts. Browser timing, artifact availability
+and actual write counts require the fixture and browser harness.
 
 ## T02 example · synthetic data
 

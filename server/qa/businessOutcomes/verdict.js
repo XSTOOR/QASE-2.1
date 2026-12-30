@@ -7,7 +7,8 @@ const origins = new RegExp(identityShape.properties.origin.pattern);
 const hashes = new RegExp(identityShape.properties.buildSha.pattern);
 
 const token = value => typeof value === 'string' && aliases.test(value);
-const label = value => typeof value === 'string' && value.length <= 100 && /\S/u.test(value);
+const label = value => typeof value === 'string' && /\S/u.test(value) &&
+	Array.from(value).length <= contract.$defs.label.maxLength;
 const bool = value => typeof value === 'boolean';
 const nullable = accepts => value => value === null || accepts(value);
 
@@ -89,6 +90,14 @@ function indexProof(observation, evidenceRecords) {
 	return indexed;
 }
 
+function checkRows(current, reference, label, step) {
+	const matches = current.rows.filter(row => row.reference === reference);
+	if (!matches.length) return { reason: step === 'afterSave' ? 'missing_after_save' : 'missing_after_refresh', count: 0 };
+	if (matches.length > 1) return { reason: 'duplicate_row', count: matches.length };
+	if (matches[0].label !== label) return { reason: 'label_mismatch', actual: matches[0].label };
+	return null;
+}
+
 /** Evaluate one saved notebook attempt and its resolved evidence metadata. */
 export function verifyBusinessOutcome(observation, evidenceRecords = []) {
 	validateObservation(observation);
@@ -161,25 +170,47 @@ export function verifyBusinessOutcome(observation, evidenceRecords = []) {
 	}
 	if (!hasReceiptProof) return incomplete('receipt', expectedReceipt, 'Receipt evidence was unavailable.');
 
-	for (const [step, current, when, missingReason] of [
-		['afterSave', afterSave, 'after saving', 'missing_after_save'],
-		['afterReload', afterReload, 'after refresh', 'missing_after_refresh']
+	for (const [step, current, when] of [
+		['afterSave', afterSave, 'after saving'],
+		['afterReload', afterReload, 'after refresh']
 	]) {
 		const expected = `One visible row for "${reference}" with label "${label}" in account "${account}" ${when}.`;
 		const viewIssue = checkView(step, current, expected);
 		if (viewIssue) return viewIssue;
-		const rows = current.rows.filter(row => row.reference === reference);
-		if (rows.length !== 1) {
-			const reason = rows.length === 0 ? missingReason : 'duplicate_row';
-			return decision('failed', reason, step, expected, `${rows.length} visible rows matched reference "${reference}" ${when}.`);
-		}
-		if (rows[0].label !== label) {
-			return decision('failed', 'label_mismatch', step, expected,
-				`The row for "${reference}" displayed label "${rows[0].label}" ${when}.`);
+		const issue = checkRows(current, reference, label, step);
+		if (issue) {
+			const observed = issue.reason === 'label_mismatch'
+				? `The row for "${reference}" displayed label "${issue.actual}" ${when}.`
+				: `${issue.count} visible rows matched reference "${reference}" ${when}.`;
+			return decision('failed', issue.reason, step, expected, observed);
 		}
 	}
 
 	return decision('passed', 'persisted_once', 'afterReload',
 		`One visible row for "${reference}" with label "${label}" in account "${account}" after save and refresh.`,
 		'Both complete views contained the same record exactly once.');
+}
+
+/** Compare one saved, independent read against a proved reload failure. Never repeat the submission. */
+export function verifyReloadRecheck(original, originalEvidence, read, readEvidence = []) {
+	const first = verifyBusinessOutcome(original, originalEvidence);
+	if (first.verdict !== 'failed' || first.step !== 'afterReload' || read == null) return 'inconclusive';
+	if (!record(read, { identity, afterReload: view })) throw new TypeError('Invalid BO-001 reload recheck.');
+	const proof = indexProof(read, readEvidence);
+	const current = read.afterReload;
+	const sameContext = identityShape.required.every(key =>
+		key === 'attemptId' ? read.identity[key] !== first.identity[key] : read.identity[key] === first.identity[key]);
+	if (!sameContext || !current || current.account !== original.account || !current.ready || !current.complete ||
+		!current.documentId || current.documentId === original.before.documentId ||
+		current.documentId === original.afterReload.documentId ||
+		proof.get(current.evidenceId) !== 'afterReload' || first.evidenceIds.includes(current.evidenceId)) {
+		return 'inconclusive';
+	}
+
+	const compare = list => checkRows(list, original.submission.reference, original.label, 'afterReload');
+	const issue = compare(current);
+	if (!issue) return 'not_reproduced';
+	const prior = compare(original.afterReload);
+	return issue.reason === prior.reason && issue.count === prior.count && issue.actual === prior.actual
+		? 'reproduced' : 'inconclusive';
 }
