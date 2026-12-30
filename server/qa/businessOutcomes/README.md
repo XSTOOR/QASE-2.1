@@ -1,6 +1,6 @@
 # BO-001 · A saved note stays visible after refresh
 
-**Revision 1 · Phase 3.3 · Notebook persistence verification**
+**Revision 1 · Phase 3.4 · Notebook persistence and interruption safety**
 
 A permitted user creates one note. A pass means that the same account sees the
 exact new record once immediately after saving and once after reloading the list.
@@ -181,6 +181,27 @@ directory and reuse that path for any repeat or resumed call. The workflow
 reserves the file exclusively before opening the page and leaves the
 reservation in place even if the browser stops. Keep that file for as long as
 the attempt can be resumed.
+
+Use a dedicated page per attempt. Missing permission stops before navigation.
+The notebook checks the approved account against the authenticated session at
+write time. A changed account or an expired session blocks the save. The
+browser guard forwards the authorized POST with Playwright retries and
+redirects disabled. This matters because a connection reset can otherwise
+produce two server requests from one browser action. The guard stays on the
+page to block delayed submissions. Close the page after inspection.
+
+When the response is lost or Chromium closes after dispatch, the submission
+state is `unknown`. Keep the original verdict inconclusive. On a fresh page
+with the same session, use `inspectNotebookAttempt(page, { url, account, attemptPath })`.
+It checks the reservation before navigation and permits only GET and HEAD
+for the life of that page. It cannot recover a missing receipt or sign in
+again. Close the page after reading the list. Keep the original attempt file
+and path across restarts. A different path represents a new attempt.
+
+The T07 and T12 tests interrupt the fixture after storage and before any
+response bytes. They restart Chromium, check the reservation and inspect the
+list read-only. They then independently verify one POST and one stored note.
+This guarantee covers the disposable notebook and its guarded pages only.
 
 The workflow verifies the signed-in account and initial list, observes the
 blank field's validation and permits at most one matching POST. It returns the

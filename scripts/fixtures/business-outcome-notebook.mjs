@@ -106,7 +106,7 @@ async function readBody(request) {
 }
 
 /** Start an isolated, in-memory BO-001 target. The caller owns the server lifetime. */
-export async function startBusinessOutcomeNotebook({ variant = 'healthy' } = {}) {
+export async function startBusinessOutcomeNotebook({ variant = 'healthy', afterStore } = {}) {
 	if (!['healthy', 'missing', 'duplicate', 'unavailable'].includes(variant)) {
 		throw new RangeError('Unknown BO-001 notebook variant.');
 	}
@@ -171,6 +171,9 @@ export async function startBusinessOutcomeNotebook({ variant = 'healthy' } = {})
 			};
 			if (!account) return finish(401);
 			if (!sameOrigin) return finish(403);
+			// The browser may still show the old account after a session switch in another tab.
+			const expected = request.headers['x-notebook-account'];
+			if (expected !== undefined && expected !== account) return finish(403);
 			if (type !== 'application/json') return finish(415);
 			const raw = await readBody(request).catch(() => null);
 			if (raw === null) return finish(413);
@@ -182,6 +185,8 @@ export async function startBusinessOutcomeNotebook({ variant = 'healthy' } = {})
 			const notes = notesByAccount.get(account);
 			notes.push(note);
 			attempt.reference = note.id;
+			// Test seam between committing the record and sending any response bytes.
+			if (afterStore && await afterStore() === 'drop') return response.destroy();
 			return finish(201, { ...note, notes });
 		}
 		return send(404);

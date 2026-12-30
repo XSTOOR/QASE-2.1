@@ -1,8 +1,12 @@
-import { open } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
 import { formOutcomeObserver } from '../formOutcome.js';
 import { checkNotebookRows } from './verdict.js';
 
-async function readNotebookView(page, { timeout, captureIncomplete = false } = {}) {
+function blocked(reason, message, status = null) {
+	return Object.assign(new Error(message), { verdict: 'blocked', reason, status });
+}
+
+async function readNotebookView(page, { timeout, captureIncomplete = false, expectedAccount } = {}) {
 	let settled = true;
 	try {
 		await page.locator('#notes[data-ready="true"][data-complete="true"][aria-busy="false"], #notes-unavailable:visible')
@@ -11,12 +15,17 @@ async function readNotebookView(page, { timeout, captureIncomplete = false } = {
 		if (!captureIncomplete || error.name !== 'TimeoutError') throw error;
 		settled = false;
 	}
-	return page.evaluate(settled => {
+	return page.evaluate(({ settled, expectedAccount }) => {
 		const account = document.querySelector('#notebook-account');
 		const list = document.querySelector('#notes');
 		if (!list) return null;
 		const banner = document.querySelector('#note-receipt');
 		const visible = node => node?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ?? false;
+		const alias = visible(account) ? account.innerText.match(/^Signed in as (\S+)$/)?.[1] ?? null : null;
+		const receiptText = visible(banner) ? banner.innerText.trim().replace(/\s+/g, ' ') : null;
+		if (expectedAccount && alias !== expectedAccount) {
+			return { list: { account: alias, documentId: null, ready: false, complete: false, rows: [] }, receiptText };
+		}
 		const rows = [...list.querySelectorAll('li')].filter(visible).map(row => {
 			const title = row.querySelector('.note-title');
 			if (!visible(title) || !row.innerText.endsWith('Reference ' + row.dataset.reference)) {
@@ -26,15 +35,15 @@ async function readNotebookView(page, { timeout, captureIncomplete = false } = {
 		});
 		return {
 			list: {
-				account: visible(account) ? account.innerText.match(/^Signed in as (\S+)$/)?.[1] ?? null : null,
+				account: alias,
 				documentId: list.closest('[data-document-id]')?.dataset.documentId ?? null,
 				ready: settled && list.dataset.ready === 'true' && list.getAttribute('aria-busy') === 'false',
 				complete: visible(list) && list.dataset.complete === 'true' && rows.length === list.children.length,
 				rows
 			},
-			receiptText: visible(banner) ? banner.innerText.trim().replace(/\s+/g, ' ') : null
+			receiptText
 		};
-	}, settled);
+	}, { settled, expectedAccount });
 }
 
 export async function readNotebookList(page) {
@@ -65,16 +74,20 @@ async function reserveAttempt(attemptPath, origin, account) {
 
 /** Use one browser page and the same attemptPath for every invocation of a logical attempt. */
 export async function submitNotebookNote(page, { url, account, label, attemptPath, writeAllowed, saveArtifact }) {
-	if (writeAllowed !== true) throw new Error('The notebook write requires explicit authorization.');
+	if (writeAllowed !== true) throw blocked('write_not_authorized', 'The notebook write requires explicit authorization.');
 	const target = notebookTarget(url);
+	const alias = account?.alias;
+	if (!['A', 'B'].includes(alias)) throw blocked('account_unverified', 'Expected an approved notebook account.');
 	if (typeof label !== 'string' || !/\S/u.test(label) || Array.from(label).length > 100) {
 		throw new Error('Expected a nonblank notebook title of at most 100 characters.');
 	}
-	await reserveAttempt(attemptPath, target.origin, account.alias);
+	await reserveAttempt(attemptPath, target.origin, alias);
 
 	const endpoint = target.origin + '/api/notes';
+	const noteRoute = url => url.origin === target.origin && url.pathname === '/api/notes';
 	let permitted = false;
 	let acceptedRequest;
+	const dispatched = Promise.withResolvers();
 	let createRequests = 0;
 	async function guardCreate(route) {
 		const request = route.request();
@@ -82,14 +95,34 @@ export async function submitNotebookNote(page, { url, account, label, attemptPat
 		createRequests++;
 		let payload;
 		try { payload = request.postDataJSON(); } catch { return route.abort(); }
-		if (!permitted || acceptedRequest || request.isNavigationRequest() ||
+		if (!permitted || acceptedRequest || request.url() !== endpoint || request.isNavigationRequest() ||
 			request.frame() !== page.mainFrame() || page.url() !== target.href || payload?.title !== label) {
 			return route.abort();
 		}
 		acceptedRequest = request;
-		await route.continue();
+		dispatched.resolve(request);
+		// Chromium can silently resend a POST on a reused connection after a socket reset.
+		// Forward the browser's exact request once and deliver only the server's response.
+		let response;
+		try {
+			response = await route.fetch({
+				headers: { ...request.headers(), 'x-notebook-account': alias },
+				maxRetries: 0, maxRedirects: 0, timeout: 7000
+			});
+		} catch {
+			if (!page.isClosed()) await route.abort('failed');
+			return;
+		}
+		try {
+			if (page.isClosed()) return;
+			if (response.status() >= 300 && response.status() < 400) await route.abort('failed');
+			else await route.fulfill({ response });
+		} finally {
+			await response.dispose();
+		}
 	}
-	await page.route(endpoint, guardCreate);
+	// This dedicated page must keep rejecting delayed POSTs even after this function returns.
+	await page.route(noteRoute, guardCreate);
 	let button;
 	try {
 		await page.goto(target.href);
@@ -101,8 +134,9 @@ export async function submitNotebookNote(page, { url, account, label, attemptPat
 		}
 		async function authorizedView() {
 			if (page.url() !== target.href) throw new Error('The notebook opened an unexpected page.');
-			const view = await readNotebookList(page);
-			if (view?.account !== account.alias || !view.ready || !view.complete || !view.documentId ||
+			const view = (await readNotebookView(page, { expectedAccount: alias }))?.list;
+			if (view?.account !== alias) throw blocked('account_unverified', 'The notebook account or starting list could not be verified.');
+			if (!view.ready || !view.complete || !view.documentId ||
 				view.rows.some(row => row.label === label)) {
 				throw new Error('The notebook account or starting list could not be verified.');
 			}
@@ -124,15 +158,41 @@ export async function submitNotebookNote(page, { url, account, label, attemptPat
 		const current = await authorizedView();
 		if (current.documentId !== before.documentId) throw new Error('The notebook document changed before submission.');
 
+		// The reservation survives a failed connection, partial body or browser shutdown.
+		const unknown = (status = null) => ({
+			before, createRequests, state: 'unknown', status, record: { id: null, title: null },
+			outcome: { validation }, receipt: null, afterSave: null, savedRow: null
+		});
+		let timer;
+		const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(null), 8000); });
+		async function observeCreate() {
+			await observer.observe(button, () => button.click());
+			const request = await dispatched.promise;
+			const response = await request.response();
+			if (!response) return null;
+			const status = response.status();
+			if (status === 401 || status === 403) {
+				throw blocked('account_unverified', 'The notebook session no longer authorizes this save.', status);
+			}
+			const body = status === 201 ? await response.json().catch(() => null) : null;
+			return { status, body };
+		}
+		let response;
 		permitted = true;
-		const [response] = await Promise.all([
-			page.waitForResponse(candidate => candidate.request() === acceptedRequest, { timeout: 8000 }),
-			observer.observe(button, () => button.click())
-		]);
+		try {
+			response = await Promise.race([observeCreate(), deadline]);
+		} catch (error) {
+			if (!acceptedRequest || !page.isClosed() || error.verdict) throw error;
+		} finally {
+			permitted = false;
+			clearTimeout(timer);
+		}
 		if (createRequests !== 1) throw new Error('Expected exactly one notebook create.');
-		const { id, title: savedTitle } = await response.json();
+		if (!acceptedRequest) throw new Error('The notebook create was refused before dispatch.');
+		if (!response?.body?.id || typeof response.body.title !== 'string') return unknown(response?.status);
+		const { id, title: savedTitle } = response.body;
 		const outcome = observer.outcomes[0];
-		const view = page.url() === target.href ? await readNotebookView(page) : null;
+		const view = page.url() === target.href ? await readNotebookView(page, { expectedAccount: alias }) : null;
 		const afterSave = view?.list ?? null;
 		const observedReceipt = outcome?.receipt;
 		const receipt = view && observedReceipt?.kind === 'in-page' && observedReceipt.heading === view.receiptText
@@ -143,31 +203,23 @@ export async function submitNotebookNote(page, { url, account, label, attemptPat
 			}
 			: null;
 		let savedRow = null;
-		if (response.status() === 201 && receipt?.fresh && receipt.reference === id && savedTitle === label &&
+		if (receipt?.fresh && receipt.reference === id && savedTitle === label &&
 			!before.rows.some(row => row.reference === id) &&
-			afterSave?.account === account.alias && afterSave.documentId === before.documentId &&
+			afterSave?.account === alias && afterSave.documentId === before.documentId &&
 			afterSave.ready && afterSave.complete && !checkNotebookRows(afterSave, id, label, 'afterSave')) {
 			savedRow = afterSave.rows.find(row => row.reference === id);
 		}
 		return {
-			before, createRequests, status: response.status(),
+			before, createRequests, state: 'responded', status: response.status,
 			record: { id, title: savedTitle }, outcome, receipt, afterSave, savedRow
 		};
 	} finally {
-		try {
-			await button?.dispose();
-		} finally {
-			if (!page.isClosed()) await page.unroute(endpoint, guardCreate);
-		}
+		permitted = false;
+		if (!page.isClosed()) await button?.dispose();
 	}
 }
 
-/** Refresh a verified save in its existing browser session and capture the visible list. */
-export async function reloadNotebookAfterSave(page, { url, save, timeoutMs = 8000 }) {
-	const target = notebookTarget(url);
-	if (!save?.savedRow || page.url() !== target.href) {
-		throw new Error('Reload requires an immediate save match on the approved notebook page.');
-	}
+async function readOnlyVisit(page, target, expectedAccount, timeoutMs, { recovery = false } = {}) {
 	if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new RangeError('Expected a positive reload timeout in milliseconds.');
 	const deadline = performance.now() + timeoutMs;
 	let blockedWrites = 0;
@@ -181,13 +233,17 @@ export async function reloadNotebookAfterSave(page, { url, save, timeoutMs = 800
 	try {
 		let view;
 		try {
-			const response = await page.reload({ waitUntil: 'domcontentloaded', timeout: Math.max(1, deadline - performance.now()) });
+			const options = { waitUntil: 'domcontentloaded', timeout: Math.max(1, deadline - performance.now()) };
+			const response = recovery ? await page.goto(target.href, options) : await page.reload(options);
 			navigation.method = response?.request().method() ?? null;
 			navigation.status = response?.status() ?? null;
 			if (navigation.method === 'GET' && response.ok() && page.url() === target.href) {
 				view = await readNotebookView(page, {
-					timeout: Math.max(1, deadline - performance.now()), captureIncomplete: true
+					timeout: Math.max(1, deadline - performance.now()), captureIncomplete: true, expectedAccount
 				});
+			} else if (page.url() === target.origin + '/login' || [401, 403].includes(navigation.status)) {
+				navigation.issue = 'account_unverified';
+				view = { list: { account: null, documentId: null, ready: false, complete: false, rows: [] } };
 			} else {
 				navigation.issue = 'reload_unverified';
 			}
@@ -197,8 +253,33 @@ export async function reloadNotebookAfterSave(page, { url, save, timeoutMs = 800
 		}
 		if (blockedWrites) navigation.issue = 'reload_write_blocked';
 		if (!view && !navigation.issue) navigation.issue = 'list_unavailable';
-		return { navigation, afterReload: navigation.issue ? null : view.list };
+		return { navigation, list: blockedWrites ? null : view?.list ?? null };
 	} finally {
-		if (!page.isClosed()) await page.unroute('**/*', allowRead);
+		if (!recovery && !page.isClosed()) await page.unroute('**/*', allowRead);
 	}
+}
+
+/** Refresh a verified save in its existing browser session and capture the visible list. */
+export async function reloadNotebookAfterSave(page, { url, save, timeoutMs = 8000 }) {
+	const target = notebookTarget(url);
+	if (!save?.savedRow || page.url() !== target.href) {
+		throw new Error('Reload requires an immediate save match on the approved notebook page.');
+	}
+	const { navigation, list } = await readOnlyVisit(page, target, save.before.account, timeoutMs);
+	return { navigation, afterReload: list };
+}
+
+/** Recovery can inspect the list, never recover a lost receipt or repeat a submission. */
+export async function inspectNotebookAttempt(page, { url, account, attemptPath, timeoutMs = 8000 }) {
+	const target = notebookTarget(url);
+	const marker = JSON.parse(await readFile(attemptPath, 'utf8'));
+	if (marker?.caseId !== 'BO-001' || marker.state !== 'reserved' || marker.origin !== target.origin ||
+		!marker.account || marker.account !== account?.alias) {
+		throw new Error('The reserved notebook attempt does not match this account and origin.');
+	}
+	const visit = await readOnlyVisit(page, target, marker.account, timeoutMs, { recovery: true });
+	if (visit.list && visit.list.account !== marker.account) {
+		throw blocked('account_unverified', 'The reserved notebook account is no longer active.');
+	}
+	return visit;
 }

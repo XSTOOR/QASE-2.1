@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { chromium } from 'playwright';
 import { startBusinessOutcomeNotebook } from '../../../scripts/fixtures/business-outcome-notebook.mjs';
-import { reloadNotebookAfterSave, submitNotebookNote } from './notebookSubmission.js';
+import { inspectNotebookAttempt, reloadNotebookAfterSave, submitNotebookNote } from './notebookSubmission.js';
 import { verifyBusinessOutcome } from './verdict.js';
 
 const cases = [
@@ -75,7 +75,8 @@ async function gradeNotebook(page, url, account, buildSha, attemptsDir, timeoutM
 	assert.equal(creates.length, 1);
 	const { id, title } = result.record;
 	const submission = capture('submission', {
-		state: 'responded', createRequests: result.createRequests, status: result.status, reference: alias(id), label: title
+		state: result.state, createRequests: result.createRequests, status: result.status,
+		reference: id == null ? null : alias(id), label: title
 	});
 	const receipt = result.receipt && capture('receipt', { ...result.receipt, reference: alias(result.receipt.reference) });
 	if (receipt) assert.ok(images.get(result.outcome.artifactId)?.length);
@@ -256,6 +257,7 @@ test('BO-001 requires a fresh receipt and exactly one visible row in the same ac
 			const result = await gradeNotebook(page, app.url, app.accounts[0], buildSha, attemptsDir);
 			assert.deepEqual([result.decision.verdict, result.decision.reason, result.decision.step], [verdict, reason, step]);
 			assert.equal(result.savedRow, null);
+			if (change === 'changed account') assert.deepEqual(result.afterSave.rows, []);
 			assert.equal(result.afterReload, null);
 			assert.deepEqual(app.getWriteSnapshot(), {
 				attempts: [{ account: 'A', status: 201, reference: result.savedId }],
@@ -278,7 +280,11 @@ test('notebook submission permission and attempt reservation control writes', as
 		url: app.url, account, label: 'Authorized notebook entry', writeAllowed: true,
 		attemptPath: join(attemptsDir, 'one-save.json'), saveArtifact: async () => 'receipt'
 	};
-	await assert.rejects(submitNotebookNote(page, { ...options, writeAllowed: false }), /explicit authorization/);
+	for (const writeAllowed of [undefined, false, 'true']) {
+		await assert.rejects(submitNotebookNote(page, { ...options, writeAllowed }), {
+			verdict: 'blocked', reason: 'write_not_authorized', message: /explicit authorization/
+		});
+	}
 	await assert.rejects(submitNotebookNote(page, { ...options, url: app.url.replace('/notes', '/other') }), /loopback notebook URL/);
 	assert.equal(page.url(), 'about:blank');
 	assert.deepEqual(await readdir(attemptsDir), []);
@@ -290,6 +296,18 @@ test('notebook submission permission and attempt reservation control writes', as
 	}), /account or starting list/);
 	assert.deepEqual(app.getWriteSnapshot(), { attempts: [], records: [] });
 	await page.close();
+
+	const changed = await browser.newPage();
+	await changed.addInitScript(() => {
+		document.addEventListener('input', event => {
+			if (event.target.name === 'title') document.querySelector('#notebook-account').textContent = 'Signed in as B';
+		});
+	});
+	await assert.rejects(submitNotebookNote(changed, { ...options, attemptPath: join(attemptsDir, 'changed.json') }),
+		{ verdict: 'blocked', reason: 'account_unverified' });
+	assert.deepEqual(app.getWriteSnapshot(), { attempts: [], records: [] });
+	await changed.close();
+	t.diagnostic('No permission, wrong account and changed account before dispatch each produced zero POSTs');
 
 	const first = await browser.newPage();
 	const second = await browser.newPage();
@@ -349,4 +367,123 @@ test('the browser guard blocks a duplicate create emitted by one submit click', 
 	assert.equal(records.length, 1);
 	assert.equal(records[0].title, options.label);
 	assert.deepEqual(attempts, [{ account: 'A', status: 201, reference: records[0].id }]);
+});
+
+test('BO-001 stops when the active session changes during submission', async t => {
+	const browser = await chromium.launch();
+	t.after(() => browser.close());
+	const dir = await attemptDirectory(t);
+	for (const [change, status, alias] of [['expired', 401, null], ['switched', 403, 'B']]) {
+		await t.test(change, async t => {
+			const app = await startBusinessOutcomeNotebook();
+			t.after(() => app.close());
+			const page = await browser.newPage();
+			t.after(() => page.context().close());
+			page.setDefaultTimeout(8000);
+			// The form still displays A when another tab changes the session.
+			await page.exposeFunction('changeSession', async () => {
+				if (change === 'expired') return page.context().clearCookies();
+				const { email, password } = app.accounts[1];
+				const origin = new URL(app.url).origin;
+				const response = await page.request.post(origin + '/login', {
+					headers: { Origin: origin }, form: { email, password }, maxRedirects: 0
+				});
+				assert.equal(response.status(), 303);
+			});
+			await page.addInitScript(() => {
+				const send = window.fetch.bind(window);
+				window.fetch = async (...args) => {
+					await window.changeSession();
+					return send(...args);
+				};
+			});
+			const options = {
+				url: app.url, account: app.accounts[0], label: 'Account A only', writeAllowed: true,
+				attemptPath: join(dir, change + '.json'), saveArtifact: async () => 'receipt'
+			};
+			await assert.rejects(submitNotebookNote(page, options), {
+				verdict: 'blocked', reason: 'account_unverified', status
+			});
+			await assert.rejects(submitNotebookNote(page, options), /already reserved/);
+			assert.deepEqual(app.getWriteSnapshot(), {
+				attempts: [{ account: alias, status, reference: null }], records: []
+			});
+			t.diagnostic(change + ' HTTP=' + status + ' blocked, writes=0');
+		});
+	}
+});
+
+test('BO-001 never resubmits after losing the response or interrupting Chromium after storage', async t => {
+	const buildSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8' }).trim();
+	const dir = await attemptDirectory(t);
+	for (const interrupt of [false, true]) {
+		await t.test(interrupt ? 'T12 browser interrupted' : 'T07 response lost', async t => {
+			const browser = await chromium.launch();
+			t.after(() => browser.close());
+			const page = await browser.newPage();
+			let cookies;
+			let closing;
+			const app = await startBusinessOutcomeNotebook({
+				async afterStore() {
+					cookies = await page.context().cookies();
+					if (interrupt) {
+						closing = browser.close();
+						await closing;
+					}
+					return 'drop';
+				}
+			});
+			t.after(() => app.close());
+			const account = app.accounts[0];
+			const result = await gradeNotebook(page, app.url, account, buildSha, dir);
+			const { decision, submission } = result;
+			assert.deepEqual([decision.verdict, decision.reason, decision.step],
+				['inconclusive', 'submission_unverified', 'submission']);
+			assert.equal(decision.evidenceIds.length, 2);
+			assert.equal(submission.createRequests, 1);
+			assert.equal(submission.state, 'unknown');
+			assert.deepEqual([submission.status, submission.reference, result.savedRow, result.navigation], [null, null, null, null]);
+			await closing;
+			assert.equal(browser.isConnected(), !interrupt);
+			if (!interrupt) {
+				assert.match(await page.locator('#note-receipt').innerText(), /Could not confirm/);
+				// Simulate a delayed application retry after the original observer has returned.
+				const stopped = await page.evaluate(title => fetch('/api/notes?retry=1', {
+					method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title })
+				}).then(() => false, () => true), result.label);
+				assert.equal(stopped, true);
+				await browser.close();
+			}
+			const options = {
+				url: app.url, account, label: result.label, writeAllowed: true,
+				attemptPath: join(dir, decision.identity.attemptId + '.json'), saveArtifact: async () => 'receipt'
+			};
+			const marker = await readFile(options.attemptPath, 'utf8');
+			const restarted = await chromium.launch();
+			t.after(() => restarted.close());
+			const fresh = await restarted.newPage();
+			await fresh.context().addCookies(cookies);
+			const methods = [];
+			fresh.on('request', request => methods.push(request.method()));
+			await assert.rejects(submitNotebookNote(fresh, options), /already reserved/);
+			await assert.rejects(inspectNotebookAttempt(fresh, { ...options, account: app.accounts[1] }), /does not match/);
+			assert.deepEqual(methods, []);
+			const visit = await inspectNotebookAttempt(fresh, options);
+			assert.deepEqual(visit.navigation, { method: 'GET', status: 200, issue: null });
+			assert.equal(visit.list.account, 'A');
+			assert.deepEqual(visit.list.rows.map(row => row.label), [result.label]);
+			assert.deepEqual(methods, ['GET']);
+			await fresh.context().clearCookies();
+			await assert.rejects(inspectNotebookAttempt(fresh, options), { verdict: 'blocked', reason: 'account_unverified' });
+			assert.ok(methods.every(method => method === 'GET'));
+			assert.equal(await readFile(options.attemptPath, 'utf8'), marker);
+			const { attempts, records } = app.getWriteSnapshot();
+			assert.equal(records.length, 1);
+			assert.equal(records[0].account, 'A');
+			assert.equal(records[0].title, result.label);
+			assert.equal(visit.list.rows[0].reference, records[0].id);
+			assert.deepEqual(attempts, [{ account: 'A', status: null, reference: records[0].id }]);
+			t.diagnostic(decision.identity.runId + ' inconclusive, server POSTs=1 writes=1 recovery=GET repeat writes=0');
+		});
+	}
 });
