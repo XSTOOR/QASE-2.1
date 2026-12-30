@@ -77,20 +77,15 @@ async function gradeNotebook(page, url, account, buildSha, attemptsDir) {
 	const submission = capture('submission', {
 		state: 'responded', createRequests: result.createRequests, status: result.status, reference: alias(id), label: title
 	});
-	const { outcome } = result;
-	assert.ok(images.get(outcome.artifactId)?.length);
-	assert.equal(outcome.receipt.kind, 'in-page');
-	assert.equal(outcome.receipt.reference, id);
-	const banner = page.locator('#note-receipt');
-	const receiptText = await banner.innerText();
-	assert.equal(receiptText, outcome.receipt.heading);
-	const receipt = capture('receipt', {
-		reference: alias(outcome.receipt.reference), fresh: receiptText !== result.previousReceipt, visible: await banner.isVisible()
-	});
-	const afterSave = captureList('afterSave', await readNotebookList(page));
-	const refresh = await page.reload();
-	assert.equal(refresh.request().method(), 'GET');
-	const afterReload = captureList('afterReload', await readNotebookList(page));
+	const receipt = result.receipt && capture('receipt', { ...result.receipt, reference: alias(result.receipt.reference) });
+	if (receipt) assert.ok(images.get(result.outcome.artifactId)?.length);
+	const afterSave = result.afterSave && captureList('afterSave', result.afterSave);
+	let afterReload = null;
+	if (result.savedRow) {
+		const refresh = await page.reload();
+		assert.equal(refresh.request().method(), 'GET');
+		afterReload = captureList('afterReload', await readNotebookList(page));
+	}
 	assert.equal(creates.length, 1);
 
 	const facts = { identity, account: account.alias, label, writeAllowed: true, before, submission, receipt, afterSave, afterReload };
@@ -99,10 +94,12 @@ async function gradeNotebook(page, url, account, buildSha, attemptsDir) {
 		return { id, identity, step };
 	});
 	const decision = verifyBusinessOutcome(facts, proof);
-	assert.equal(decision.step, 'afterReload');
-	assert.deepEqual(decision.evidenceIds, proof.map(record => record.id));
-	assert.equal(verifyBusinessOutcome(facts, proof.slice(0, -1)).reason, 'evidence_incomplete');
-	return { decision, afterReload, savedId: id, label, afterSave, submission };
+	if (result.savedRow) {
+		assert.equal(decision.step, 'afterReload');
+		assert.deepEqual(decision.evidenceIds, proof.map(record => record.id));
+		assert.equal(verifyBusinessOutcome(facts, proof.slice(0, -1)).reason, 'evidence_incomplete');
+	}
+	return { decision, afterReload, savedId: id, label, afterSave, submission, savedRow: result.savedRow };
 }
 
 test('BO-001 grades all four browser observations before consulting any write log', async t => {
@@ -120,6 +117,7 @@ test('BO-001 grades all four browser observations before consulting any write lo
 		await page.close();
 		const { decision, afterReload, afterSave, submission } = result;
 		assert.deepEqual([decision.verdict, decision.reason], [verdict, reason]);
+		assert.deepEqual(result.savedRow, { reference: result.savedId, label: result.label });
 		assert.deepEqual(afterSave.rows, [{ reference: submission.reference, label: result.label }]);
 		assert.deepEqual(afterReload.rows, Array.from({ length: count }, () => afterSave.rows[0]));
 		assert.equal(afterReload.ready, variant !== 'unavailable');
@@ -135,6 +133,65 @@ test('BO-001 grades all four browser observations before consulting any write lo
 		assert.deepEqual(attempts, [{ account: 'A', status: 201, reference: savedId }]);
 		assert.deepEqual(records, [{ account: 'A', id: savedId, title: label }]);
 		t.diagnostic(decision.identity.runId + ' matched one create and one stored note in account A');
+	}
+});
+
+test('BO-001 requires a fresh receipt and exactly one visible row in the same account and document', async t => {
+	const buildSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8' }).trim();
+	const attemptsDir = await attemptDirectory(t);
+	const browser = await chromium.launch();
+	t.after(() => browser.close());
+	for (const [change, verdict, reason, step] of [
+		['different ID with the same title', 'failed', 'missing_after_save', 'afterSave'],
+		['correct ID with a different title', 'failed', 'label_mismatch', 'afterSave'],
+		['duplicate ID with a different second title', 'failed', 'duplicate_row', 'afterSave'],
+		['hidden row', 'inconclusive', 'list_incomplete', 'afterSave'],
+		['changed account', 'blocked', 'account_unverified', 'afterSave'],
+		['changed document marker', 'inconclusive', 'evidence_incomplete', 'afterSave'],
+		['wrong receipt reference', 'inconclusive', 'receipt_unverified', 'receipt']
+	]) {
+		await t.test(change, async t => {
+			const app = await startBusinessOutcomeNotebook();
+			t.after(() => app.close());
+			const page = await browser.newPage();
+			t.after(() => page.context().close());
+			await page.addInitScript(kind => {
+				const observer = new MutationObserver(() => {
+					const row = document.querySelector('#notes li[data-reference]');
+					if (!row) return;
+					observer.disconnect();
+					const { reference } = row.dataset;
+					switch (kind) {
+						case 'different ID with the same title':
+							row.dataset.reference = reference + '0';
+							row.lastChild.textContent = ' · Reference ' + row.dataset.reference;
+							break;
+						case 'correct ID with a different title':
+							row.querySelector('.note-title').textContent = row.querySelector('.note-title').innerText.toLowerCase();
+							break;
+						case 'duplicate ID with a different second title': {
+							const duplicate = row.cloneNode(true);
+							duplicate.querySelector('.note-title').textContent = 'Different title';
+							row.after(duplicate);
+							break;
+						}
+						case 'hidden row': row.hidden = true; break;
+						case 'changed account': document.querySelector('#notebook-account').textContent = 'Signed in as B'; break;
+						case 'changed document marker': row.closest('[data-document-id]').dataset.documentId = 'different-doc'; break;
+						case 'wrong receipt reference': document.querySelector('#note-receipt').textContent += '0'; break;
+					}
+				});
+				observer.observe(document, { childList: true, subtree: true });
+			}, change);
+			const result = await gradeNotebook(page, app.url, app.accounts[0], buildSha, attemptsDir);
+			assert.deepEqual([result.decision.verdict, result.decision.reason, result.decision.step], [verdict, reason, step]);
+			assert.equal(result.savedRow, null);
+			assert.equal(result.afterReload, null);
+			assert.deepEqual(app.getWriteSnapshot(), {
+				attempts: [{ account: 'A', status: 201, reference: result.savedId }],
+				records: [{ account: 'A', id: result.savedId, title: result.label }]
+			});
+		});
 	}
 });
 

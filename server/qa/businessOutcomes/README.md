@@ -1,6 +1,6 @@
 # BO-001 · A saved note stays visible after refresh
 
-**Revision 1 · Phase 3.1 · Authorized notebook submission**
+**Revision 1 · Phase 3.2 · Notebook receipt and row verification**
 
 A permitted user creates one note. A pass means that the same account sees the
 exact new record once immediately after saving and once after reloading the list.
@@ -185,8 +185,12 @@ the attempt can be resumed.
 The workflow verifies the signed-in account and initial list, observes the
 blank field's validation and permits at most one matching POST. It returns the
 browser-observed starting list, request count, response status and record,
-and the receipt observer's result. The four-case browser test uses this
-workflow for the save and evaluates the visible list after reload.
+receipt and immediate list. It returns `savedRow` only when a fresh visible
+receipt matches the new HTTP 201 reference and the original notebook document
+shows exactly one visible row with that reference and the submitted title in
+the approved account. The list must be ready and complete. The browser test
+continues to reload after an immediate match and uses the verifier to classify
+any missing, duplicate or mismatched row.
 
 ## T02 example · synthetic data
 

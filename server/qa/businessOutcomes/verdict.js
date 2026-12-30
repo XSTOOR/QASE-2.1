@@ -90,7 +90,7 @@ function indexProof(observation, evidenceRecords) {
 	return indexed;
 }
 
-function checkRows(current, reference, label, step) {
+export function checkNotebookRows(current, reference, label, step) {
 	const matches = current.rows.filter(row => row.reference === reference);
 	if (!matches.length) return { reason: step === 'afterSave' ? 'missing_after_save' : 'missing_after_refresh', count: 0 };
 	if (matches.length > 1) return { reason: 'duplicate_row', count: matches.length };
@@ -177,7 +177,7 @@ export function verifyBusinessOutcome(observation, evidenceRecords = []) {
 		const expected = `One visible row for "${reference}" with label "${label}" in account "${account}" ${when}.`;
 		const viewIssue = checkView(step, current, expected);
 		if (viewIssue) return viewIssue;
-		const issue = checkRows(current, reference, label, step);
+		const issue = checkNotebookRows(current, reference, label, step);
 		if (issue) {
 			const observed = issue.reason === 'label_mismatch'
 				? `The row for "${reference}" displayed label "${issue.actual}" ${when}.`
@@ -207,7 +207,7 @@ export function verifyReloadRecheck(original, originalEvidence, read, readEviden
 		return 'inconclusive';
 	}
 
-	const compare = list => checkRows(list, original.submission.reference, original.label, 'afterReload');
+	const compare = list => checkNotebookRows(list, original.submission.reference, original.label, 'afterReload');
 	const issue = compare(current);
 	if (!issue) return 'not_reproduced';
 	const prior = compare(original.afterReload);

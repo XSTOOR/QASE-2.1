@@ -1,13 +1,15 @@
 import { open } from 'node:fs/promises';
 import { formOutcomeObserver } from '../formOutcome.js';
+import { checkNotebookRows } from './verdict.js';
 
-export async function readNotebookList(page) {
+async function readNotebookView(page) {
 	await page.locator('#notes[data-ready="true"][data-complete="true"], #notes-unavailable:visible')
 		.waitFor({ state: 'attached' });
 	return page.evaluate(() => {
 		const account = document.querySelector('#notebook-account');
 		const list = document.querySelector('#notes');
-		const visible = node => node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+		const banner = document.querySelector('#note-receipt');
+		const visible = node => node?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ?? false;
 		const rows = [...list.querySelectorAll('li')].filter(visible).map(row => {
 			const title = row.querySelector('.note-title');
 			if (!visible(title) || !row.innerText.endsWith('Reference ' + row.dataset.reference)) {
@@ -16,13 +18,20 @@ export async function readNotebookList(page) {
 			return { reference: row.dataset.reference, label: title.innerText };
 		});
 		return {
-			account: visible(account) ? account.innerText.match(/^Signed in as (\S+)$/)?.[1] ?? null : null,
-			documentId: list.closest('[data-document-id]').dataset.documentId,
-			ready: list.dataset.ready === 'true' && list.getAttribute('aria-busy') === 'false',
-			complete: visible(list) && list.dataset.complete === 'true' && rows.length === list.children.length,
-			rows
+			list: {
+				account: visible(account) ? account.innerText.match(/^Signed in as (\S+)$/)?.[1] ?? null : null,
+				documentId: list.closest('[data-document-id]').dataset.documentId,
+				ready: list.dataset.ready === 'true' && list.getAttribute('aria-busy') === 'false',
+				complete: visible(list) && list.dataset.complete === 'true' && rows.length === list.children.length,
+				rows
+			},
+			receiptText: visible(banner) ? banner.innerText.trim().replace(/\s+/g, ' ') : null
 		};
 	});
+}
+
+export async function readNotebookList(page) {
+	return (await readNotebookView(page)).list;
 }
 
 async function reserveAttempt(attemptPath, origin, account) {
@@ -110,9 +119,27 @@ export async function submitNotebookNote(page, { url, account, label, attemptPat
 		]);
 		if (createRequests !== 1) throw new Error('Expected exactly one notebook create.');
 		const { id, title: savedTitle } = await response.json();
+		const outcome = observer.outcomes[0];
+		const view = page.url() === target.href ? await readNotebookView(page) : null;
+		const afterSave = view?.list ?? null;
+		const observedReceipt = outcome?.receipt;
+		const receipt = view && observedReceipt?.kind === 'in-page' && observedReceipt.heading === view.receiptText
+			? {
+				reference: observedReceipt.reference,
+				fresh: view.receiptText !== previousReceipt.trim().replace(/\s+/g, ' '),
+				visible: true
+			}
+			: null;
+		let savedRow = null;
+		if (response.status() === 201 && receipt?.fresh && receipt.reference === id && savedTitle === label &&
+			!before.rows.some(row => row.reference === id) &&
+			afterSave?.account === account.alias && afterSave.documentId === before.documentId &&
+			afterSave.ready && afterSave.complete && !checkNotebookRows(afterSave, id, label, 'afterSave')) {
+			savedRow = afterSave.rows.find(row => row.reference === id);
+		}
 		return {
 			before, createRequests, status: response.status(),
-			record: { id, title: savedTitle }, outcome: observer.outcomes[0], previousReceipt
+			record: { id, title: savedTitle }, outcome, receipt, afterSave, savedRow
 		};
 	} finally {
 		try {
