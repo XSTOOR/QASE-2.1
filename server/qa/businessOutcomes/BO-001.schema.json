@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.example.invalid/qase/bo-001-v1.json",
   "title": "BO-001 revision 1 — notebook save observations",
-  "description": "One original attempt. Use #/$defs/decision for the resulting assessment. Cross-observation checks are specified in README.md.",
+  "description": "One original attempt. Use #/$defs/evidenceRecord for proof metadata and #/$defs/decision for the resulting assessment. Cross-observation checks are specified in README.md.",
   "type": "object",
   "additionalProperties": false,
   "required": ["identity", "account", "label", "writeAllowed", "before", "submission", "receipt", "afterSave", "afterReload"],
@@ -80,6 +80,16 @@
           }
         },
         "evidenceId": { "$ref": "#/$defs/nullableToken" }
+      }
+    },
+    "evidenceRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "identity", "step"],
+      "properties": {
+        "id": { "$ref": "#/$defs/token" },
+        "identity": { "$ref": "#/$defs/identity" },
+        "step": { "enum": ["before", "submission", "receipt", "afterSave", "afterReload"] }
       }
     },
     "decision": {

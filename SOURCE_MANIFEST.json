@@ -6504,11 +6504,19 @@
     },
     {
       "path": "server/qa/businessOutcomes/BO-001.schema.json",
-      "sha256": "aa71c0ff1db7d84089a0c30335b7e93adf864f055028bf902e0ebfccafb6a6b0"
+      "sha256": "f41fa392526bc437500599747dfb26d6274682613535d518d8be68a9fcccc145"
     },
     {
       "path": "server/qa/businessOutcomes/README.md",
-      "sha256": "b89aa299a2a71dca2d1a94f89d78d474c236e9c6e9e8810993c2b838b70bf739"
+      "sha256": "eab0af3729c8ae615341e67dc7265f94ccb0969f2cdaa3ad8a20ee272bca869c"
+    },
+    {
+      "path": "server/qa/businessOutcomes/verdict.js",
+      "sha256": "55fb0741bf39f54f315fb7f6eb1c66c403d481b4c8f823cb6401d637fb6a402d"
+    },
+    {
+      "path": "server/qa/businessOutcomes/verdict.test.js",
+      "sha256": "a0251860ec43beda8e5c4ba9bd5157a1e96ce1a1664689ba9631cae727c1314b"
     },
     {
       "path": "server/qa/capabilities.js",

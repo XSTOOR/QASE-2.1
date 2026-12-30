@@ -1,6 +1,6 @@
 # BO-001 · A saved note stays visible after refresh
 
-**Revision 1 · Phase 1.1 · Contract only**
+**Revision 1 · Phase 1.2 · Saved-observation verifier**
 
 A permitted user creates one note. A pass means that the same account sees the
 exact new record once immediately after saving and once after reloading the list.
@@ -8,18 +8,24 @@ A 201 response and a success message alone cannot prove that outcome.
 
 This rule is for the disposable notebook on a loopback origin. It does not
 grant write access, change Player behavior or assume a customer app has the
-same business rules. The future verifier consumes plain, saved observations.
+same business rules. The verifier consumes plain, saved observations.
 It makes no browser, model, network or database calls.
 
 ## Evidence boundary
 
-[BO-001.schema.json](BO-001.schema.json) defines the observation at the root
-and the assessment at `#/$defs/decision`. Schema validation checks the record
-shape. Phase 1.2 implements comparisons and precedence. Phase 1.3 tests them.
+[BO-001.schema.json](BO-001.schema.json) defines the observation at the root,
+the proof metadata at `#/$defs/evidenceRecord` and the result at `#/$defs/decision`.
+`verifyBusinessOutcome(observation, evidenceRecords)` in [verdict.js](verdict.js)
+checks the record shape, matches evidence to steps and applies the ordered
+rules below. It returns a decision for valid data and throws a TypeError on
+invalid input, mixed identity, repeated evidence ID or wrong evidence step.
 
 - Pin the case revision, build SHA, run, attempt, origin and browser view before
   collecting evidence. Each evidence ID resolves to a separate observation in that
   identity and step. Two observation records may reference the same screenshot.
+  The caller supplies the resolved metadata as `{ id, identity, step }` after
+  checking artifact availability. An ID without a corresponding record does
+  not establish proof.
   Reject malformed records, unknown versions and mixed identities before grading.
   Never count rejected data as an application failure or pass.
 - Use a synthetic account alias and a unique, nonblank test label. Compare full
@@ -47,7 +53,7 @@ shape. Phase 1.2 implements comparisons and precedence. Phase 1.3 tests them.
 
 ## Ordered decision rules
 
-Evaluate in order and stop at the first decisive result. Later missing evidence
+Evaluate steps from baseline to reload and stop at the first decisive result. Later missing evidence
 cannot erase an already proved mismatch. Use the affected step and preserve
 all available supporting evidence IDs in order.
 
@@ -141,8 +147,8 @@ Expected decision
   "verdict": "failed",
   "reason": "missing_after_refresh",
   "step": "afterReload",
-  "expected": "One visible row for R1 with label demo-1-note in account A after refresh.",
-  "observed": "One matching row before refresh, zero on the complete list after refresh.",
+  "expected": "One visible row for \"R1\" with label \"demo-1-note\" in account \"A\" after refresh.",
+  "observed": "0 visible rows matched reference \"R1\" after refresh.",
   "evidenceIds": ["e1","e2","e3","e4","e5"]
 }
 ```
