@@ -1,6 +1,6 @@
 # BO-001 · A saved note stays visible after refresh
 
-**Revision 1 · Phase 3.2 · Notebook receipt and row verification**
+**Revision 1 · Phase 3.3 · Notebook persistence verification**
 
 A permitted user creates one note. A pass means that the same account sees the
 exact new record once immediately after saving and once after reloading the list.
@@ -188,9 +188,15 @@ browser-observed starting list, request count, response status and record,
 receipt and immediate list. It returns `savedRow` only when a fresh visible
 receipt matches the new HTTP 201 reference and the original notebook document
 shows exactly one visible row with that reference and the submitted title in
-the approved account. The list must be ready and complete. The browser test
-continues to reload after an immediate match and uses the verifier to classify
-any missing, duplicate or mismatched row.
+the approved account. The list must be ready and complete.
+
+`reloadNotebookAfterSave(page, { url, save, timeoutMs })` takes that verified
+save and refreshes the same page with a GET. It blocks write requests during
+the reload and waits up to eight seconds by default for the ready list or an
+explicit unavailable state. The return value includes navigation details and
+the observed list. If the list is still loading at the deadline, the browser
+observation records it as unready. The verifier checks that the document is
+fresh and the account still matches before comparing the saved ID and title.
 
 ## T02 example · synthetic data
 

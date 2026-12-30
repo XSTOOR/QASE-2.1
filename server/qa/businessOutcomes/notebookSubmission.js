@@ -2,12 +2,19 @@ import { open } from 'node:fs/promises';
 import { formOutcomeObserver } from '../formOutcome.js';
 import { checkNotebookRows } from './verdict.js';
 
-async function readNotebookView(page) {
-	await page.locator('#notes[data-ready="true"][data-complete="true"], #notes-unavailable:visible')
-		.waitFor({ state: 'attached' });
-	return page.evaluate(() => {
+async function readNotebookView(page, { timeout, captureIncomplete = false } = {}) {
+	let settled = true;
+	try {
+		await page.locator('#notes[data-ready="true"][data-complete="true"][aria-busy="false"], #notes-unavailable:visible')
+			.waitFor({ state: 'attached', timeout });
+	} catch (error) {
+		if (!captureIncomplete || error.name !== 'TimeoutError') throw error;
+		settled = false;
+	}
+	return page.evaluate(settled => {
 		const account = document.querySelector('#notebook-account');
 		const list = document.querySelector('#notes');
+		if (!list) return null;
 		const banner = document.querySelector('#note-receipt');
 		const visible = node => node?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ?? false;
 		const rows = [...list.querySelectorAll('li')].filter(visible).map(row => {
@@ -20,18 +27,27 @@ async function readNotebookView(page) {
 		return {
 			list: {
 				account: visible(account) ? account.innerText.match(/^Signed in as (\S+)$/)?.[1] ?? null : null,
-				documentId: list.closest('[data-document-id]').dataset.documentId,
-				ready: list.dataset.ready === 'true' && list.getAttribute('aria-busy') === 'false',
+				documentId: list.closest('[data-document-id]')?.dataset.documentId ?? null,
+				ready: settled && list.dataset.ready === 'true' && list.getAttribute('aria-busy') === 'false',
 				complete: visible(list) && list.dataset.complete === 'true' && rows.length === list.children.length,
 				rows
 			},
 			receiptText: visible(banner) ? banner.innerText.trim().replace(/\s+/g, ' ') : null
 		};
-	});
+	}, settled);
 }
 
 export async function readNotebookList(page) {
-	return (await readNotebookView(page)).list;
+	return (await readNotebookView(page))?.list ?? null;
+}
+
+function notebookTarget(url) {
+	const target = new URL(url);
+	if (target.protocol !== 'http:' || target.hostname !== '127.0.0.1' || !target.port ||
+		target.href !== target.origin + '/notes') {
+		throw new Error('Expected the approved loopback notebook URL.');
+	}
+	return target;
 }
 
 async function reserveAttempt(attemptPath, origin, account) {
@@ -50,11 +66,7 @@ async function reserveAttempt(attemptPath, origin, account) {
 /** Use one browser page and the same attemptPath for every invocation of a logical attempt. */
 export async function submitNotebookNote(page, { url, account, label, attemptPath, writeAllowed, saveArtifact }) {
 	if (writeAllowed !== true) throw new Error('The notebook write requires explicit authorization.');
-	const target = new URL(url);
-	if (target.protocol !== 'http:' || target.hostname !== '127.0.0.1' || !target.port ||
-		target.href !== target.origin + '/notes') {
-		throw new Error('Expected the approved loopback notebook URL.');
-	}
+	const target = notebookTarget(url);
 	if (typeof label !== 'string' || !/\S/u.test(label) || Array.from(label).length > 100) {
 		throw new Error('Expected a nonblank notebook title of at most 100 characters.');
 	}
@@ -90,7 +102,7 @@ export async function submitNotebookNote(page, { url, account, label, attemptPat
 		async function authorizedView() {
 			if (page.url() !== target.href) throw new Error('The notebook opened an unexpected page.');
 			const view = await readNotebookList(page);
-			if (view.account !== account.alias || !view.ready || !view.complete || !view.documentId ||
+			if (view?.account !== account.alias || !view.ready || !view.complete || !view.documentId ||
 				view.rows.some(row => row.label === label)) {
 				throw new Error('The notebook account or starting list could not be verified.');
 			}
@@ -147,5 +159,46 @@ export async function submitNotebookNote(page, { url, account, label, attemptPat
 		} finally {
 			if (!page.isClosed()) await page.unroute(endpoint, guardCreate);
 		}
+	}
+}
+
+/** Refresh a verified save in its existing browser session and capture the visible list. */
+export async function reloadNotebookAfterSave(page, { url, save, timeoutMs = 8000 }) {
+	const target = notebookTarget(url);
+	if (!save?.savedRow || page.url() !== target.href) {
+		throw new Error('Reload requires an immediate save match on the approved notebook page.');
+	}
+	if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new RangeError('Expected a positive reload timeout in milliseconds.');
+	const deadline = performance.now() + timeoutMs;
+	let blockedWrites = 0;
+	async function allowRead(route) {
+		if (['GET', 'HEAD'].includes(route.request().method())) return route.fallback();
+		blockedWrites++;
+		await route.abort();
+	}
+	const navigation = { method: null, status: null, issue: null };
+	await page.route('**/*', allowRead);
+	try {
+		let view;
+		try {
+			const response = await page.reload({ waitUntil: 'domcontentloaded', timeout: Math.max(1, deadline - performance.now()) });
+			navigation.method = response?.request().method() ?? null;
+			navigation.status = response?.status() ?? null;
+			if (navigation.method === 'GET' && response.ok() && page.url() === target.href) {
+				view = await readNotebookView(page, {
+					timeout: Math.max(1, deadline - performance.now()), captureIncomplete: true
+				});
+			} else {
+				navigation.issue = 'reload_unverified';
+			}
+		} catch (error) {
+			if (error.name !== 'TimeoutError') throw error;
+			navigation.issue = 'reload_timeout';
+		}
+		if (blockedWrites) navigation.issue = 'reload_write_blocked';
+		if (!view && !navigation.issue) navigation.issue = 'list_unavailable';
+		return { navigation, afterReload: navigation.issue ? null : view.list };
+	} finally {
+		if (!page.isClosed()) await page.unroute('**/*', allowRead);
 	}
 }

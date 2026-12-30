@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { chromium } from 'playwright';
 import { startBusinessOutcomeNotebook } from '../../../scripts/fixtures/business-outcome-notebook.mjs';
-import { readNotebookList, submitNotebookNote } from './notebookSubmission.js';
+import { reloadNotebookAfterSave, submitNotebookNote } from './notebookSubmission.js';
 import { verifyBusinessOutcome } from './verdict.js';
 
 const cases = [
@@ -27,7 +27,7 @@ async function attemptDirectory(t) {
 }
 
 // The fixture's settings and private write log are outside this function's inputs.
-async function gradeNotebook(page, url, account, buildSha, attemptsDir) {
+async function gradeNotebook(page, url, account, buildSha, attemptsDir, timeoutMs) {
 	const { origin } = new URL(url);
 	const identity = {
 		schemaVersion: 1, caseId: 'BO-001', revision: 1, runId: randomUUID(), attemptId: randomUUID(),
@@ -80,13 +80,8 @@ async function gradeNotebook(page, url, account, buildSha, attemptsDir) {
 	const receipt = result.receipt && capture('receipt', { ...result.receipt, reference: alias(result.receipt.reference) });
 	if (receipt) assert.ok(images.get(result.outcome.artifactId)?.length);
 	const afterSave = result.afterSave && captureList('afterSave', result.afterSave);
-	let afterReload = null;
-	if (result.savedRow) {
-		const refresh = await page.reload();
-		assert.equal(refresh.request().method(), 'GET');
-		afterReload = captureList('afterReload', await readNotebookList(page));
-	}
-	assert.equal(creates.length, 1);
+	const reload = result.savedRow && await reloadNotebookAfterSave(page, { url, save: result, timeoutMs });
+	const afterReload = reload?.afterReload ? captureList('afterReload', reload.afterReload) : null;
 
 	const facts = { identity, account: account.alias, label, writeAllowed: true, before, submission, receipt, afterSave, afterReload };
 	const proof = records.map(({ id, identity, step, observation }) => {
@@ -94,12 +89,17 @@ async function gradeNotebook(page, url, account, buildSha, attemptsDir) {
 		return { id, identity, step };
 	});
 	const decision = verifyBusinessOutcome(facts, proof);
-	if (result.savedRow) {
+	if (afterReload) {
 		assert.equal(decision.step, 'afterReload');
 		assert.deepEqual(decision.evidenceIds, proof.map(record => record.id));
-		assert.equal(verifyBusinessOutcome(facts, proof.slice(0, -1)).reason, 'evidence_incomplete');
+		const withoutReloadProof = verifyBusinessOutcome(facts, proof.slice(0, -1));
+		assert.equal(withoutReloadProof.reason, afterReload.account === account.alias ? 'evidence_incomplete' : 'account_unverified');
+		assert.ok(!withoutReloadProof.evidenceIds.includes(afterReload.evidenceId));
 	}
-	return { decision, afterReload, savedId: id, label, afterSave, submission, savedRow: result.savedRow };
+	return {
+		decision, afterReload, savedId: id, label, afterSave, submission, savedRow: result.savedRow,
+		navigation: reload?.navigation ?? null, reloadCreateRequests: creates.length - 1
+	};
 }
 
 test('BO-001 grades all four browser observations before consulting any write log', async t => {
@@ -118,6 +118,10 @@ test('BO-001 grades all four browser observations before consulting any write lo
 		const { decision, afterReload, afterSave, submission } = result;
 		assert.deepEqual([decision.verdict, decision.reason], [verdict, reason]);
 		assert.deepEqual(result.savedRow, { reference: result.savedId, label: result.label });
+		assert.deepEqual(result.navigation, { method: 'GET', status: 200, issue: null });
+		assert.equal(result.reloadCreateRequests, 0);
+		assert.equal(afterReload.account, afterSave.account);
+		assert.notEqual(afterReload.documentId, afterSave.documentId);
 		assert.deepEqual(afterSave.rows, [{ reference: submission.reference, label: result.label }]);
 		assert.deepEqual(afterReload.rows, Array.from({ length: count }, () => afterSave.rows[0]));
 		assert.equal(afterReload.ready, variant !== 'unavailable');
@@ -125,7 +129,7 @@ test('BO-001 grades all four browser observations before consulting any write lo
 		runs.push({ app, ...result });
 		t.diagnostic([decision.identity.runId, variant, decision.verdict, decision.reason,
 			'HTTP=' + submission.status, 'afterSave=' + afterSave.rows.length, 'afterReload=' + afterReload.rows.length,
-			'complete=' + afterReload.complete, 'proofs=' + decision.evidenceIds.length].join(' '));
+			'reload=' + result.navigation.method, 'complete=' + afterReload.complete, 'proofs=' + decision.evidenceIds.length].join(' '));
 	}
 
 	for (const { app, decision, savedId, label } of runs) {
@@ -133,6 +137,72 @@ test('BO-001 grades all four browser observations before consulting any write lo
 		assert.deepEqual(attempts, [{ account: 'A', status: 201, reference: savedId }]);
 		assert.deepEqual(records, [{ account: 'A', id: savedId, title: label }]);
 		t.diagnostic(decision.identity.runId + ' matched one create and one stored note in account A');
+	}
+});
+
+test('read-only reload checks readiness, document identity and account before grading the row', async t => {
+	const buildSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8' }).trim();
+	const attemptsDir = await attemptDirectory(t);
+	const browser = await chromium.launch();
+	t.after(() => browser.close());
+	for (const [change, verdict, reason] of [
+		['delayed list', 'passed', 'persisted_once'],
+		['list never ready', 'inconclusive', 'list_incomplete'],
+		['same document ID', 'inconclusive', 'reload_unverified'],
+		['different account', 'blocked', 'account_unverified'],
+		['write attempted on reload', 'inconclusive', 'evidence_incomplete']
+	]) {
+		await t.test(change, async t => {
+			const app = await startBusinessOutcomeNotebook();
+			t.after(() => app.close());
+			const page = await browser.newPage();
+			t.after(() => page.context().close());
+			await page.addInitScript(kind => {
+				document.addEventListener('DOMContentLoaded', () => {
+					const list = document.querySelector('#notes');
+					if (!list) return;
+					const section = list.closest('[data-document-id]');
+					if (performance.getEntriesByType('navigation')[0]?.type !== 'reload') {
+						sessionStorage.setItem('originalNotebookDocument', section.dataset.documentId);
+						return;
+					}
+					if (kind === 'same document ID') {
+						section.dataset.documentId = sessionStorage.getItem('originalNotebookDocument');
+						return;
+					}
+					if (kind === 'different account') {
+						document.querySelector('#notebook-account').textContent = 'Signed in as B';
+						return;
+					}
+					list.dataset.ready = 'false';
+					list.dataset.complete = 'false';
+					list.setAttribute('aria-busy', 'true');
+					const markReady = () => {
+						list.dataset.ready = 'true';
+						list.dataset.complete = 'true';
+						list.setAttribute('aria-busy', 'false');
+					};
+					if (kind === 'delayed list') setTimeout(markReady, 250);
+					if (kind === 'write attempted on reload') {
+						void fetch('/api/notes', {
+							method: 'POST', headers: { 'Content-Type': 'application/json' },
+							body: JSON.stringify({ title: 'Unexpected reload write' })
+						}).then(markReady, markReady);
+					}
+				});
+			}, change);
+			const result = await gradeNotebook(page, app.url, app.accounts[0], buildSha, attemptsDir, 1800);
+			assert.deepEqual([result.decision.verdict, result.decision.reason, result.decision.step], [verdict, reason, 'afterReload']);
+			const attemptedWrite = change === 'write attempted on reload';
+			assert.deepEqual(result.navigation, {
+				method: 'GET', status: 200, issue: attemptedWrite ? 'reload_write_blocked' : null
+			});
+			assert.equal(result.reloadCreateRequests, attemptedWrite ? 1 : 0);
+			assert.deepEqual(app.getWriteSnapshot(), {
+				attempts: [{ account: 'A', status: 201, reference: result.savedId }],
+				records: [{ account: 'A', id: result.savedId, title: result.label }]
+			});
+		});
 	}
 });
 
