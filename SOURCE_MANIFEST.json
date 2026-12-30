@@ -6511,12 +6511,16 @@
       "sha256": "f41fa392526bc437500599747dfb26d6274682613535d518d8be68a9fcccc145"
     },
     {
+      "path": "server/qa/businessOutcomes/notebook.browser.test.js",
+      "sha256": "23677037b6ae0a4a9071e8c12a5644919dbd135633385657acef2ad433a50496"
+    },
+    {
       "path": "server/qa/businessOutcomes/notebook.test.js",
       "sha256": "082533ae3c69ddbcaaf2be48979bb3624711a76b03dca6e2e4f5b1bdf37502fd"
     },
     {
       "path": "server/qa/businessOutcomes/README.md",
-      "sha256": "e46958afed2146c17a267faf14a2a53f2eb49e3c52aaafb31e05abe0b5a8cd8e"
+      "sha256": "760d24d2d252150a078dd1fe16e349e8d95ccb712185801cadd3f35013874b16"
     },
     {
       "path": "server/qa/businessOutcomes/verdict.js",

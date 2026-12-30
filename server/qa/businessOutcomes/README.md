@@ -1,6 +1,6 @@
 # BO-001 · A saved note stays visible after refresh
 
-**Revision 1 · Phase 1.3 · Saved-observation verifier**
+**Revision 1 · Phase 2.3 · Notebook verification**
 
 A permitted user creates one note. A pass means that the same account sees the
 exact new record once immediately after saving and once after reloading the list.
@@ -161,6 +161,15 @@ The snapshot returns copies of the received create attempts and stored records.
 Use it to check the fixture independently of the browser. Pass only the browser
 and response observations to the verifier. The snapshot can be read only by the
 fixture caller. Each server starts with empty memory and fresh test accounts.
+
+From a Git checkout with Playwright Chromium installed, run
+`node --test server/qa/businessOutcomes/notebook.browser.test.js`. The test
+grades all four cases using the browser's create request, response, visible
+receipt and list observations. It also removes the reload proof from each
+assessment and checks for an inconclusive result. Only after grading all four
+does the test compare the account, ID and title against each server's write
+log. Match the diagnostic lines by run ID. Evidence stays in memory during
+this test.
 
 ## T02 example · synthetic data
 
