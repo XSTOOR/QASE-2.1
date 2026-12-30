@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.invalid/qase/bo-001-v1.json",
+  "title": "BO-001 revision 1 — notebook save observations",
+  "description": "One original attempt. Use #/$defs/decision for the resulting assessment. Cross-observation checks are specified in README.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["identity", "account", "label", "writeAllowed", "before", "submission", "receipt", "afterSave", "afterReload"],
+  "properties": {
+    "identity": { "$ref": "#/$defs/identity" },
+    "account": { "$ref": "#/$defs/token" },
+    "label": { "$ref": "#/$defs/label" },
+    "writeAllowed": { "type": "boolean" },
+    "before": { "$ref": "#/$defs/view" },
+    "submission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "createRequests", "status", "reference", "label", "evidenceId"],
+      "properties": {
+        "state": { "enum": ["not_started", "pending", "unknown", "responded"] },
+        "createRequests": { "type": ["integer", "null"], "minimum": 0 },
+        "status": { "type": ["integer", "null"], "minimum": 100, "maximum": 599 },
+        "reference": { "$ref": "#/$defs/nullableToken" },
+        "label": { "anyOf": [{ "$ref": "#/$defs/label" }, { "type": "null" }] },
+        "evidenceId": { "$ref": "#/$defs/nullableToken" }
+      }
+    },
+    "receipt": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["reference", "fresh", "visible", "evidenceId"],
+      "properties": {
+        "reference": { "$ref": "#/$defs/nullableToken" },
+        "fresh": { "type": "boolean" },
+        "visible": { "type": "boolean" },
+        "evidenceId": { "$ref": "#/$defs/nullableToken" }
+      }
+    },
+    "afterSave": { "$ref": "#/$defs/view" },
+    "afterReload": { "$ref": "#/$defs/view" }
+  },
+  "$defs": {
+    "token": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$" },
+    "nullableToken": { "anyOf": [{ "$ref": "#/$defs/token" }, { "type": "null" }] },
+    "label": { "type": "string", "minLength": 1, "maxLength": 100, "pattern": "\\S" },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "caseId", "revision", "runId", "attemptId", "buildSha", "origin", "viewKey"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "caseId": { "const": "BO-001" },
+        "revision": { "const": 1 },
+        "runId": { "$ref": "#/$defs/token" },
+        "attemptId": { "$ref": "#/$defs/token" },
+        "buildSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+        "origin": { "type": "string", "pattern": "^http://127\\.0\\.0\\.1:[1-9][0-9]{0,4}$" },
+        "viewKey": { "$ref": "#/$defs/token" }
+      }
+    },
+    "view": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["account", "documentId", "ready", "complete", "rows", "evidenceId"],
+      "properties": {
+        "account": { "$ref": "#/$defs/nullableToken" },
+        "documentId": { "$ref": "#/$defs/nullableToken" },
+        "ready": { "type": "boolean" },
+        "complete": { "type": "boolean" },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["reference", "label"],
+            "properties": {
+              "reference": { "$ref": "#/$defs/token" },
+              "label": { "$ref": "#/$defs/label" }
+            }
+          }
+        },
+        "evidenceId": { "$ref": "#/$defs/nullableToken" }
+      }
+    },
+    "decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["identity", "verdict", "reason", "step", "expected", "observed", "evidenceIds"],
+      "properties": {
+        "identity": { "$ref": "#/$defs/identity" },
+        "verdict": { "enum": ["passed", "failed", "blocked", "inconclusive"] },
+        "reason": { "type": "string" },
+        "step": { "enum": ["before", "submission", "receipt", "afterSave", "afterReload"] },
+        "expected": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "observed": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "evidenceIds": { "type": "array", "items": { "$ref": "#/$defs/token" }, "uniqueItems": true }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "verdict": { "const": "passed" },
+            "reason": { "const": "persisted_once" },
+            "step": { "const": "afterReload" },
+            "evidenceIds": { "type": "array", "minItems": 5 }
+          }
+        },
+        {
+          "properties": {
+            "verdict": { "const": "failed" },
+            "reason": { "enum": ["missing_after_save", "duplicate_row", "label_mismatch"] },
+            "step": { "const": "afterSave" },
+            "evidenceIds": { "type": "array", "minItems": 4 }
+          }
+        },
+        {
+          "properties": {
+            "verdict": { "const": "failed" },
+            "reason": { "enum": ["missing_after_refresh", "duplicate_row", "label_mismatch"] },
+            "step": { "const": "afterReload" },
+            "evidenceIds": { "type": "array", "minItems": 5 }
+          }
+        },
+        {
+          "properties": {
+            "verdict": { "const": "blocked" },
+            "reason": { "enum": ["write_not_authorized", "account_unverified"] }
+          }
+        },
+        {
+          "properties": {
+            "verdict": { "const": "inconclusive" },
+            "reason": { "enum": ["evidence_incomplete", "list_incomplete", "baseline_conflict", "submission_unverified", "receipt_unverified", "reload_unverified"] }
+          }
+        }
+      ]
+    }
+  }
+}

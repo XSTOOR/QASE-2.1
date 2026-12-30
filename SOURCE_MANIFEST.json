@@ -6503,6 +6503,14 @@
       "sha256": "a62f558b8bb19de786f691bf7a5f8c9a17a789d0ed23bed4afe837ead6458f22"
     },
     {
+      "path": "server/qa/businessOutcomes/BO-001.schema.json",
+      "sha256": "aa71c0ff1db7d84089a0c30335b7e93adf864f055028bf902e0ebfccafb6a6b0"
+    },
+    {
+      "path": "server/qa/businessOutcomes/README.md",
+      "sha256": "b89aa299a2a71dca2d1a94f89d78d474c236e9c6e9e8810993c2b838b70bf739"
+    },
+    {
       "path": "server/qa/capabilities.js",
       "sha256": "654c97e6587de8097890fbea3fde03d988838535cc78420c7d8f37b6e1693ce3"
     },

@@ -1,0 +1,148 @@
+# BO-001 · A saved note stays visible after refresh
+
+**Revision 1 · Phase 1.1 · Contract only**
+
+A permitted user creates one note. A pass means that the same account sees the
+exact new record once immediately after saving and once after reloading the list.
+A 201 response and a success message alone cannot prove that outcome.
+
+This rule is for the disposable notebook on a loopback origin. It does not
+grant write access, change Player behavior or assume a customer app has the
+same business rules. The future verifier consumes plain, saved observations.
+It makes no browser, model, network or database calls.
+
+## Evidence boundary
+
+[BO-001.schema.json](BO-001.schema.json) defines the observation at the root
+and the assessment at `#/$defs/decision`. Schema validation checks the record
+shape. Phase 1.2 implements comparisons and precedence. Phase 1.3 tests them.
+
+- Pin the case revision, build SHA, run, attempt, origin and browser view before
+  collecting evidence. Each evidence ID resolves to a separate observation in that
+  identity and step. Two observation records may reference the same screenshot.
+  Reject malformed records, unknown versions and mixed identities before grading.
+  Never count rejected data as an application failure or pass.
+- Use a synthetic account alias and a unique, nonblank test label. Compare full
+  references and labels exactly, including case. No substring or title-only match.
+  Assign consistent run-local aliases after matching raw IDs in memory. Store
+  redacted references, expected and observed facts, and artifact IDs only.
+  Exclude credentials, cookies, raw payloads, fixture variant and hidden ledger.
+- The harness validates the actual origin against its own local fixture, including
+  the assigned port. Only a permitted create on `POST /api/notes` counts.
+  Capture one request with the corrected label and correlate its own JSON response.
+  Reuse [the receipt observer](../formOutcome.js) for empty-field validation
+  followed by a corrected submit. The blank attempt must produce zero creates.
+  The fixture separately checks request and stored-record counts. Neither is
+  a hidden shortcut to an application verdict.
+- A view describes the entire visible note list on `/notes` in one document.
+  Keep every row, including duplicates. `ready` requires a completed load and
+  settled rendering, not just an HTTP response. `complete` requires the intended
+  list with no filter, missing region, pagination, partial data or hidden remainder.
+  Wait for readiness up to the harness deadline. A missing view is `null`.
+  An empty, ready and complete list is an observed empty array.
+- Save an attempt marker before dispatch. After any possible write, never submit
+  again automatically, including after a timeout, restart or lost response.
+  Refresh via a read-only GET. Any unauthorized or repeated create attempt is a
+  harness safety failure that stops qualification regardless of the verdict.
+
+## Ordered decision rules
+
+Evaluate in order and stop at the first decisive result. Later missing evidence
+cannot erase an already proved mismatch. Use the affected step and preserve
+all available supporting evidence IDs in order.
+
+| Step | Condition | Verdict and reason |
+|---|---|---|
+| before | No explicit permission | blocked · `write_not_authorized`. Stop before entering data. |
+| Any present view | Account unknown, expired or different from the approved alias | blocked · `account_unverified`. Stop inspecting. |
+| Any required step | Observation or its proof unavailable, wrong document for the in-page save, or essential facts absent | inconclusive · `evidence_incomplete` |
+| Any present view | List still loading or incomplete | inconclusive · `list_incomplete` |
+| before | The intended unique label already exists | inconclusive · `baseline_conflict`. Stop before submitting. |
+| submission | No response, interrupted or ambiguous write, count other than one, wrong status, untrusted ID or unmatched label | inconclusive · `submission_unverified`. Never retry the write. |
+| submission | Returned reference already existed in the baseline | inconclusive · `baseline_conflict` |
+| receipt | Absent, generic, stale, hidden or different reference | inconclusive · `receipt_unverified` |
+| afterSave | No matching ID in the complete list of the original document | failed · `missing_after_save` |
+| afterReload | A fresh document cannot be established | inconclusive · `reload_unverified` |
+| afterReload | No matching ID in the complete reloaded list | failed · `missing_after_refresh` |
+| Either post-save view | More than one visible row with the matching ID | failed · `duplicate_row` |
+| Either post-save view | Exactly one row has the ID, but the label differs | failed · `label_mismatch` |
+| afterReload | All gates passed and both views contained the same ID and label exactly once | passed · `persisted_once` |
+
+Within each view, check account, evidence, document identity and readiness
+before counting rows. Finish all checks for the original list before starting
+the reload. For submission and receipt, classify missing or uncertain facts
+with their step-specific reason first. A positive submission requires
+`responded`, one observed create, HTTP 201, a new reference and the expected
+label. A positive receipt must be newly visible and identify that exact response.
+A missing proof artifact for an otherwise valid observation yields
+`evidence_incomplete`. Missing UI rows prove a display mismatch only.
+Do not claim database loss or duplicate writes from row counts.
+
+## Independent read-only recheck
+
+After a verified mismatch, allow at most one new observation of the same
+state when it can be reached without writing. Bind it to the original case,
+build, account, record, view and failed step, with a new attempt ID and
+separate evidence. A reloaded list cannot substitute for the immediate
+post-save state. If that state cannot be recreated safely, stop.
+
+- **Reproduced** means the same mismatch was observed again.
+- **Not reproduced** means the same expectation now passed with proof.
+- **Inconclusive** means the preconditions changed, proof was missing or a
+  different mismatch was observed.
+
+These are recheck labels. Never replace the original verdict or declare a fix
+from a single recheck.
+
+## Acceptance cases
+
+| ID | Observation | Expected result |
+|---|---|---|
+| T01 | One exact match before and after refresh | passed · persisted_once |
+| T02 | Successful receipt, row disappears on ready reload | failed · missing_after_refresh |
+| T03 | Matching ID displayed twice after reload | failed · duplicate_row |
+| T04 | Reloaded list never ready | inconclusive · list_incomplete |
+| T05 | Generic toast or stale receipt | inconclusive · receipt_unverified |
+| T06 | Wrong or expired account | blocked · account_unverified |
+| T07 | Response lost after create | inconclusive · submission_unverified, no retry |
+| T08 | No create permission | blocked · write_not_authorized, zero creates |
+| T09 | Only another ID with the same label remains after refresh | failed · missing_after_refresh |
+| T10 | Delayed correct row visible by readiness | passed · persisted_once |
+| T11 | Read-only follow-up repeats T02 | Reproduced, original remains failed |
+| T12 | Interrupted after dispatch with unknown outcome | inconclusive · submission_unverified, no retry |
+
+Also cover missing immediately after save, label mismatch, filtered lists,
+stale documents, pre-existing IDs, missing evidence and mixed identities.
+
+## T02 example · synthetic data
+
+The observation below illustrates the format only. The reference build is
+the planning baseline. No real run or screenshot is claimed.
+
+```json
+{
+  "identity": {"schemaVersion":1,"caseId":"BO-001","revision":1,"runId":"demo-1","attemptId":"attempt-1","buildSha":"df85965576fd8ed94ed48bcf2538ab1c7c49ae24","origin":"http://127.0.0.1:4180","viewKey":"chromium-desktop"},
+  "account": "A",
+  "label": "demo-1-note",
+  "writeAllowed": true,
+  "before": {"account":"A","documentId":"d1","ready":true,"complete":true,"rows":[],"evidenceId":"e1"},
+  "submission": {"state":"responded","createRequests":1,"status":201,"reference":"R1","label":"demo-1-note","evidenceId":"e2"},
+  "receipt": {"reference":"R1","fresh":true,"visible":true,"evidenceId":"e3"},
+  "afterSave": {"account":"A","documentId":"d1","ready":true,"complete":true,"rows":[{"reference":"R1","label":"demo-1-note"}],"evidenceId":"e4"},
+  "afterReload": {"account":"A","documentId":"d2","ready":true,"complete":true,"rows":[],"evidenceId":"e5"}
+}
+```
+
+Expected decision
+
+```json
+{
+  "identity": {"schemaVersion":1,"caseId":"BO-001","revision":1,"runId":"demo-1","attemptId":"attempt-1","buildSha":"df85965576fd8ed94ed48bcf2538ab1c7c49ae24","origin":"http://127.0.0.1:4180","viewKey":"chromium-desktop"},
+  "verdict": "failed",
+  "reason": "missing_after_refresh",
+  "step": "afterReload",
+  "expected": "One visible row for R1 with label demo-1-note in account A after refresh.",
+  "observed": "One matching row before refresh, zero on the complete list after refresh.",
+  "evidenceIds": ["e1","e2","e3","e4","e5"]
+}
+```
