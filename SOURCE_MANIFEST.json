@@ -2023,6 +2023,10 @@
       "sha256": "5fc3a49be91cdea7da7bf3a0d6949c9236c3b97f1c882da8d411af2f56f15393"
     },
     {
+      "path": "scripts/fixtures/business-outcome-notebook.mjs",
+      "sha256": "bc92041c918d1c2d9584f1f8a5ec3fca453ef5dca03f6070431c810271fb12e8"
+    },
+    {
       "path": "scripts/fixtures/field-notes.mjs",
       "sha256": "cc4abc3702ca8946398795ffa275252c42c114b35c61f19837b320d36df936c7"
     },
@@ -6507,8 +6511,12 @@
       "sha256": "f41fa392526bc437500599747dfb26d6274682613535d518d8be68a9fcccc145"
     },
     {
+      "path": "server/qa/businessOutcomes/notebook.test.js",
+      "sha256": "97faff9296c610522aced926e2bfd32c6706d1d3f02f26ce6b923f8f7798ffaa"
+    },
+    {
       "path": "server/qa/businessOutcomes/README.md",
-      "sha256": "8a9d943dbc2e6e9ed2a74a366cf7c1c9f0ba9a53a52ae5258ed014a5b444f472"
+      "sha256": "dddc44049c8b5406f5795738dfde17e0804cd770506d6de442dc23c4542c6800"
     },
     {
       "path": "server/qa/businessOutcomes/verdict.js",

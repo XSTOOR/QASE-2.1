@@ -132,6 +132,25 @@ Run `node --test server/qa/businessOutcomes/verdict.test.js` from the repository
 root. These cases use synthetic saved facts. Browser timing, artifact availability
 and actual write counts require the fixture and browser harness.
 
+## Disposable notebook
+
+Import `startBusinessOutcomeNotebook()` from
+[business-outcome-notebook.mjs](../../../scripts/fixtures/business-outcome-notebook.mjs).
+It returns a loopback `url` for `/notes`, synthetic `accounts` for two isolated
+sessions, `getWriteSnapshot()` for test assertions and an async `close()`.
+Open `url` in an empty browser context to reach the sign-in form.
+
+Use `#notebook-account[data-account]` for the visible account alias and
+`[data-document-id]` to distinguish a reload from an in-page save.
+`#notes[data-ready="true"][data-complete="true"]` contains the full list.
+Every row has a `data-reference` and a `.note-title`. A successful save returns
+HTTP 201 with the new ID and shows it in the visible `#note-receipt`.
+
+The snapshot returns copies of the received create attempts and stored records.
+Use it to check the fixture independently of the browser. Pass only the browser
+and response observations to the verifier. The snapshot can be read only by the
+fixture caller. Each server starts with empty memory and fresh test accounts.
+
 ## T02 example · synthetic data
 
 The observation below illustrates the format only. The reference build is
