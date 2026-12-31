@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { reloadNotebookAfterSave, submitNotebookNote } from './notebookSubmission.js';
-import { verifyBusinessOutcome } from './verdict.js';
+import { verifyBusinessOutcome, verifyReloadRecheck } from './verdict.js';
 
 const steps = ['before', 'submission', 'receipt', 'afterSave', 'afterReload'];
 const stepNames = {
@@ -24,6 +24,9 @@ function aliaser(prefix) {
 		return values.get(value);
 	};
 }
+
+const proofRecords = records => records.map(({ image, ...proof }) => proof);
+const counts = snapshot => ({ createRequests: snapshot.attempts.length, storedRecords: snapshot.records.length });
 
 async function screenshot(page, url, approvedAccount, list, receiptReference, reference) {
 	if (page.isClosed() || page.url() !== url || list?.account !== approvedAccount) return null;
@@ -47,8 +50,23 @@ async function screenshot(page, url, approvedAccount, list, receiptReference, re
 	}
 }
 
+async function captureView(page, { url, account, step, list, receiptReference, reference, document, identity, directory }) {
+	const bytes = await screenshot(page, url, account, list, receiptReference, reference);
+	const image = bytes && { file: step + '.png', sha256: digest(bytes) };
+	if (image) await writeFile(join(directory, image.file), bytes, { flag: 'wx' });
+	const id = randomUUID();
+	return {
+		record: { id, identity, step, image },
+		view: {
+			account: list.account, documentId: document(list.documentId), ready: list.ready, complete: list.complete,
+			rows: list.rows.map(row => ({ reference: reference(row.reference), label: row.label })),
+			evidenceId: id
+		}
+	};
+}
+
 /** Collect and save a single disposable notebook attempt. The ledger contributes counts only. */
-export async function saveNotebookEvidence(page, { app, outputDirectory, buildSha, writeAllowed }) {
+export async function saveNotebookEvidence(page, { app, outputDirectory, buildSha, writeAllowed, recheckMissing = false }) {
 	const { url, accounts } = app;
 	const account = accounts[0];
 	const identity = {
@@ -74,14 +92,12 @@ export async function saveNotebookEvidence(page, { app, outputDirectory, buildSh
 	}
 	async function recordView(step, list, receiptReference) {
 		if (!list) return null;
-		const bytes = await screenshot(page, url, account.alias, list, receiptReference, reference);
-		const image = bytes && { file: step + '.png', sha256: digest(bytes) };
-		if (image) await writeFile(join(directory, image.file), bytes, { flag: 'wx' });
-		await record(step, {
-			account: list.account, documentId: document(list.documentId), ready: list.ready, complete: list.complete,
-			rows: list.rows.map(row => ({ reference: reference(row.reference), label: row.label }))
-		}, image);
-		return image;
+		const capture = await captureView(page, {
+			url, account: account.alias, step, list, receiptReference, reference, document, identity, directory
+		});
+		facts[step] = capture.view;
+		records.push(capture.record);
+		return capture.record.image;
 	}
 
 	let save;
@@ -113,15 +129,66 @@ export async function saveNotebookEvidence(page, { app, outputDirectory, buildSh
 		}
 	}
 
-	const decision = verifyBusinessOutcome(facts, records.map(({ image, ...proof }) => proof));
-	const { attempts, records: stored } = app.getWriteSnapshot();
+	const decision = verifyBusinessOutcome(facts, proofRecords(records));
+	const snapshot = app.getWriteSnapshot();
 	const report = {
 		version: 1, facts, records, decision, stop,
-		fixtureValidation: { createRequests: attempts.length, storedRecords: stored.length }
+		fixtureValidation: counts(snapshot)
 	};
 	await writeFile(join(directory, 'review.html'), renderReview(report), { flag: 'wx' });
 	await writeFile(join(directory, 'evidence.json'), JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
+	if (recheckMissing && decision.verdict === 'failed' && decision.reason === 'missing_after_refresh') {
+		await saveMissingRowRecheck(page, { app, save, report, snapshot, directory, reference, document });
+	}
 	return directory;
+}
+
+async function saveMissingRowRecheck(page, { app, save, report, snapshot, directory, reference, document }) {
+	// Reserve this original attempt's single follow-up before refreshing.
+	const followUp = join(directory, 'recheck');
+	await mkdir(followUp);
+	const identity = { ...report.facts.identity, attemptId: randomUUID() };
+	const { navigation, afterReload } = await reloadNotebookAfterSave(page, { url: app.url, save });
+	const capture = afterReload && await captureView(page, {
+		url: app.url, account: report.facts.account, step: 'afterReload', list: afterReload,
+		reference, document, identity, directory: followUp
+	});
+	const read = { identity, afterReload: capture?.view ?? null };
+	const records = capture ? [capture.record] : [];
+	const afterSnapshot = app.getWriteSnapshot();
+	const fixtureValidation = { before: counts(snapshot), after: counts(afterSnapshot) };
+	const recheck = {
+		version: 1, originalAttemptId: report.facts.identity.attemptId, read, records, navigation,
+		outcome: recheckOutcome(report, read, records, navigation), fixtureValidation
+	};
+	await writeFile(join(followUp, 'review.html'), renderRecheck(report, recheck), { flag: 'wx' });
+	await writeFile(join(followUp, 'evidence.json'), JSON.stringify(recheck, null, 2) + '\n', { flag: 'wx' });
+	if (!isDeepStrictEqual(snapshot, afterSnapshot)) throw new Error('The read-only recheck changed the fixture write log.');
+}
+
+function recheckOutcome(original, read, records, navigation) {
+	const outcome = verifyReloadRecheck(original.facts, proofRecords(original.records), read, proofRecords(records));
+	if (navigation.method !== 'GET' || navigation.status !== 200 || navigation.issue) return 'inconclusive';
+	return outcome;
+}
+
+function renderRecheck(original, recheck) {
+	const { read, outcome, originalAttemptId, fixtureValidation, navigation, records } = recheck;
+	return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">' +
+		'<title>BO-001 missing-row recheck</title><style>body{max-width:56rem;margin:2rem auto;padding:0 1rem;' +
+		'font:1rem system-ui}img{max-width:100%;border:1px solid #aaa}pre{overflow:auto;background:#f2f4f8;padding:1rem}</style>' +
+		'<h1>BO-001 · Missing-row recheck</h1><p><strong>' + escapeHtml(outcome.replace('_', ' ').toUpperCase()) + '</strong></p>' +
+		'<p><a href="../review.html">Original result</a> · ' + escapeHtml(original.decision.verdict.toUpperCase()) +
+		' · ' + escapeHtml(original.decision.reason) + '</p>' +
+		'<p>Original attempt ' + escapeHtml(originalAttemptId) + '<br>Recheck attempt ' + escapeHtml(read.identity.attemptId) +
+		'<br>Run ' + escapeHtml(read.identity.runId) + '</p>' +
+		'<h2>Read-only refresh</h2><p>' + escapeHtml(navigation.method ?? 'No method') + ' · HTTP ' +
+		escapeHtml(navigation.status ?? 'unknown') + (navigation.issue ? ' · ' + escapeHtml(navigation.issue) : '') + '</p>' +
+		'<pre>' + escapeHtml(JSON.stringify(read.afterReload, null, 2)) + '</pre>' +
+		(records[0]?.image ? '<img src="afterReload.png" alt="Notebook list after the independent refresh">' : '') +
+		'<h2>Independent fixture counts</h2><p>Create requests ' + fixtureValidation.before.createRequests + ' → ' +
+		fixtureValidation.after.createRequests + ' · Stored records ' + fixtureValidation.before.storedRecords + ' → ' +
+		fixtureValidation.after.storedRecords + '</p><p><a href="evidence.json">Recheck evidence JSON</a></p></html>\n';
 }
 
 function renderReview({ facts, records, decision, stop, fixtureValidation }) {
@@ -151,13 +218,10 @@ function renderReview({ facts, records, decision, stop, fixtureValidation }) {
 		' · Stored records ' + fixtureValidation.storedRecords + '</p><p><a href="evidence.json">Evidence JSON</a></p></html>\n';
 }
 
-/** Reopen an attempt using only the saved directory and the BO-001 rules. */
-export async function reviewNotebookEvidence(directory) {
-	const report = JSON.parse(await readFile(join(directory, 'evidence.json'), 'utf8'));
-	if (report.version !== 1) throw new Error('Unknown notebook evidence version.');
+async function checkArchivedRecords(directory, facts, records) {
 	const seenSteps = new Set();
-	for (const { id, step, image } of report.records) {
-		if (!steps.includes(step) || seenSteps.has(step) || report.facts[step]?.evidenceId !== id) {
+	for (const { id, step, image } of records) {
+		if (!steps.includes(step) || seenSteps.has(step) || facts[step]?.evidenceId !== id) {
 			throw new Error('Notebook evidence step does not match the saved observation.');
 		}
 		seenSteps.add(step);
@@ -170,13 +234,44 @@ export async function reviewNotebookEvidence(directory) {
 			}
 		}
 	}
-	if (steps.some(step => report.facts[step]?.evidenceId && !seenSteps.has(step))) {
+	if (steps.some(step => facts[step]?.evidenceId && !seenSteps.has(step))) {
 		throw new Error('A saved notebook observation is missing its evidence record.');
 	}
-	const decision = verifyBusinessOutcome(report.facts, report.records.map(({ image, ...proof }) => proof));
+}
+
+/** Reopen an attempt using only the saved directory and the BO-001 rules. */
+export async function reviewNotebookEvidence(directory) {
+	const report = JSON.parse(await readFile(join(directory, 'evidence.json'), 'utf8'));
+	if (report.version !== 1) throw new Error('Unknown notebook evidence version.');
+	await checkArchivedRecords(directory, report.facts, report.records);
+	const decision = verifyBusinessOutcome(report.facts, proofRecords(report.records));
 	if (!isDeepStrictEqual(decision, report.decision)) throw new Error('Notebook decision does not match the saved evidence.');
 	if (await readFile(join(directory, 'review.html'), 'utf8') !== renderReview(report)) {
 		throw new Error('Notebook review does not match the saved evidence.');
 	}
 	return report;
+}
+
+/** Check both results from disk after the notebook has stopped. */
+export async function reviewNotebookRecheck(directory) {
+	const original = await reviewNotebookEvidence(directory);
+	const followUp = join(directory, 'recheck');
+	const recheck = JSON.parse(await readFile(join(followUp, 'evidence.json'), 'utf8'));
+	const { version, originalAttemptId, read, records, navigation, outcome, fixtureValidation } = recheck;
+	const { attemptId, ...context } = original.facts.identity;
+	const { attemptId: recheckId, ...recheckContext } = read.identity;
+	if (version !== 1 || original.decision.reason !== 'missing_after_refresh' || originalAttemptId !== attemptId ||
+		!recheckId || recheckId === attemptId || !isDeepStrictEqual(recheckContext, context)) {
+		throw new Error('The recheck does not belong to the original missing-row attempt.');
+	}
+	await checkArchivedRecords(followUp, read, records);
+	if (recheckOutcome(original, read, records, navigation) !== outcome ||
+		await readFile(join(followUp, 'review.html'), 'utf8') !== renderRecheck(original, recheck)) {
+		throw new Error('The recheck result does not match the saved evidence.');
+	}
+	if (!isDeepStrictEqual(fixtureValidation.before, original.fixtureValidation) ||
+		!isDeepStrictEqual(fixtureValidation.after, fixtureValidation.before)) {
+		throw new Error('The saved fixture counts changed during the recheck.');
+	}
+	return { original, recheck };
 }

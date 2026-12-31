@@ -1,6 +1,6 @@
 # BO-001 · A saved note stays visible after refresh
 
-**Revision 1 · Phase 4.1 · Notebook save evidence and offline review**
+**Revision 1 · Phase 4.2 · Notebook save evidence and read-only recheck**
 
 A permitted user creates one note. A pass means that the same account sees the
 exact new record once immediately after saving and once after reloading the list.
@@ -239,6 +239,20 @@ images. The fixture's independent counts appear separately from the verdict.
 Recompute the verdict and check image integrity from the saved files with
 `node scripts/run-bo-notebook.mjs review <attempt-directory>`. The review
 command reads local files and requires no running browser or notebook server.
+
+To capture a fresh missing-row failure and recheck it once in the same
+signed-in browser session, run these commands.
+
+```sh
+node scripts/run-bo-notebook.mjs recheck ../outputs/bo-001-evidence
+node scripts/run-bo-notebook.mjs review-recheck <original-attempt-directory>
+```
+
+The first command saves the original bundle before issuing one read-only
+refresh. The `recheck` subdirectory holds its own attempt ID, screenshot,
+evidence and label. Open `recheck/review.html` to see the independent fixture
+counts before and after, and follow **Original result** to see the unchanged
+failure. Keep the complete attempt directory for offline review.
 
 ## T02 example · synthetic data
 

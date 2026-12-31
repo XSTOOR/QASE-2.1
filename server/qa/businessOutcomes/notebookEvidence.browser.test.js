@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
 import { startBusinessOutcomeNotebook } from '../../../scripts/fixtures/business-outcome-notebook.mjs';
-import { reviewNotebookEvidence, saveNotebookEvidence } from './notebookEvidence.js';
+import { reviewNotebookEvidence, reviewNotebookRecheck, saveNotebookEvidence } from './notebookEvidence.js';
 
 test('BO-001 saves redacted evidence and reopens it with the app and Chromium stopped', async t => {
 	const buildSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8' }).trim();
@@ -112,4 +112,72 @@ test('BO-001 saves redacted evidence and reopens it with the app and Chromium st
 	const image = join(directory, 'afterSave.png');
 	await writeFile(image, Buffer.concat([await readFile(image), Buffer.from('changed')]));
 	await assert.rejects(reviewNotebookEvidence(directory), /screenshot does not match/);
+});
+
+test('BO-001 rechecks the missing row with one GET and preserves the original report', async t => {
+	const buildSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8' }).trim();
+	const root = await mkdtemp(join(tmpdir(), 'bo-recheck-'));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const browser = await chromium.launch();
+	const app = await startBusinessOutcomeNotebook({ variant: 'missing' });
+	const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+	page.setDefaultTimeout(8000);
+	const endpoint = new URL('/api/notes', app.url).href;
+	const postSave = [];
+	let writeSeen = false;
+	page.on('request', request => {
+		if (writeSeen) postSave.push([request.method(), request.url()]);
+		if (request.url() === endpoint && request.method() === 'POST') writeSeen = true;
+	});
+	const files = ['evidence.json', 'review.html', 'afterReload.png'];
+	let savedOriginal;
+	let directory;
+	try {
+		await page.route(app.url, async route => {
+			if (postSave.length === 2) {
+				const [attempt] = await readdir(root);
+				savedOriginal = await Promise.all(files.map(file => readFile(join(root, attempt, file))));
+			}
+			await route.fallback();
+		});
+		directory = await saveNotebookEvidence(page, {
+			app, outputDirectory: root, buildSha, writeAllowed: true, recheckMissing: true
+		});
+		assert.deepEqual(postSave, [['GET', app.url], ['GET', app.url]]);
+		assert.ok(savedOriginal);
+		assert.deepEqual(await Promise.all(files.map(file => readFile(join(directory, file)))), savedOriginal);
+	} finally {
+		await browser.close();
+		await app.close();
+	}
+
+	await assert.rejects(fetch(app.url), /fetch failed/);
+	const { original, recheck } = await reviewNotebookRecheck(directory);
+	assert.deepEqual([original.decision.verdict, original.decision.reason], ['failed', 'missing_after_refresh']);
+	assert.equal(recheck.outcome, 'reproduced');
+	assert.deepEqual(recheck.navigation, { method: 'GET', status: 200, issue: null });
+	assert.deepEqual(recheck.fixtureValidation, {
+		before: { createRequests: 1, storedRecords: 1 }, after: { createRequests: 1, storedRecords: 1 }
+	});
+	assert.equal(recheck.read.identity.runId, original.facts.identity.runId);
+	assert.notEqual(recheck.read.identity.attemptId, original.facts.identity.attemptId);
+	assert.notEqual(recheck.read.afterReload.documentId, original.facts.afterReload.documentId);
+	assert.notEqual(recheck.read.afterReload.evidenceId, original.facts.afterReload.evidenceId);
+	assert.deepEqual(recheck.read.afterReload.rows, []);
+	assert.equal(recheck.read.afterReload.complete, true);
+	assert.equal(recheck.records[0].image.file, 'afterReload.png');
+	const html = await readFile(join(directory, 'recheck', 'review.html'), 'utf8');
+	assert.match(html, /REPRODUCED/);
+	assert.match(html, /href="\.\.\/review\.html"/);
+	const reviewer = await chromium.launch();
+	try {
+		const offline = await reviewer.newPage({ offline: true });
+		await offline.goto(pathToFileURL(join(directory, 'recheck', 'review.html')).href);
+		assert.match(await offline.locator('body').innerText(), /Create requests 1 → 1 · Stored records 1 → 1/);
+		assert.ok(await offline.locator('img').evaluate(image => image.complete && image.naturalWidth > 0));
+		await offline.getByRole('link', { name: 'Original result' }).click();
+		assert.match(await offline.locator('body').innerText(), /FAILED · missing_after_refresh/);
+	} finally {
+		await reviewer.close();
+	}
 });
