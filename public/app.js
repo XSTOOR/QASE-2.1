@@ -53,7 +53,7 @@ import { channelFor as channelForClient } from './browserChannels.js';
 import { fallbackOptionsFor, availabilityMeta, describeQueue } from './deviceRuntimeUi.js';
 import { resolveActiveRuntimeEnvironment, viewForSelection, deviceKindFor } from './activeRuntimeEnvironment.js';
 import { playerCompanionLayout } from './qaPlayerPlanView.js';
-import { PLAYER_PILOT_CASES, playerPilotTag, playerPilotTags } from './qaPlayerPilotCases.js';
+import { PLAYER_PILOT_CASES, playerPilotTag, playerPilotTags, selectsNotebookCase } from './qaPlayerPilotCases.js';
 import { appendToolBadge, appendJevStatusLine, appendActivityMeta, activityRunIdOf } from './activityToolView.js';
 import { chromeViewModel } from './browserChrome.js';
 import {
@@ -8602,11 +8602,12 @@ async function startRunForTestCase(testCase) {
 	qaUi._testCaseSnapshot = testCase;
 	$('qa-selected-case').textContent = testCase.caseNumber + ' · ' + testCase.title;
 	const pilot = PLAYER_PILOT_CASES.find(item => testCase.tags?.includes(playerPilotTag(item)));
-	if (pilot) {
+	const caseChecks = selectsNotebookCase(testCase) ? ['forms'] : pilot?.checks;
+	if (caseChecks) {
 		$('qa-goal').value = '';
 		qaGoalDraft = undefined;
-		for (const input of qaSelectableInputs()) input.checked = pilot.checks.includes(input.value);
-		for (const input of qaUi.scopeOptions.querySelectorAll('.qa-scope')) input.checked = pilot.checks.includes(input.value);
+		for (const input of qaSelectableInputs()) input.checked = caseChecks.includes(input.value);
+		for (const input of qaUi.scopeOptions.querySelectorAll('.qa-scope')) input.checked = caseChecks.includes(input.value);
 		refreshQaSelection();
 	}
 	if (testCase.generation) { qaUi.targetUrl.value = testCase.sourceUrl; syncQaSubmitState(); }
@@ -8634,7 +8635,7 @@ const workflow = {
 	platformsOf,
 	caseEnvLines,
 	oneClickRun(testCase) {
-		if (testCase.generation || playerPilotTags(testCase).length) {
+		if (testCase.generation || playerPilotTags(testCase).length || selectsNotebookCase(testCase)) {
 			$('test-cases')?.close();
 			return startRunForTestCase(testCase);
 		}

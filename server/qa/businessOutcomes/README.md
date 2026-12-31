@@ -6,10 +6,33 @@ A permitted user creates one note. A pass means that the same account sees the
 exact new record once immediately after saving and once after reloading the list.
 A 201 response and a success message alone cannot prove that outcome.
 
-This rule is for the disposable notebook on a loopback origin. It does not
-grant write access, change Player behavior or assume a customer app has the
-same business rules. The verifier consumes plain, saved observations.
-It makes no browser, model, network or database calls.
+This rule is for the disposable notebook on a loopback origin. Both the
+standalone harness and the reviewed QA Player case use the same verifier.
+It consumes saved observations and makes no browser, model, network or
+database calls.
+
+## QA Player pilot
+
+On a disposable, local QASE instance, set `QASE_QA_ENGINE=player`,
+`QASE_BO001_NOTEBOOK_URL` to the fixture's exact loopback `/notes` URL and
+`QASE_BO001_BUILD_SHA` to the full commit SHA of the running build. Permit the
+loopback host through the instance's browser policy. Keep the Player's
+reservation directory (by default `.qase/business-outcomes`) across restarts.
+
+Create the approved case using the exported `notebookCase` definition in
+`server/qa/player/businessOutcomeCase.js`. Open it from Test cases and choose
+the Focused profile and one desktop Chromium view. The launcher selects Forms.
+Enter the configured notebook URL, approve test writes, and provide the
+authorized account A credentials and login URL under Advanced options.
+
+The Player saves the versioned BO-001 facts and verdict under the reviewed
+case in the report. Its existing Results rows link to run-scoped screenshots.
+A lost response leaves the verdict inconclusive and the same run's
+reservation prevents a repeat write. The review uses browser and response
+evidence. Independent fixture counts are used separately in regression tests.
+
+Run `node --test server/qa/player/businessOutcomeCase.browser.test.js` to
+exercise launch, evidence, Results refresh and the single-write guard.
 
 ## Evidence boundary
 

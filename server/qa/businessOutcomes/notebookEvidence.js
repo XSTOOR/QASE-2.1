@@ -103,10 +103,26 @@ export async function saveNotebookEvidence(page, { app, outputDirectory, buildSh
 		schemaVersion: 1, caseId: 'BO-001', revision: 1, runId: randomUUID(), attemptId: randomUUID(),
 		buildSha, origin: new URL(url).origin, viewKey: 'chromium-desktop'
 	};
-	const label = 'Notebook ' + identity.runId;
 	const directory = join(outputDirectory, identity.attemptId);
 	await mkdir(outputDirectory, { recursive: true });
 	await mkdir(directory);
+	const { report, save, reference, document } = await captureNotebookEvidence(page, {
+		url, account, identity, directory, writeAllowed
+	});
+	const snapshot = app.getWriteSnapshot();
+	report.fixtureValidation = counts(snapshot);
+	checkWriteCounts(report);
+	await writeFile(join(directory, 'review.html'), renderReview(report), { flag: 'wx' });
+	await writeFile(join(directory, 'evidence.json'), JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
+	if (recheckMissing && report.decision.verdict === 'failed' && report.decision.reason === 'missing_after_refresh') {
+		await saveMissingRowRecheck(page, { app, save, report, snapshot, directory, reference, document });
+	}
+	return directory;
+}
+
+/** Capture redacted browser observations in an already reserved directory. */
+export async function captureNotebookEvidence(page, { url, account, identity, directory, writeAllowed, authorizeWrite }) {
+	const label = 'Notebook ' + identity.runId;
 	const reference = aliaser('R');
 	const document = aliaser('D');
 	const facts = {
@@ -135,7 +151,7 @@ export async function saveNotebookEvidence(page, { app, outputDirectory, buildSh
 	let navigation = null;
 	try {
 		save = await submitNotebookNote(page, {
-			url, account, label, attemptPath: join(directory, 'reservation.json'), writeAllowed,
+			url, account, label, attemptPath: join(directory, 'reservation.json'), writeAllowed, authorizeWrite,
 			captureBefore: before => recordView('before', before),
 			// The receipt observer proves the receipt. The archived image masks the raw ID.
 			saveArtifact: async () => undefined
@@ -143,6 +159,7 @@ export async function saveNotebookEvidence(page, { app, outputDirectory, buildSh
 	} catch (error) {
 		if (!['blocked', 'inconclusive'].includes(error.verdict)) throw error;
 		if (error.reason) stop = { verdict: error.verdict, reason: error.reason, status: error.status };
+		if (error.reason === 'write_not_authorized') facts.writeAllowed = false;
 		if (error.blockedView) {
 			// Only the last pre-dispatch view belongs in the archive.
 			if (facts.before) {
@@ -176,18 +193,7 @@ export async function saveNotebookEvidence(page, { app, outputDirectory, buildSh
 	}
 
 	const decision = verifyBusinessOutcome(facts, proofRecords(records, facts));
-	const snapshot = app.getWriteSnapshot();
-	const report = {
-		version: 1, facts, records, decision, stop, navigation,
-		fixtureValidation: counts(snapshot)
-	};
-	checkWriteCounts(report);
-	await writeFile(join(directory, 'review.html'), renderReview(report), { flag: 'wx' });
-	await writeFile(join(directory, 'evidence.json'), JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
-	if (recheckMissing && decision.verdict === 'failed' && decision.reason === 'missing_after_refresh') {
-		await saveMissingRowRecheck(page, { app, save, report, snapshot, directory, reference, document });
-	}
-	return directory;
+	return { report: { version: 1, facts, records, decision, stop, navigation }, save, reference, document };
 }
 
 async function saveMissingRowRecheck(page, { app, save, report, snapshot, directory, reference, document }) {

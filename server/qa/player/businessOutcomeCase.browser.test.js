@@ -1,0 +1,196 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createSqaTestServer, launchSqaTestBrowser } from '../../../scripts/sqa-test-runtime.mjs';
+import { startBusinessOutcomeNotebook } from '../../../scripts/fixtures/business-outcome-notebook.mjs';
+import { notebookCase } from './businessOutcomeCase.js';
+
+const buildSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8' }).trim();
+
+async function json(url, status, data) {
+	const response = await fetch(url, data === undefined ? {} : {
+		method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
+	});
+	const body = await response.json();
+	assert.equal(response.status, status, JSON.stringify(body));
+	return body;
+}
+
+async function completed(url) {
+	const deadline = Date.now() + 25000;
+	while (Date.now() < deadline) {
+		const result = await json(url, 200);
+		if (['done', 'error', 'interrupted', 'awaiting_input'].includes(result.status)) {
+			assert.equal(result.status, 'done', JSON.stringify(result.messages?.slice(-3)));
+			return result;
+		}
+		await new Promise(resolve => setTimeout(resolve, 150));
+	}
+	assert.fail('BO-001 run did not complete.');
+}
+
+async function launchFromDashboard(browser, base, target, input) {
+	const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+	page.setDefaultTimeout(15000);
+	await page.addLocatorHandler(page.locator('#feedback-modal[open]'), dialog => dialog.locator('#feedback-close').click());
+	try {
+		await page.goto(base + '/#/runs/new');
+		await page.locator('#qa-target-url').fill(target);
+		await page.locator('#qa-player-profile').selectOption('focused');
+		await page.locator('#nav-test-cases').click();
+		await page.locator('#tc-tbody tr').filter({ hasText: input.testCaseId }).getByRole('button', { name: 'Run', exact: true }).click();
+		await page.locator('#qa-selected-case').filter({ hasText: input.testCaseId }).waitFor();
+		await page.locator('.qa-launch-options summary').click();
+		await page.locator('#qa-account-username').fill(input.testAccount.username);
+		await page.locator('#qa-account-password').fill(input.testAccount.password);
+		await page.locator('#qa-account-login-url').fill(input.testAccount.loginUrl);
+		await page.locator('#qa-account-consent').check();
+		await page.locator('#qa-allow-test-writes').check();
+		await page.locator('#journey-next').click();
+		assert.deepEqual(await page.locator('input[name="qa-test"]:checked').evaluateAll(inputs => inputs.map(input => input.value)), ['forms']);
+		await page.locator('#journey-next').click();
+		const [created, kickoff] = await Promise.all([
+			page.waitForResponse(r => r.url() === base + '/api/sessions' && r.request().method() === 'POST'),
+			page.waitForResponse(r => r.url().startsWith(base + '/api/sessions/') && r.url().endsWith('/message') && r.request().method() === 'POST'),
+			page.locator('#qa-submit').click()
+		]);
+		assert.equal(created.status(), 201, await created.text());
+		const session = await created.json();
+		assert.equal(kickoff.url(), base + '/api/sessions/' + session.id + '/message');
+		assert.equal(kickoff.status(), 200, await kickoff.text());
+		return session;
+	} finally {
+		await page.close();
+	}
+}
+
+test('reviewed BO-001 runs through the Player and persists verifiable Results evidence', { timeout: 200000 }, async t => {
+	const archive = process.env.QASE_BO_PLAYER_OUTPUT;
+	if (archive) await mkdir(archive, { recursive: true });
+	const root = await mkdtemp(join(archive || tmpdir(), 'bo-player-'));
+	if (!archive) t.after(() => rm(root, { recursive: true, force: true }));
+	let modelCalls = 0;
+	const model = createServer((request, response) => {
+		modelCalls++;
+		response.writeHead(500).end();
+	});
+	await new Promise(resolve => model.listen(0, '127.0.0.1', resolve));
+	t.after(() => new Promise(resolve => { model.close(resolve); model.closeAllConnections(); }));
+	const modelUrl = 'http://127.0.0.1:' + model.address().port;
+	const browser = await launchSqaTestBrowser('chromium');
+	t.after(() => browser.close());
+	for (const variant of ['healthy', 'missing']) {
+		await t.test(variant, async t => {
+			let lost = false;
+			const app = await startBusinessOutcomeNotebook({ variant, afterStore: () => lost ? 'drop' : undefined });
+			t.after(() => app.close());
+			const dir = join(root, variant);
+			const runtime = await createSqaTestServer(dir, { env: {
+				QASE_QA_ENGINE: 'player', QASE_REPLAY: 'true', QASE_PLAYER_PLANNER: 'assisted',
+				QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1',
+				QASE_BO001_NOTEBOOK_URL: app.url, QASE_BO001_BUILD_SHA: buildSha,
+				QASE_API_KEY: 'fixture-key', QASE_PROVIDER: 'custom', QASE_MODEL: 'fixture-model',
+				QASE_BASE_URL: modelUrl, QASE_REASONER_BASE_URL: modelUrl, QASE_JEV_BASE_URL: modelUrl,
+				QASE_REASONER_VISION: 'false'
+			} });
+			t.after(() => runtime.stop());
+			await runtime.start();
+			const base = runtime.base;
+			const record = await json(base + '/api/test-cases', 201, {
+				...notebookCase, environmentIds: ['ENV-MAC-MACIMAC24-M1-VENTURA-CHR-151']
+			});
+			const { email, password } = app.accounts[0];
+			const input = {
+				testCaseId: record.caseNumber, qaPlayerProfile: 'focused', selectedTests: ['forms'],
+				allowTestWrites: true, testAccount: { authorized: true, username: email, password,
+					loginUrl: new URL('/login', app.url).href, expectedUrl: app.url }
+			};
+			await json(base + '/api/sessions', 422, { ...input, allowTestWrites: false });
+			await json(base + '/api/sessions', 422, { ...input, selectedTests: ['forms', 'navigation'] });
+			assert.deepEqual(app.getWriteSnapshot(), { attempts: [], records: [] });
+
+			let launched;
+			if (variant === 'healthy') {
+				launched = await launchFromDashboard(browser, base, app.url, input);
+			} else {
+				launched = await json(base + '/api/sessions', 201, input);
+				const url = base + '/api/sessions/' + launched.id;
+				await json(url + '/message', 400, { text: new URL('/wrong', app.url).href });
+				await json(url + '/message', 200, { text: app.url });
+			}
+			const sessionUrl = base + '/api/sessions/' + launched.id;
+			const result = await completed(sessionUrl);
+			const healthy = variant === 'healthy';
+			assert.equal(result.report.verdict, healthy ? 'pass' : 'fail');
+			assert.equal(result.report.engine.replayEnabled, false);
+			assert.equal(result.report.engine.replayed, 0);
+			const [scenario] = result.report.qaEngine.plan.scenarios;
+			assert.equal(result.report.qaEngine.plan.scenarios.length, 1);
+			assert.equal(scenario.unit, 'reviewed_case');
+			const check = scenario.reviewedCase;
+			const { decision, facts, records } = check.businessOutcome;
+			assert.equal(decision.reason, healthy ? 'persisted_once' : 'missing_after_refresh');
+			assert.equal(facts.identity.runId, launched.id);
+			assert.equal(facts.identity.buildSha, buildSha);
+			assert.equal(facts.submission.status, 201);
+			assert.equal(facts.submission.reference, 'R1');
+			assert.equal(facts.afterReload.rows.length, healthy ? 1 : 0);
+			assert.equal(check.steps.at(-1).state, healthy ? 'passed' : 'failed');
+			assert.equal(app.getWriteSnapshot().attempts.length, 1);
+			assert.equal(app.getWriteSnapshot().records.length, 1);
+			const reservation = await readFile(join(dir, '.qase/business-outcomes', launched.id, 'reservation.json'), 'utf8');
+			assert.equal(JSON.parse(reservation).state, 'reserved');
+			const original = JSON.stringify(result);
+			for (const privateValue of [email, password, app.getWriteSnapshot().records[0].id]) {
+				assert.ok(!original.includes(privateValue), 'Saved Player result contains private data');
+			}
+			for (const record of records.filter(item => item.artifactId)) {
+				const image = await fetch(sessionUrl + '/artifacts/' + record.artifactId);
+				assert.equal(image.status, 200);
+				assert.match(image.headers.get('content-type'), /^image\/png/);
+				assert.ok((await image.arrayBuffer()).byteLength > 8);
+			}
+			await runtime.stop();
+			await runtime.start();
+			assert.deepEqual((await json(sessionUrl, 200)).report, result.report);
+			const page = await browser.newPage();
+			try {
+				await page.goto(base + '/#/runs/' + launched.id + '/results');
+				await page.reload();
+				const row = page.locator('#pane-report.is-active [data-case-step="BO-001:afterReload"]');
+				await row.waitFor({ timeout: 15000 });
+				assert.equal(await row.getAttribute('data-state'), healthy ? 'passed' : 'failed');
+				const href = await row.getByRole('link', { name: 'View step screenshot' }).getAttribute('href');
+				assert.equal(href, '/api/sessions/' + launched.id + '/artifacts/' + check.steps.at(-1).artifactId);
+			} finally {
+				await page.close();
+			}
+			assert.equal(app.getWriteSnapshot().records.length, 1);
+			if (!healthy) return;
+			lost = true;
+			const second = await json(base + '/api/sessions', 201, input);
+			await json(base + '/api/sessions/' + second.id + '/message', 200, { text: app.url });
+			const interrupted = await completed(base + '/api/sessions/' + second.id);
+			const outcome = interrupted.report.qaEngine.plan.scenarios[0].reviewedCase.businessOutcome;
+			assert.equal(interrupted.report.verdict, 'partial');
+			assert.equal(outcome.decision.reason, 'submission_unverified');
+			assert.equal(outcome.facts.submission.createRequests, 1);
+			assert.equal(app.getWriteSnapshot().attempts.length, 2);
+			assert.equal(app.getWriteSnapshot().records.length, 2);
+
+			const reserved = await json(base + '/api/sessions', 201, input);
+			await mkdir(join(dir, '.qase/business-outcomes', reserved.id));
+			await json(base + '/api/sessions/' + reserved.id + '/message', 200, { text: app.url });
+			const resumed = await completed(base + '/api/sessions/' + reserved.id);
+			assert.equal(resumed.report.verdict, 'partial');
+			assert.match(resumed.report.summary, /already reserved a save/);
+			assert.equal(app.getWriteSnapshot().attempts.length, 2);
+			assert.equal(app.getWriteSnapshot().records.length, 2);
+		});
+	}
+	assert.equal(modelCalls, 0);
+});

@@ -73,7 +73,7 @@ async function reserveAttempt(attemptPath, origin, account) {
 }
 
 /** Use one browser page and the same attemptPath for every invocation of a logical attempt. */
-export async function submitNotebookNote(page, { url, account, label, attemptPath, writeAllowed, saveArtifact, captureBefore }) {
+export async function submitNotebookNote(page, { url, account, label, attemptPath, writeAllowed, saveArtifact, captureBefore, authorizeWrite }) {
 	if (writeAllowed !== true) throw blocked('write_not_authorized', 'The notebook write requires explicit authorization.');
 	const target = notebookTarget(url);
 	const alias = account?.alias;
@@ -163,6 +163,9 @@ export async function submitNotebookNote(page, { url, account, label, attemptPat
 		await title.fill(label);
 		const current = await authorizedView();
 		if (current.documentId !== before.documentId) throw new Error('The notebook document changed before submission.');
+		if (authorizeWrite && !await authorizeWrite()) {
+			throw blocked('write_not_authorized', 'The notebook write approval could not be revalidated.');
+		}
 
 		// The reservation survives a failed connection, partial body or browser shutdown.
 		// The page guard outlives this function. Capture can still observe late

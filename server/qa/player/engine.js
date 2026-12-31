@@ -43,6 +43,7 @@ import { observePage, describeFeatures, templateGroup } from './observe.js';
 import { chooseTools, prioritizeSignInPages } from './decide.js';
 import { observedJourneys, followObservedJourney } from './observedJourneys.js';
 import { executeSignedInJourney } from './signedInJourney.js';
+import { notebookCase, runNotebookCase, selectsNotebookCase } from './businessOutcomeCase.js';
 import { pilotCaseFor, recordPilotExecution, runPilotCase } from './pilotCases.js';
 import { selectReviewedCases } from './caseSelection.js';
 import { planOptionalCases } from './casePlanner.js';
@@ -201,6 +202,9 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 	if (!session.targetUrl) {
 		await runStore.setStatus(session, 'awaiting_input', 'Waiting for a target URL.');
 		return;
+	}
+	if (selectsNotebookCase(session.testCaseSnapshot)) {
+		return runBusinessOutcomePlayer({ session, runStore, env, signal, artifactStore });
 	}
 	if (session.hybrid?.approvedSignedInJourney) {
 		return runSignedInPlayer({ session, runStore, env, signal, artifactStore });
@@ -1407,6 +1411,58 @@ async function signedInReplaySource({ session, runStore, artifactStore, plan }) 
 	};
 }
 
+async function runBusinessOutcomePlayer({ session, runStore, env, signal, artifactStore }) {
+	const state = session.hybrid ??= {};
+	const views = state.launchPlan?.views ?? [];
+	const result = {
+		id: 'case:' + session.testCaseSnapshot.caseNumber, caseNumber: session.testCaseSnapshot.caseNumber,
+		title: notebookCase.title, pilotId: 'BO-001', definitionRevision: 1, state: 'running', steps: []
+	};
+	state.views = views.map(({ key, label, engine, profile }) => ({ key, label, engine, viewport: profile.viewport }));
+	if (state.views.length === 1) result.view = state.views[0];
+	const startedAt = Date.now();
+	Object.assign(state, { version: PLAYER_VERSION, architecture: PLAYER_ARCHITECTURE, engine: 'qase-player',
+		status: 'running', phase: 'journey', startedAt, replayEnabled: false, replayed: 0, businessOutcomeCase: result,
+		phases: { journey: { status: 'running', startedAt } }, limitations: [],
+		coverage: { pages: 0, viewports: [], interactions: 0, forms: 0, securityChecks: 0, linksChecked: 0 }
+	});
+	session.qaExecutionMode = 'hybrid';
+	await runStore.setStatus(session, 'running');
+	const checkpoint = () => runStore.commit(session, 'hybrid.state', { hybrid: publicPlayerState(session), checkpoint: true });
+	await checkpoint();
+	try {
+		await runNotebookCase({ session, runStore, env, signal, artifactStore, views, result });
+	} catch {
+		Object.assign(result, { state: 'inconclusive', reason: 'The Player could not prepare the notebook attempt.' });
+	}
+	const endedAt = Date.now();
+	const verdict = { passed: 'pass', failed: 'fail', blocked: 'blocked' }[result.state] ?? 'partial';
+	const gaps = ['partial', 'blocked'].includes(verdict);
+	const outcome = result.businessOutcome;
+	state.signedIn = Boolean(outcome && outcome.facts.before?.account === outcome.facts.account);
+	if (outcome?.facts.before) {
+		state.coverage.pages = 1;
+		state.coverage.viewports = [result.view.label];
+		state.coverage.forms = Number(outcome.facts.submission.createRequests > 0);
+	}
+	state.status = 'done';
+	state.phase = 'publish';
+	state.updatedAt = endedAt;
+	state.elapsedMs = endedAt - startedAt;
+	Object.assign(state.phases.journey, { status: 'done', endedAt });
+	state.phases.publish = { status: 'done', startedAt: endedAt, endedAt };
+	if (gaps) state.limitations = [{ message: result.reason, affectsCoverage: true }];
+	session.report = {
+		verdict, summary: 'BO-001 · ' + result.reason, ts: endedAt, findings: [],
+		covered: gaps ? [] : [result.title], notCovered: state.limitations.map(item => item.message), coverageGaps: gaps,
+		engine: { architecture: PLAYER_ARCHITECTURE, views: state.views, replayEnabled: false, replayed: 0 },
+		qaEngine: { plan: publicPlayerState(session).plan, coverage: state.coverage }
+	};
+	await checkpoint();
+	await runStore.commit(session, 'report', { report: session.report });
+	await runStore.setStatus(session, 'done');
+}
+
 async function runSignedInPlayer({ session, runStore, env, signal, artifactStore }) {
 	const state = session.hybrid;
 	const plan = state.approvedSignedInJourney;
@@ -1542,8 +1598,8 @@ export function publicPlayerState(session) {
 	const journeyState = item => item.outcome === 'failed' ? 'failed' : item.outcome === 'passed' ? 'passed' : item.outcome === 'blocked' ? 'blocked' : item.outcome === 'not_executed' ? 'not_executed' : item.outcome ? 'inconclusive' : 'running';
 	const journeys = state.journeys ?? (state.journey ? [{ ...state.journey, id: 'journey', owner: true }] : []);
 	scenarios.unshift(...journeys.map((item, index) => ({ id: item.id ?? `journey-${index}`, unit: 'explore', workflow: Boolean(item.owner), title: `${item.owner ? 'Your journey' : 'Journey'}: ${item.goal}`, state: journeyState(item), reason: item.reason, evidence: item.evidence ?? [], artifactId: item.artifactId, priority: -1, origin: item.owner ? 'owner' : 'observed', revision: 0, findings: 0, candidates: 0 })));
-	if (state.pilotCase) {
-		const pilot = redact(session.id, state.pilotCase);
+	if (state.pilotCase || state.businessOutcomeCase) {
+		const pilot = redact(session.id, state.pilotCase ?? state.businessOutcomeCase);
 		scenarios.unshift({ id: pilot.id, unit: 'reviewed_case', title: `${pilot.caseNumber} · ${pilot.title}`,
 			state: pilot.state, reason: pilot.reason, origin: 'owner', reviewedCase: pilot });
 	}
@@ -1562,7 +1618,8 @@ export function publicPlayerState(session) {
 	const plan = { revisions: [], scenarios };
 	return {
 		version: PLAYER_VERSION, architecture: PLAYER_ARCHITECTURE, engine: 'qase-player', status: state.status, phase: state.phase,
-		phases: STAGES.filter(([id]) => !state.approvedSignedInJourney || ['signin', 'journey', 'publish'].includes(id))
+		phases: STAGES.filter(([id]) => state.businessOutcomeCase ? ['journey', 'publish'].includes(id)
+			: !state.approvedSignedInJourney || ['signin', 'journey', 'publish'].includes(id))
 			.map(([id, label]) => ({ id, label, status: state.phases?.[id]?.status ?? 'pending', detail: state.phases?.[id]?.detail, startedAt: state.phases?.[id]?.startedAt, endedAt: state.phases?.[id]?.endedAt })),
 		coverage: state.coverage, limitations: state.limitations, models: state.models, candidates: state.candidates?.length ?? 0,
 		startedAt: state.startedAt, updatedAt: state.updatedAt, elapsedMs: state.elapsedMs,

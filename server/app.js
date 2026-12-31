@@ -26,6 +26,7 @@ import { sanitizeErrorDetail } from './errorSanitizer.js';
 import { createQaState } from './qa/engine.js';
 import { publicQaState, validateQaViews } from './qa/index.js';
 import { validateSignedInJourney } from './qa/player/signedInJourney.js';
+import { selectsNotebookCase, validateNotebookLaunch } from './qa/player/businessOutcomeCase.js';
 import { createPlayerLaunchPlan, playerOptions } from './qa/player/engine.js';
 import { playerLaunchProfiles } from './qa/player/launchPlan.js';
 import { retestFinding } from './qa/retest.js';
@@ -3796,6 +3797,19 @@ export function createApplication(options = {}) {
 			// The engine follows the selected browser (Safari → WebKit, Firefox →
 			// Gecko); an unrunnable selection fails here, before a run exists.
 			const testCase = await resolveTestCaseForRun(services, request.body?.testCaseId, environment?.envId, {role:request.auth?.role, allowWrites:request.body?.allowTestWrites === true, riskApproval:request.body?.riskApproval === true});
+			let approvedBusinessOutcome;
+			if (selectsNotebookCase(testCase)) {
+				try {
+					approvedBusinessOutcome = validateNotebookLaunch({
+						env: options.environment ?? process.env, record: testCase, profile: playerProfile, checks: selectedTests,
+						account: testAccount && { authorized: true, loginUrl: testAccount.loginUrl, expectedUrl: testAccount.expectedUrl },
+						allowWrites: request.body.allowTestWrites === true,
+						signedInJourney: approvedSignedInJourney, fanout: request.body.crossBrowserEngines?.length
+					});
+				} catch (error) {
+					throw new PublicInputError(error.message, 422);
+				}
+			}
 			if (playerPilotTags(testCase).length && (!playerProfile || approvedSignedInJourney)) {
 				response.status(422).json({ error: 'Choose a Focused run or Site audit to run this Player pilot case.' });
 				return;
@@ -3973,6 +3987,10 @@ export function createApplication(options = {}) {
 				session.hybrid.requestedViews = playerViews;
 			}
 			if (approvedSignedInJourney) session.hybrid.approvedSignedInJourney = approvedSignedInJourney;
+			if (approvedBusinessOutcome) {
+				session.hybrid.approvedBusinessOutcome = approvedBusinessOutcome;
+				session.hybrid.auth.expectedUrl = approvedBusinessOutcome.target;
+			}
 			if (playerProfile) {
 				session.hybrid.engineChoice = 'player';
 				session.hybrid.launchPlan = createPlayerLaunchPlan({ ...session, qaViews: playerViews }, playerProfile, process.env);
@@ -4899,6 +4917,10 @@ export function createApplication(options = {}) {
 		const url = extractUrl(text);
 		if (session.mode === 'founder' && !session.targetUrl && !url) {
 			response.status(400).json({ error: 'Founder Mode needs a target URL before the review can start.' });
+			return;
+		}
+		if (!session.targetUrl && session.hybrid?.approvedBusinessOutcome && url !== session.hybrid.approvedBusinessOutcome.target) {
+			response.status(400).json({ error: 'Use the approved notebook URL for this BO-001 run.' });
 			return;
 		}
 		if (session.mode === 'founder' && !session.targetUrl && url && session.founder?.scope?.target?.url) {

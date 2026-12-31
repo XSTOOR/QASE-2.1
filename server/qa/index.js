@@ -9,10 +9,12 @@
 import { isDeviceId } from '../deviceProfiles.js';
 import { runQaEngine, publicQaState as publicAdaptiveState } from './engine.js';
 import { runPlayer, publicPlayerState } from './player/engine.js';
+import { selectsNotebookCase } from './player/businessOutcomeCase.js';
 
 export { ENGINE_VERSION, isQaEngineSession } from './engine.js';
 
 export function qaEngineFor(session, env = process.env) {
+	if (selectsNotebookCase(session.testCaseSnapshot)) return 'player';
 	if (session.hybrid?.architecture === 'player') return 'player';
 	if (session.hybrid?.architecture === 'adaptive' && Object.keys(session.hybrid.phases ?? {}).length) return 'adaptive';
 	const choice = session.qaEngine ?? session.hybrid?.engineChoice;
