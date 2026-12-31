@@ -85,6 +85,16 @@ test('T05 generic, stale, hidden, wrong and absent receipts give no credit', () 
 
 const views = ['before', 'afterSave', 'afterReload'];
 
+test('T06 a linked refusal blocks the save and an unproved status earns no verdict of refusal', () => {
+	for (const status of [401, 403]) {
+		const { observation, evidence } = fixture();
+		Object.assign(observation.submission, { status, reference: null, label: null });
+		observation.receipt = observation.afterSave = observation.afterReload = null;
+		assertOutcome(observation, evidence.slice(0, 2), 'blocked', 'account_unverified', 'submission');
+		assertOutcome(observation, evidence.slice(0, 1), 'inconclusive', 'submission_unverified', 'submission');
+	}
+});
+
 test('T06 wrong or expired account blocks before evidence, readiness or row checks', () => {
 	for (const step of views) {
 		for (const account of ['B', null]) {

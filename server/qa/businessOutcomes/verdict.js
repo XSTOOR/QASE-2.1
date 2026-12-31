@@ -151,6 +151,11 @@ export function verifyBusinessOutcome(observation, evidenceRecords = []) {
 
 	const expectedSubmit = `One create request returning HTTP 201, a new reference and label "${label}".`;
 	const hasSubmissionProof = includeProof('submission');
+	if (hasSubmissionProof && submission.state === 'responded' && submission.createRequests === 1 &&
+		[401, 403].includes(submission.status)) {
+		return decision('blocked', 'account_unverified', 'submission', 'An authorized notebook session.',
+			`The notebook refused the save with HTTP ${submission.status}.`);
+	}
 	if (submission.state !== 'responded' || submission.createRequests !== 1 ||
 		submission.status !== 201 || !submission.reference || submission.label !== label) {
 		return decision('inconclusive', 'submission_unverified', 'submission', expectedSubmit,

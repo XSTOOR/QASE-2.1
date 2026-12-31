@@ -135,7 +135,11 @@ export async function submitNotebookNote(page, { url, account, label, attemptPat
 		async function authorizedView() {
 			if (page.url() !== target.href) throw new Error('The notebook opened an unexpected page.');
 			const view = (await readNotebookView(page, { expectedAccount: alias }))?.list;
-			if (view?.account !== alias) throw blocked('account_unverified', 'The notebook account or starting list could not be verified.');
+			if (view?.account !== alias) {
+				const error = blocked('account_unverified', 'The notebook account or starting list could not be verified.');
+				error.blockedView = view;
+				throw error;
+			}
 			if (!view.ready || !view.complete || !view.documentId ||
 				view.rows.some(row => row.label === label)) {
 				throw new Error('The notebook account or starting list could not be verified.');

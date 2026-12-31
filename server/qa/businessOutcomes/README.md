@@ -1,6 +1,6 @@
 # BO-001 · A saved note stays visible after refresh
 
-**Revision 1 · Phase 4.2 · Notebook save evidence and read-only recheck**
+**Revision 1 · Phase 4.3 · Notebook save acceptance matrix**
 
 A permitted user creates one note. A pass means that the same account sees the
 exact new record once immediately after saving and once after reloading the list.
@@ -64,6 +64,7 @@ all available supporting evidence IDs in order.
 | Any required step | Observation or its proof unavailable, wrong document for the in-page save, or essential facts absent | inconclusive · `evidence_incomplete` |
 | Any present view | List still loading or incomplete | inconclusive · `list_incomplete` |
 | before | The intended unique label already exists | inconclusive · `baseline_conflict`. Stop before submitting. |
+| submission | One observed submission has a linked HTTP 401 or 403 response | blocked · `account_unverified`. Stop before checking the receipt. |
 | submission | No response, interrupted or ambiguous write, count other than one, wrong status, untrusted ID or unmatched label | inconclusive · `submission_unverified`. Never retry the write. |
 | submission | Returned reference already existed in the baseline | inconclusive · `baseline_conflict` |
 | receipt | Absent, generic, stale, hidden or different reference | inconclusive · `receipt_unverified` |
@@ -131,6 +132,12 @@ stale documents, pre-existing IDs, missing evidence and mixed identities.
 Run `node --test server/qa/businessOutcomes/verdict.test.js` from the repository
 root. These cases use synthetic saved facts. Browser timing, artifact availability
 and actual write counts require the fixture and browser harness.
+
+Run `node --test server/qa/businessOutcomes/acceptance.browser.test.js` for
+the Chromium matrix. Each case uses a fresh disposable notebook. The test
+reopens the saved report after shutdown and checks the verdict, decisive
+evidence, create attempts and stored notes. Set `QASE_BO_MATRIX_OUTPUT` to
+an output directory to retain the reports and screenshots.
 
 ## Disposable notebook
 

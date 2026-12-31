@@ -6511,6 +6511,10 @@
       "sha256": "a62f558b8bb19de786f691bf7a5f8c9a17a789d0ed23bed4afe837ead6458f22"
     },
     {
+      "path": "server/qa/businessOutcomes/acceptance.browser.test.js",
+      "sha256": "24fd025235bfebd36f79694924c7e38b0fec943d7dbdce1317666bafc76ae046"
+    },
+    {
       "path": "server/qa/businessOutcomes/BO-001.schema.json",
       "sha256": "f41fa392526bc437500599747dfb26d6274682613535d518d8be68a9fcccc145"
     },
@@ -6528,23 +6532,23 @@
     },
     {
       "path": "server/qa/businessOutcomes/notebookEvidence.js",
-      "sha256": "2c7b44991ed2948b256c8d54a2e1400594cfd9ca50ec0592ebd375c5bb94eaca"
+      "sha256": "0003bd772b38acf815f1811ff22559817c0acbf4e6144ba503fea746fb456c91"
     },
     {
       "path": "server/qa/businessOutcomes/notebookSubmission.js",
-      "sha256": "6fed0ec7332f18ea4c080abe431b860901501792898c7d45e8224ac1742291f6"
+      "sha256": "a173a569d7431ead3a543a03bfa1d16a9e8e3fdd8d6e57686f8d736ca75a25e8"
     },
     {
       "path": "server/qa/businessOutcomes/README.md",
-      "sha256": "9bd580518990798c7912d652961c40b184d86d28dfd240f5c1752c2dbcfa5813"
+      "sha256": "e6ea92f6ae975ea900041023ac4249753066c2c22aa84d1dffb4651f9eab7283"
     },
     {
       "path": "server/qa/businessOutcomes/verdict.js",
-      "sha256": "33fa394945d1938faa543a5c0cff91b930f360f249ad6432ac7353b28dd304a0"
+      "sha256": "f35e4675a89958f25f0635e73866713190396c513d31a5319c744e85bb6082a4"
     },
     {
       "path": "server/qa/businessOutcomes/verdict.test.js",
-      "sha256": "fa1ff8d202d6f29508578372e7341e1bac1594db721b1d232eac33e1ffce7bd7"
+      "sha256": "e97e7df2afe5131aa89f179a3a59fd8d4c03f733dd56f68448691ed402fdf63b"
     },
     {
       "path": "server/qa/capabilities.js",

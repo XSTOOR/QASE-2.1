@@ -32,13 +32,15 @@ async function screenshot(page, url, approvedAccount, list, receiptReference, re
 	if (page.isClosed() || page.url() !== url || list?.account !== approvedAccount) return null;
 	const style = [
 		// Hide raw reference suffixes and allow only the alias in the screenshot.
-		'#notes li, #note-receipt { font-size: 0 !important }',
+		'#notes li { font-size: 0 !important }',
 		'#notes .note-title, #notes li::after, #note-receipt::after { font-size: 16px !important }'
 	];
 	for (const id of new Set(list.rows.map(row => row.reference))) {
 		if (!/^[\w-]{1,100}$/.test(id)) throw new Error('Invalid notebook screenshot reference.');
 		style.push('#notes li[data-reference="' + id + '"]::after { content: " · Reference ' + reference(id) + '" }');
 	}
+	const banner = await page.locator('#note-receipt').textContent({ timeout: 1000 }).catch(() => null);
+	if (banner !== 'Note saved.') style.push('#note-receipt { font-size: 0 !important }');
 	if (receiptReference) style.push('#note-receipt::after { content: "Note saved. Reference ' + reference(receiptReference) + '" }');
 	// Capture only the signed-in notebook. The original DOM stays intact.
 	try {
@@ -112,6 +114,11 @@ export async function saveNotebookEvidence(page, { app, outputDirectory, buildSh
 	} catch (error) {
 		if (error.verdict !== 'blocked') throw error;
 		stop = { verdict: 'blocked', reason: error.reason, status: error.status };
+		if (error.blockedView) {
+			// The last account check before dispatch supersedes any earlier approved view.
+			if (facts.before) records.pop();
+			await recordView('before', error.blockedView);
+		}
 		if (stop.status != null) await record('submission', {
 			state: 'responded', createRequests: 1, status: stop.status, reference: null, label: null
 		});
