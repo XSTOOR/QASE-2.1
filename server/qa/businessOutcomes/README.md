@@ -1,6 +1,6 @@
 # BO-001 · A saved note stays visible after refresh
 
-**Revision 1 · Phase 3.4 · Notebook persistence and interruption safety**
+**Revision 1 · Phase 4.1 · Notebook save evidence and offline review**
 
 A permitted user creates one note. A pass means that the same account sees the
 exact new record once immediately after saving and once after reloading the list.
@@ -218,6 +218,27 @@ explicit unavailable state. The return value includes navigation details and
 the observed list. If the list is still loading at the deadline, the browser
 observation records it as unready. The verifier checks that the document is
 fresh and the account still matches before comparing the saved ID and title.
+
+## Offline evidence review
+
+From the repository root with Playwright Chromium installed, run the four
+disposable notebook variants and save one directory per attempt.
+
+```sh
+node scripts/run-bo-notebook.mjs capture ../outputs/bo-001-evidence
+```
+
+Open an attempt's `review.html` directly in a browser. Keep the files in that
+directory together. The page shows the verdict, expected and observed
+outcomes, run and attempt IDs, and screenshots of the views reached. Verified
+receipts share the post-save screenshot. An interrupted attempt can have only
+the starting screenshot, and a permission refusal can have no screenshot.
+Record references use consistent aliases in both the evidence JSON and the
+images. The fixture's independent counts appear separately from the verdict.
+
+Recompute the verdict and check image integrity from the saved files with
+`node scripts/run-bo-notebook.mjs review <attempt-directory>`. The review
+command reads local files and requires no running browser or notebook server.
 
 ## T02 example · synthetic data
 

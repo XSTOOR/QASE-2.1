@@ -73,7 +73,7 @@ async function reserveAttempt(attemptPath, origin, account) {
 }
 
 /** Use one browser page and the same attemptPath for every invocation of a logical attempt. */
-export async function submitNotebookNote(page, { url, account, label, attemptPath, writeAllowed, saveArtifact }) {
+export async function submitNotebookNote(page, { url, account, label, attemptPath, writeAllowed, saveArtifact, captureBefore }) {
 	if (writeAllowed !== true) throw blocked('write_not_authorized', 'The notebook write requires explicit authorization.');
 	const target = notebookTarget(url);
 	const alias = account?.alias;
@@ -143,6 +143,7 @@ export async function submitNotebookNote(page, { url, account, label, attemptPat
 			return view;
 		}
 		const before = await authorizedView();
+		await captureBefore?.(before);
 		const form = page.locator('#add-note');
 		const action = await form.evaluate(node => ({ url: node.action, method: node.method }));
 		if (action.url !== endpoint || action.method !== 'post') throw new Error('Unexpected notebook form action.');
