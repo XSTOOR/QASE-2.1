@@ -247,6 +247,28 @@ Recompute the verdict and check image integrity from the saved files with
 `node scripts/run-bo-notebook.mjs review <attempt-directory>`. The review
 command reads local files and requires no running browser or notebook server.
 
+### Phase 5.4 · Incomplete evidence and blocked writes
+
+- If an approved view cannot be captured, its observations stay in the report.
+  The missing screenshot contributes no proof. A recheck that lacks its
+  screenshot is inconclusive. Account refusals do not require capturing
+  another user's data.
+- A list that stays busy before submission stops the workflow with zero
+  writes. After a successful save, the report keeps the HTTP 201 response and
+  receipt even if the list never settles. A pending list cannot prove a missing row.
+- The browser guard counts create attempts through screenshot capture.
+  `repeat_write_blocked` identifies a blocked repeat save. A write blocked
+  during the read-only refresh appears as `navigation.issue` with the value
+  `reload_write_blocked`. The report shows the browser attempts separately
+  from requests and records that reached the fixture.
+- Independent counts that violate the single-write rule stop qualification.
+  The counts never establish a business pass or failure.
+
+Run `node --test server/qa/businessOutcomes/qualification.browser.test.js`
+to exercise these cases in Chromium and review the archives after shutdown.
+
+### Read-only recheck
+
 To capture a fresh missing-row failure and recheck it once in the same
 signed-in browser session, run these commands.
 

@@ -8,8 +8,8 @@ if (!path || !['capture', 'review', 'recheck', 'review-recheck'].includes(comman
 }
 
 if (command === 'review') {
-	const { decision, fixtureValidation } = await reviewNotebookEvidence(resolve(path));
-	console.log(JSON.stringify({ decision, fixtureValidation }, null, 2));
+	const { decision, fixtureValidation, navigation, stop } = await reviewNotebookEvidence(resolve(path));
+	console.log(JSON.stringify({ decision, fixtureValidation, navigation, stop }, null, 2));
 } else if (command === 'review-recheck') {
 	const { original, recheck } = await reviewNotebookRecheck(resolve(path));
 	console.log(JSON.stringify({

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { reloadNotebookAfterSave, submitNotebookNote } from './notebookSubmission.js';
@@ -25,8 +25,36 @@ function aliaser(prefix) {
 	};
 }
 
-const proofRecords = records => records.map(({ image, ...proof }) => proof);
+// Keep observations for diagnosis even if capture timed out. Only the
+// submission and access refusals can be substantiated without a screenshot.
+function missingScreenshot({ step, image }, facts) {
+	const view = facts[step === 'receipt' ? 'afterSave' : step];
+	return !image && step !== 'submission' && (!view || view.account === facts.account);
+}
+
+function proofRecords(records, facts) {
+	return records.filter(record => !missingScreenshot(record, facts)).map(({ image, ...proof }) => proof);
+}
+
 const counts = snapshot => ({ createRequests: snapshot.attempts.length, storedRecords: snapshot.records.length });
+
+// Independent harness check, never an input to the business verdict.
+function checkWriteCounts({ facts, fixtureValidation }) {
+	const { createRequests, storedRecords } = fixtureValidation;
+	const limit = facts.writeAllowed && facts.submission.state !== 'not_started' ? 1 : 0;
+	if (![createRequests, storedRecords].every(n => Number.isSafeInteger(n) && n >= 0) ||
+		createRequests > limit || storedRecords > createRequests ||
+		(facts.submission.status === 201 && storedRecords !== 1) ||
+		([401, 403].includes(facts.submission.status) && storedRecords !== 0)) {
+		throw new Error('Independent notebook counts violate the single-write rule.');
+	}
+}
+
+function describeIssue(reason) {
+	if (reason === 'repeat_write_blocked') return 'The browser blocked a repeat save (repeat_write_blocked).';
+	if (reason === 'reload_write_blocked') return 'The browser blocked a write during the read-only refresh (reload_write_blocked).';
+	return reason;
+}
 
 async function screenshot(page, url, approvedAccount, list, receiptReference, reference) {
 	if (page.isClosed() || page.url() !== url || list?.account !== approvedAccount) return null;
@@ -104,6 +132,7 @@ export async function saveNotebookEvidence(page, { app, outputDirectory, buildSh
 
 	let save;
 	let stop = null;
+	let navigation = null;
 	try {
 		save = await submitNotebookNote(page, {
 			url, account, label, attemptPath: join(directory, 'reservation.json'), writeAllowed,
@@ -112,15 +141,19 @@ export async function saveNotebookEvidence(page, { app, outputDirectory, buildSh
 			saveArtifact: async () => undefined
 		});
 	} catch (error) {
-		if (error.verdict !== 'blocked') throw error;
-		stop = { verdict: 'blocked', reason: error.reason, status: error.status };
+		if (!['blocked', 'inconclusive'].includes(error.verdict)) throw error;
+		if (error.reason) stop = { verdict: error.verdict, reason: error.reason, status: error.status };
 		if (error.blockedView) {
-			// The last account check before dispatch supersedes any earlier approved view.
-			if (facts.before) records.pop();
+			// Only the last pre-dispatch view belongs in the archive.
+			if (facts.before) {
+				const previous = records.pop();
+				if (previous.image) await unlink(join(directory, previous.image.file));
+			}
 			await recordView('before', error.blockedView);
 		}
-		if (stop.status != null) await record('submission', {
-			state: 'responded', createRequests: 1, status: stop.status, reference: null, label: null
+		if (error.status != null || error.createRequests != null) await record('submission', {
+			state: error.status == null ? 'unknown' : 'responded', createRequests: error.createRequests ?? 1,
+			status: error.status ?? null, reference: null, label: null
 		});
 	}
 	if (save) {
@@ -130,18 +163,25 @@ export async function saveNotebookEvidence(page, { app, outputDirectory, buildSh
 		});
 		const postSaveImage = await recordView('afterSave', save.afterSave, save.receipt?.reference);
 		if (save.receipt) await record('receipt', { ...save.receipt, reference: reference(save.receipt.reference) }, postSaveImage);
-		if (save.savedRow) {
+		if (save.savedRow && save.createRequests === 1) {
 			const reload = await reloadNotebookAfterSave(page, { url, save });
+			navigation = reload.navigation;
 			await recordView('afterReload', reload.afterReload);
+		}
+		// Sample the still-active guard after the last browser observation.
+		facts.submission.createRequests = save.createRequests;
+		if (save.createRequests > 1) {
+			stop = { verdict: 'inconclusive', reason: 'repeat_write_blocked' };
 		}
 	}
 
-	const decision = verifyBusinessOutcome(facts, proofRecords(records));
+	const decision = verifyBusinessOutcome(facts, proofRecords(records, facts));
 	const snapshot = app.getWriteSnapshot();
 	const report = {
-		version: 1, facts, records, decision, stop,
+		version: 1, facts, records, decision, stop, navigation,
 		fixtureValidation: counts(snapshot)
 	};
+	checkWriteCounts(report);
 	await writeFile(join(directory, 'review.html'), renderReview(report), { flag: 'wx' });
 	await writeFile(join(directory, 'evidence.json'), JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
 	if (recheckMissing && decision.verdict === 'failed' && decision.reason === 'missing_after_refresh') {
@@ -162,6 +202,7 @@ async function saveMissingRowRecheck(page, { app, save, report, snapshot, direct
 	});
 	const read = { identity, afterReload: capture?.view ?? null };
 	const records = capture ? [capture.record] : [];
+	if (save.createRequests > report.facts.submission.createRequests) navigation.issue = 'reload_write_blocked';
 	const afterSnapshot = app.getWriteSnapshot();
 	const fixtureValidation = { before: counts(snapshot), after: counts(afterSnapshot) };
 	const recheck = {
@@ -174,7 +215,8 @@ async function saveMissingRowRecheck(page, { app, save, report, snapshot, direct
 }
 
 function recheckOutcome(original, read, records, navigation) {
-	const outcome = verifyReloadRecheck(original.facts, proofRecords(original.records), read, proofRecords(records));
+	const outcome = verifyReloadRecheck(original.facts, proofRecords(original.records, original.facts), read,
+		proofRecords(records, { ...read, account: original.facts.account }));
 	if (navigation.method !== 'GET' || navigation.status !== 200 || navigation.issue) return 'inconclusive';
 	return outcome;
 }
@@ -190,15 +232,16 @@ function renderRecheck(original, recheck) {
 		'<p>Original attempt ' + escapeHtml(originalAttemptId) + '<br>Recheck attempt ' + escapeHtml(read.identity.attemptId) +
 		'<br>Run ' + escapeHtml(read.identity.runId) + '</p>' +
 		'<h2>Read-only refresh</h2><p>' + escapeHtml(navigation.method ?? 'No method') + ' · HTTP ' +
-		escapeHtml(navigation.status ?? 'unknown') + (navigation.issue ? ' · ' + escapeHtml(navigation.issue) : '') + '</p>' +
+		escapeHtml(navigation.status ?? 'unknown') + (navigation.issue ? ' · ' + escapeHtml(describeIssue(navigation.issue)) : '') + '</p>' +
 		'<pre>' + escapeHtml(JSON.stringify(read.afterReload, null, 2)) + '</pre>' +
-		(records[0]?.image ? '<img src="afterReload.png" alt="Notebook list after the independent refresh">' : '') +
+		(records[0]?.image ? '<img src="afterReload.png" alt="Notebook list after the independent refresh">' :
+			read.afterReload?.account === original.facts.account ? '<p>Recheck screenshot unavailable.</p>' : '') +
 		'<h2>Independent fixture counts</h2><p>Create requests ' + fixtureValidation.before.createRequests + ' → ' +
 		fixtureValidation.after.createRequests + ' · Stored records ' + fixtureValidation.before.storedRecords + ' → ' +
 		fixtureValidation.after.storedRecords + '</p><p><a href="evidence.json">Recheck evidence JSON</a></p></html>\n';
 }
 
-function renderReview({ facts, records, decision, stop, fixtureValidation }) {
+function renderReview({ facts, records, decision, stop, navigation, fixtureValidation }) {
 	const { identity } = facts;
 	const figures = steps.flatMap(step => {
 		const proof = records.find(record => record.step === step);
@@ -206,7 +249,8 @@ function renderReview({ facts, records, decision, stop, fixtureValidation }) {
 		return ['<section><h2>' + escapeHtml(stepNames[step]) + '</h2><p>Evidence ' + escapeHtml(proof.id) + '</p>' +
 			'<pre>' + escapeHtml(JSON.stringify(facts[step], null, 2)) + '</pre>' +
 			(proof.image && step === 'receipt' ? '<p><a href="afterSave.png">Open receipt screenshot</a></p>' :
-				proof.image ? '<img src="' + escapeHtml(proof.image.file) + '" alt="' + escapeHtml(stepNames[step]) + '">' : '') +
+				proof.image ? '<img src="' + escapeHtml(proof.image.file) + '" alt="' + escapeHtml(stepNames[step]) + '">' :
+					missingScreenshot(proof, facts) ? '<p>Required screenshot unavailable.</p>' : '') +
 			'</section>'];
 	}).join('\n');
 	return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">' +
@@ -219,7 +263,8 @@ function renderReview({ facts, records, decision, stop, fixtureValidation }) {
 		'<dl>' + Object.entries({
 			Expected: decision.expected, Observed: decision.observed, Account: facts.account,
 			Run: identity.runId, Attempt: identity.attemptId, Build: identity.buildSha, View: identity.viewKey,
-			...(stop && { 'Execution stop': stop.reason, ...(stop.status && { 'HTTP status': stop.status }) })
+			...(navigation?.issue && { 'Refresh issue': describeIssue(navigation.issue) }),
+			...(stop && { 'Execution stop': describeIssue(stop.reason), ...(stop.status && { 'HTTP status': stop.status }) })
 		}).map(([name, value]) => '<dt>' + escapeHtml(name) + '</dt><dd>' + escapeHtml(value) + '</dd>').join('') + '</dl>' +
 		figures + '<h2>Independent fixture counts</h2><p>Create requests ' + fixtureValidation.createRequests +
 		' · Stored records ' + fixtureValidation.storedRecords + '</p><p><a href="evidence.json">Evidence JSON</a></p></html>\n';
@@ -251,8 +296,9 @@ export async function reviewNotebookEvidence(directory) {
 	const report = JSON.parse(await readFile(join(directory, 'evidence.json'), 'utf8'));
 	if (report.version !== 1) throw new Error('Unknown notebook evidence version.');
 	await checkArchivedRecords(directory, report.facts, report.records);
-	const decision = verifyBusinessOutcome(report.facts, proofRecords(report.records));
+	const decision = verifyBusinessOutcome(report.facts, proofRecords(report.records, report.facts));
 	if (!isDeepStrictEqual(decision, report.decision)) throw new Error('Notebook decision does not match the saved evidence.');
+	checkWriteCounts(report);
 	if (await readFile(join(directory, 'review.html'), 'utf8') !== renderReview(report)) {
 		throw new Error('Notebook review does not match the saved evidence.');
 	}

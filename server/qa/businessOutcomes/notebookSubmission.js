@@ -134,15 +134,16 @@ export async function submitNotebookNote(page, { url, account, label, attemptPat
 		}
 		async function authorizedView() {
 			if (page.url() !== target.href) throw new Error('The notebook opened an unexpected page.');
-			const view = (await readNotebookView(page, { expectedAccount: alias }))?.list;
+			const view = (await readNotebookView(page, { expectedAccount: alias, captureIncomplete: true }))?.list;
 			if (view?.account !== alias) {
 				const error = blocked('account_unverified', 'The notebook account or starting list could not be verified.');
 				error.blockedView = view;
 				throw error;
 			}
-			if (!view.ready || !view.complete || !view.documentId ||
-				view.rows.some(row => row.label === label)) {
-				throw new Error('The notebook account or starting list could not be verified.');
+			if (!view.ready || !view.complete || !view.documentId || view.rows.some(row => row.label === label)) {
+				throw Object.assign(new Error('The starting list could not be verified.'), {
+					verdict: 'inconclusive', blockedView: view
+				});
 			}
 			return view;
 		}
@@ -164,8 +165,10 @@ export async function submitNotebookNote(page, { url, account, label, attemptPat
 		if (current.documentId !== before.documentId) throw new Error('The notebook document changed before submission.');
 
 		// The reservation survives a failed connection, partial body or browser shutdown.
+		// The page guard outlives this function. Capture can still observe late
+		// retries while taking screenshots, even when the server saw one POST.
 		const unknown = (status = null) => ({
-			before, createRequests, state: 'unknown', status, record: { id: null, title: null },
+			before, get createRequests() { return createRequests; }, state: 'unknown', status, record: { id: null, title: null },
 			outcome: { validation }, receipt: null, afterSave: null, savedRow: null
 		});
 		let timer;
@@ -192,12 +195,18 @@ export async function submitNotebookNote(page, { url, account, label, attemptPat
 			permitted = false;
 			clearTimeout(timer);
 		}
-		if (createRequests !== 1) throw new Error('Expected exactly one notebook create.');
+		if (createRequests !== 1) {
+			throw Object.assign(new Error('Expected exactly one notebook create.'), {
+				verdict: 'inconclusive', reason: createRequests > 1 ? 'repeat_write_blocked' : 'submission_unverified',
+				createRequests, status: response?.status ?? null
+			});
+		}
 		if (!acceptedRequest) throw new Error('The notebook create was refused before dispatch.');
 		if (!response?.body?.id || typeof response.body.title !== 'string') return unknown(response?.status);
 		const { id, title: savedTitle } = response.body;
 		const outcome = observer.outcomes[0];
-		const view = page.url() === target.href ? await readNotebookView(page, { expectedAccount: alias }) : null;
+		const view = page.url() === target.href
+			? await readNotebookView(page, { expectedAccount: alias, captureIncomplete: true }) : null;
 		const afterSave = view?.list ?? null;
 		const observedReceipt = outcome?.receipt;
 		const receipt = view && observedReceipt?.kind === 'in-page' && observedReceipt.heading === view.receiptText
@@ -215,7 +224,7 @@ export async function submitNotebookNote(page, { url, account, label, attemptPat
 			savedRow = afterSave.rows.find(row => row.reference === id);
 		}
 		return {
-			before, createRequests, state: 'responded', status: response.status,
+			before, get createRequests() { return createRequests; }, state: 'responded', status: response.status,
 			record: { id, title: savedTitle }, outcome, receipt, afterSave, savedRow
 		};
 	} finally {
