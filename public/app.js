@@ -54,7 +54,7 @@ import { channelFor as channelForClient } from './browserChannels.js';
 import { fallbackOptionsFor, availabilityMeta, describeQueue } from './deviceRuntimeUi.js';
 import { resolveActiveRuntimeEnvironment, viewForSelection, deviceKindFor } from './activeRuntimeEnvironment.js';
 import { playerCompanionLayout } from './qaPlayerPlanView.js';
-import { PLAYER_PILOT_CASES, playerPilotTag, playerPilotTags, selectsNotebookCase } from './qaPlayerPilotCases.js';
+import { PLAYER_PILOT_CASES, playerPilotTag, playerPilotTags, selectsBusinessOutcomeCase } from './qaPlayerPilotCases.js';
 import { appendToolBadge, appendJevStatusLine, appendActivityMeta, activityRunIdOf } from './activityToolView.js';
 import { chromeViewModel } from './browserChrome.js';
 import {
@@ -8609,7 +8609,7 @@ async function startRunForTestCase(testCase) {
 	qaUi._testCaseSnapshot = testCase;
 	$('qa-selected-case').textContent = testCase.caseNumber + ' · ' + testCase.title;
 	const pilot = PLAYER_PILOT_CASES.find(item => testCase.tags?.includes(playerPilotTag(item)));
-	const caseChecks = selectsNotebookCase(testCase) ? ['forms'] : pilot?.checks;
+	const caseChecks = selectsBusinessOutcomeCase(testCase) ? ['forms'] : pilot?.checks;
 	if (caseChecks) {
 		$('qa-goal').value = '';
 		qaGoalDraft = undefined;
@@ -8642,7 +8642,7 @@ const workflow = {
 	platformsOf,
 	caseEnvLines,
 	oneClickRun(testCase) {
-		if (testCase.generation || playerPilotTags(testCase).length || selectsNotebookCase(testCase)) {
+		if (testCase.generation || playerPilotTags(testCase).length || selectsBusinessOutcomeCase(testCase)) {
 			$('test-cases')?.close();
 			return startRunForTestCase(testCase);
 		}

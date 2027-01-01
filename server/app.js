@@ -26,7 +26,7 @@ import { sanitizeErrorDetail } from './errorSanitizer.js';
 import { createQaState } from './qa/engine.js';
 import { publicQaState, validateQaViews } from './qa/index.js';
 import { validateSignedInJourney } from './qa/player/signedInJourney.js';
-import { selectsNotebookCase, validateNotebookLaunch } from './qa/player/businessOutcomeCase.js';
+import { selectsBusinessOutcomeCase, validateBusinessOutcomeLaunch } from './qa/player/businessOutcomeCase.js';
 import { createPlayerLaunchPlan, playerOptions } from './qa/player/engine.js';
 import { playerLaunchProfiles } from './qa/player/launchPlan.js';
 import { retestFinding } from './qa/retest.js';
@@ -3798,9 +3798,9 @@ export function createApplication(options = {}) {
 			// Gecko); an unrunnable selection fails here, before a run exists.
 			const testCase = await resolveTestCaseForRun(services, request.body?.testCaseId, environment?.envId, {role:request.auth?.role, allowWrites:request.body?.allowTestWrites === true, riskApproval:request.body?.riskApproval === true});
 			let approvedBusinessOutcome;
-			if (selectsNotebookCase(testCase)) {
+			if (selectsBusinessOutcomeCase(testCase)) {
 				try {
-					approvedBusinessOutcome = validateNotebookLaunch({
+					approvedBusinessOutcome = validateBusinessOutcomeLaunch({
 						env: options.environment ?? process.env, record: testCase, profile: playerProfile, checks: selectedTests,
 						account: testAccount && { authorized: true, loginUrl: testAccount.loginUrl, expectedUrl: testAccount.expectedUrl },
 						allowWrites: request.body.allowTestWrites === true,
@@ -4920,7 +4920,7 @@ export function createApplication(options = {}) {
 			return;
 		}
 		if (!session.targetUrl && session.hybrid?.approvedBusinessOutcome && url !== session.hybrid.approvedBusinessOutcome.target) {
-			response.status(400).json({ error: 'Use the approved notebook URL for this BO-001 run.' });
+			response.status(400).json({ error: 'Use the approved target URL for this BO-001 run.' });
 			return;
 		}
 		if (session.mode === 'founder' && !session.targetUrl && url && session.founder?.scope?.target?.url) {

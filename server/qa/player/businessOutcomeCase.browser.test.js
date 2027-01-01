@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createSqaTestServer, launchSqaTestBrowser } from '../../../scripts/sqa-test-runtime.mjs';
-import { startBusinessOutcomeNotebook } from '../../../scripts/fixtures/business-outcome-notebook.mjs';
+import { startBusinessOutcomeNotebook, startBusinessOutcomeTaskBoard } from '../../../scripts/fixtures/business-outcome-notebook.mjs';
 import { startFieldNotes } from '../../../scripts/fixtures/field-notes.mjs';
-import { notebookCase } from './businessOutcomeCase.js';
+import { notebookCase, taskCase } from './businessOutcomeCase.js';
 
 const buildSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8' }).trim();
 
@@ -69,10 +69,13 @@ async function launchFromDashboard(browser, base, target, input) {
 	}
 }
 
-async function verifyPlayerEvidence(t, { fieldNotes = false } = {}) {
+async function verifyPlayerEvidence(t, fixture = {
+	name: 'bo-player', loginPath: '/login', definition: notebookCase, start: startBusinessOutcomeNotebook, verifyRecovery: true
+}) {
+	const taskBoard = fixture.definition === taskCase;
 	const archive = process.env.QASE_BO_PLAYER_OUTPUT;
 	if (archive) await mkdir(archive, { recursive: true });
-	const root = await mkdtemp(join(archive || tmpdir(), fieldNotes ? 'bo-field-notes-' : 'bo-player-'));
+	const root = await mkdtemp(join(archive || tmpdir(), fixture.name + '-'));
 	if (!archive) t.after(() => rm(root, { recursive: true, force: true }));
 	let modelCalls = 0;
 	const model = createServer((request, response) => {
@@ -87,14 +90,14 @@ async function verifyPlayerEvidence(t, { fieldNotes = false } = {}) {
 	for (const variant of ['healthy', 'missing']) {
 		await t.test(variant, async t => {
 			let lost = false;
-			const app = fieldNotes ? await startFieldNotes({ staging: variant })
-				: await startBusinessOutcomeNotebook({ variant, afterStore: () => lost ? 'drop' : undefined });
+			const app = await fixture.start({ variant, afterStore: () => lost ? 'drop' : undefined });
 			t.after(() => app.close());
 			const dir = join(root, variant);
 			const runtime = await createSqaTestServer(dir, { env: {
 				QASE_QA_ENGINE: 'player', QASE_REPLAY: 'true', QASE_PLAYER_PLANNER: 'assisted',
 				QASE_BROWSER_ALLOWED_PRIVATE_HOSTS: '127.0.0.1',
 				QASE_BO001_NOTEBOOK_URL: app.url, QASE_BO001_BUILD_SHA: buildSha,
+				QASE_BO001_TASK_URL: taskBoard ? app.url : '',
 				QASE_API_KEY: 'fixture-key', QASE_PROVIDER: 'custom', QASE_MODEL: 'fixture-model',
 				QASE_BASE_URL: modelUrl, QASE_REASONER_BASE_URL: modelUrl, QASE_JEV_BASE_URL: modelUrl,
 				QASE_REASONER_VISION: 'false'
@@ -103,25 +106,29 @@ async function verifyPlayerEvidence(t, { fieldNotes = false } = {}) {
 			await runtime.start();
 			const base = runtime.base;
 			const record = await json(base + '/api/test-cases', 201, {
-				...notebookCase, environmentIds: ['ENV-MAC-MACIMAC24-M1-VENTURA-CHR-151']
+				...fixture.definition, environmentIds: ['ENV-MAC-MACIMAC24-M1-VENTURA-CHR-151']
 			});
 			const { email, password } = app.accounts[0];
 			const input = {
 				testCaseId: record.caseNumber, qaPlayerProfile: 'focused', selectedTests: ['forms'],
 				allowTestWrites: true, testAccount: { authorized: true, username: email, password,
-					loginUrl: new URL(fieldNotes ? '/account/sign-in' : '/login', app.url).href, expectedUrl: app.url }
+					loginUrl: new URL(fixture.loginPath, app.url).href, expectedUrl: app.url }
 			};
 			await json(base + '/api/sessions', 422, { ...input, allowTestWrites: false });
 			await json(base + '/api/sessions', 422, { ...input, selectedTests: ['forms', 'navigation'] });
-			if (fieldNotes) {
+			if (fixture.loginPath !== '/login') {
 				await json(base + '/api/sessions', 422, { ...input, testAccount: {
 					...input.testAccount, loginUrl: new URL('/login', app.url).href
 				} });
 			}
+			if (taskBoard) {
+				const notebook = await json(base + '/api/test-cases', 201, notebookCase);
+				await json(base + '/api/sessions', 422, { ...input, testCaseId: notebook.caseNumber });
+			}
 			assert.deepEqual(app.getWriteSnapshot(), { attempts: [], records: [] });
 
 			let launched;
-			if (fieldNotes || variant === 'healthy') {
+			if (!fixture.verifyRecovery || variant === 'healthy') {
 				launched = await launchFromDashboard(browser, base, app.url, input);
 			} else {
 				launched = await json(base + '/api/sessions', 201, input);
@@ -141,6 +148,7 @@ async function verifyPlayerEvidence(t, { fieldNotes = false } = {}) {
 			assert.equal(result.report.qaEngine.plan.scenarios.length, 1);
 			assert.equal(scenario.unit, 'reviewed_case');
 			const check = scenario.reviewedCase;
+			assert.equal(check.title, fixture.definition.title);
 			const { decision, facts, records } = check.businessOutcome;
 			assert.equal(decision.reason, healthy ? 'persisted_once' : 'missing_after_refresh');
 			assert.equal(facts.identity.runId, launched.id);
@@ -161,6 +169,7 @@ async function verifyPlayerEvidence(t, { fieldNotes = false } = {}) {
 			const finding = findings[0];
 			if (finding) {
 				assert.equal(finding.detector, 'business_outcome.bo001');
+				assert.equal(finding.title, 'BO-001 · Saved ' + (taskBoard ? 'task' : 'note') + ' is missing after refresh');
 				assert.deepEqual(finding.scenarioIds, [scenario.id]);
 				assert.equal(finding.actual, decision.observed);
 				assert.deepEqual(finding.evidenceRefs.map(ref => ref.artifactId), [
@@ -171,7 +180,16 @@ async function verifyPlayerEvidence(t, { fieldNotes = false } = {}) {
 			assert.equal(app.getWriteSnapshot().attempts.length, 1);
 			assert.equal(app.getWriteSnapshot().records.length, 1);
 			assert.equal(app.getWriteSnapshot().records[0].title, facts.label);
-			if (fieldNotes) assert.deepEqual(app.getWriteSnapshot().attempts, [{ path: '/api/field-notes', account: 'A' }]);
+			const writes = app.getWriteSnapshot();
+			if (fixture.createPath === '/api/field-notes') assert.deepEqual(writes.attempts, [{ path: fixture.createPath, account: 'A' }]);
+			if (taskBoard) {
+				assert.equal(facts.label, 'Task ' + launched.id);
+				assert.equal(check.recordType, 'task');
+				assert.deepEqual(check.steps.map(step => step.label), taskCase.steps);
+				assert.deepEqual(writes.attempts, [{ account: 'A', status: 201, reference: writes.records[0].id, path: fixture.createPath }]);
+				assert.equal(writes.records[0].account, 'A');
+				assert.equal(writes.records[0].status, 'open');
+			}
 			const reservation = await readFile(join(dir, '.qase/business-outcomes', launched.id, 'reservation.json'), 'utf8');
 			assert.equal(JSON.parse(reservation).state, 'reserved');
 			const original = JSON.stringify(result);
@@ -244,9 +262,9 @@ async function verifyPlayerEvidence(t, { fieldNotes = false } = {}) {
 							await image.close();
 						}
 					}
-					if (archive && fieldNotes) await page.screenshot({ path: join(dir, 'findings.png') });
+					if (archive) await page.screenshot({ path: join(dir, 'findings.png') });
 				}
-				if (archive && fieldNotes) {
+				if (archive) {
 					await page.locator('#tab-report').click();
 					await row.scrollIntoViewIfNeeded();
 					await page.screenshot({ path: join(dir, 'results.png') });
@@ -254,13 +272,13 @@ async function verifyPlayerEvidence(t, { fieldNotes = false } = {}) {
 			} finally {
 				await page.close();
 			}
-			assert.equal(app.getWriteSnapshot().records.length, 1);
+			assert.deepEqual(app.getWriteSnapshot(), writes);
 			t.diagnostic(JSON.stringify({ target: app.url, runId: launched.id, verdict: result.report.verdict,
 				reason: decision.reason, saveStatus: facts.submission.status, reference: facts.submission.reference,
-				reloadMatches: facts.afterReload.rows.length, writes: app.getWriteSnapshot().records.length,
+				reloadMatches: facts.afterReload.rows.length, createRequests: writes.attempts.length, writes: writes.records.length,
 				evidence: records.filter(item => item.artifactId).map(({ step, artifactId }) => ({ step, artifactId })),
 				modelCalls }));
-			if (fieldNotes || !healthy) return;
+			if (!fixture.verifyRecovery || !healthy) return;
 			lost = true;
 			const second = await json(base + '/api/sessions', 201, input);
 			await json(base + '/api/sessions/' + second.id + '/message', 200, { text: app.url });
@@ -289,4 +307,8 @@ async function verifyPlayerEvidence(t, { fieldNotes = false } = {}) {
 test('reviewed BO-001 runs through the Player and persists verifiable Results evidence', { timeout: 200000 }, t =>
 	verifyPlayerEvidence(t));
 test('reviewed BO-001 verifies save and reload on Field Notes staging through the normal launcher', { timeout: 200000 }, t =>
-	verifyPlayerEvidence(t, { fieldNotes: true }));
+	verifyPlayerEvidence(t, { name: 'bo-field-notes', loginPath: '/account/sign-in', createPath: '/api/field-notes',
+		definition: notebookCase, start: ({ variant }) => startFieldNotes({ staging: variant }) }));
+test('reviewed BO-001 verifies an authorized Task Board save and reload through the normal launcher', { timeout: 200000 }, t =>
+	verifyPlayerEvidence(t, { name: 'bo-task-board', loginPath: '/team/sign-in', createPath: '/api/project-tasks',
+		definition: taskCase, start: startBusinessOutcomeTaskBoard }));

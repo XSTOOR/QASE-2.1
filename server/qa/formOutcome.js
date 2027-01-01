@@ -15,7 +15,7 @@ function visibleReceipts(match) {
 	if (!match) return visible;
 	if (match.before.some(text => text.match(/[\w-]+/g)?.includes(match.id))) return undefined;
 	return visible.find(text => {
-		const receipt = /^(?:(?:note|record|project|item|entry|request|form|details|changes|application|registration)\s+)?(?:successfully\s+)?(?:saved|created|submitted)(?:\s+successfully)?[.!:\s-]+(?:reference|receipt|confirmation|id)\b(?:\s+(?:id|number))?\s*[:#]?\s*([\w-]+)[.!]?$/i.exec(text);
+		const receipt = /^(?:(?:note|task|record|project|item|entry|request|form|details|changes|application|registration)\s+)?(?:successfully\s+)?(?:saved|created|submitted)(?:\s+successfully)?[.!:\s-]+(?:reference|receipt|confirmation|id)\b(?:\s+(?:id|number))?\s*[:#]?\s*([\w-]+)[.!]?$/i.exec(text);
 		return receipt && receipt[1] === match.id;
 	});
 }

@@ -61,6 +61,7 @@ async function screenshot(page, url, approvedAccount, list, receiptReference, re
 	if (page.isClosed() || page.url() !== url || list?.account !== approvedAccount) return null;
 	const { profile } = resolveNotebookTarget(url);
 	const { list: region, rowTitle, receipt, account } = profile;
+	const saveMessage = profile.recordType === 'task' ? 'Task saved.' : 'Note saved.';
 	const style = [
 		// Hide raw reference suffixes and allow only the alias in the screenshot.
 		region + ' li { font-size: 0 !important }',
@@ -71,8 +72,8 @@ async function screenshot(page, url, approvedAccount, list, receiptReference, re
 		style.push(region + ' li[data-reference="' + id + '"]::after { content: " · Reference ' + reference(id) + '" }');
 	}
 	const banner = await page.locator(receipt).textContent({ timeout: 1000 }).catch(() => null);
-	if (banner !== 'Note saved.') style.push(receipt + ' { font-size: 0 !important }');
-	if (receiptReference) style.push(receipt + '::after { content: "Note saved. Reference ' + reference(receiptReference) + '" }');
+	if (banner !== saveMessage) style.push(receipt + ' { font-size: 0 !important }');
+	if (receiptReference) style.push(receipt + '::after { content: "' + saveMessage + ' Reference ' + reference(receiptReference) + '" }');
 	// Capture only the signed-in notebook. The original DOM stays intact.
 	try {
 		return await page.locator('main:has(' + account + '[data-account="' + approvedAccount + '"])')
@@ -125,7 +126,8 @@ export async function saveNotebookEvidence(page, { app, outputDirectory, buildSh
 
 /** Capture redacted browser observations in an already reserved directory. */
 export async function captureNotebookEvidence(page, { url, account, identity, directory, writeAllowed, authorizeWrite }) {
-	const label = 'Notebook ' + identity.runId;
+	const { profile } = resolveNotebookTarget(url);
+	const label = (profile.recordType === 'task' ? 'Task ' : 'Notebook ') + identity.runId;
 	const reference = aliaser('R');
 	const document = aliaser('D');
 	const facts = {

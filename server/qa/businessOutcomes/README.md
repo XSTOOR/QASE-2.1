@@ -6,15 +6,15 @@ A permitted user creates one note. A pass means that the same account sees the
 exact new record once immediately after saving and once after reloading the list.
 A 201 response and a success message alone cannot prove that outcome.
 
-This rule is for the disposable notebook on a loopback origin. Both the
-standalone harness and the reviewed QA Player case use the same verifier.
+This rule is for reviewed record-persistence workflows on disposable loopback
+apps. The notebook harness and reviewed QA Player cases use the same verifier.
 It consumes saved observations and makes no browser, model, network or
 database calls.
 
 ## QA Player pilot
 
 On a disposable, local QASE instance, set `QASE_QA_ENGINE=player`,
-`QASE_BO001_NOTEBOOK_URL` to the app's exact loopback start URL and
+`QASE_BO001_NOTEBOOK_URL` to the notebook app's exact loopback start URL and
 `QASE_BO001_BUILD_SHA` to the full commit SHA of the running build. Permit the
 loopback host through the instance's browser policy. Keep the Player's
 reservation directory (by default `.qase/business-outcomes`) across restarts.
@@ -23,16 +23,24 @@ reservation directory (by default `.qase/business-outcomes`) across restarts.
 |---|---|---|---|
 | BO-001 notebook | `/notes` | `/login` | `/api/notes` |
 | Field Notes staging | `/workspace/notes` | `/account/sign-in` | `/api/field-notes` |
+| Task Board | `/projects/tasks` | `/team/sign-in` | `/api/project-tasks` |
 
 Field Notes has synthetic accounts, an independent in-memory write log and
 app-specific controls. Start its fixture with `startFieldNotes({ staging: 'healthy' })`.
 The `missing` variant keeps the successfully saved entry in storage and omits
 it from the ready list after refresh. Both apps use the same BO-001 verdict rules.
 
-Create the approved case using the exported `notebookCase` definition in
-`server/qa/player/businessOutcomeCase.js`. Open it from Test cases and choose
+For Task Board, start `startBusinessOutcomeTaskBoard({ variant: 'healthy' })`
+from `scripts/fixtures/business-outcome-notebook.mjs` and set
+`QASE_BO001_TASK_URL` to its exact loopback start URL. Its `missing` variant
+stores the task, returns the receipt and displays the new task immediately.
+The next page load omits that task from the ready list. The fixture's
+independent write log stays outside the browser and verdict input.
+
+Create the approved case using `notebookCase` or `taskCase` from
+`server/qa/player/businessOutcomeCase.js` for the matching target. Open it from Test cases and choose
 the Focused profile and one desktop Chromium view. The launcher selects Forms.
-Enter the configured notebook URL, approve test writes, and provide the
+Enter the configured target URL, approve test writes, and provide the
 authorized account A credentials and login URL under Advanced options.
 
 The Player saves the versioned BO-001 facts and verdict under the reviewed
@@ -42,8 +50,9 @@ reservation prevents a repeat write. The review uses browser and response
 evidence. Independent fixture counts are used separately in regression tests.
 
 Run `node --test server/qa/player/businessOutcomeCase.browser.test.js` to
-launch both apps in Chromium and verify saves, reloads and linked Results
-evidence after the local QASE server restarts.
+launch all three fixtures in Chromium and verify saves, reloads and linked Results
+evidence after the local QASE server restarts. Add
+`--test-name-pattern="Task Board"` before the filename for the task-only check.
 
 ## Evidence boundary
 
@@ -68,13 +77,13 @@ invalid input, mixed identity, repeated evidence ID or wrong evidence step.
   redacted references, expected and observed facts, and artifact IDs only.
   Exclude credentials, cookies, raw payloads, fixture variant and hidden ledger.
 - The harness validates the actual origin against its own local fixture, including
-  the assigned port. Only a permitted create on `POST /api/notes` counts.
+  the assigned port. Only a permitted POST to the reviewed create route counts.
   Capture one request with the corrected label and correlate its own JSON response.
   Reuse [the receipt observer](../formOutcome.js) for empty-field validation
   followed by a corrected submit. The blank attempt must produce zero creates.
   The fixture separately checks request and stored-record counts. Neither is
   a hidden shortcut to an application verdict.
-- A view describes the entire visible note list on `/notes` in one document.
+- A view describes the entire visible record list on the reviewed page in one document.
   Keep every row, including duplicates. `ready` requires a completed load and
   settled rendering, not just an HTTP response. `complete` requires the intended
   list with no filter, missing region, pagination, partial data or hidden remainder.

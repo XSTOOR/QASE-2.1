@@ -840,7 +840,7 @@
     },
     {
       "path": "public/app.js",
-      "sha256": "6d701d54027b645a4772c0ad7f12e91cf4aebe6e4728bbd1108d624673c9cf77"
+      "sha256": "171190912a50e37ee0992ab003d56921342f20777e1b74de74f6c2eed8619782"
     },
     {
       "path": "public/auth.css",
@@ -1600,7 +1600,7 @@
     },
     {
       "path": "public/qaPlayerPilotCases.js",
-      "sha256": "289d3d0fbe9213352262001d9edabc9bf1f5f9a3d0a690df22c97819d0deabae"
+      "sha256": "8cce74349855dd21bce368b3b8c4387dfbf19edbca071735ff4752bcff5c160e"
     },
     {
       "path": "public/qaPlayerPlanView.js",
@@ -2024,7 +2024,7 @@
     },
     {
       "path": "scripts/fixtures/business-outcome-notebook.mjs",
-      "sha256": "d406d9fa5945711620fd8eea0cc545dd1a205069bd8ea6dacad0509340560bd1"
+      "sha256": "b40d36bd2d28de0feaf3c6a1491912dfe31f08f7d75b9854dce5c2837f5c1821"
     },
     {
       "path": "scripts/fixtures/field-notes.mjs",
@@ -2380,7 +2380,7 @@
     },
     {
       "path": "server/app.js",
-      "sha256": "d09b9b0427d74f50043d1f2556a422756c953a02dab4f8320dc83133587226ce"
+      "sha256": "f43876dc992efcfac456f737f39faed333d34b37d59021b3286b150d04d38374"
     },
     {
       "path": "server/app.test.js",
@@ -6532,7 +6532,7 @@
     },
     {
       "path": "server/qa/businessOutcomes/notebookEvidence.js",
-      "sha256": "7413a4c86eac2c3838b1fb5850ab08bf3c09a5befd44e4b6a9b829cbf7749601"
+      "sha256": "17cc0dde897255a97d620ac8edd40638822cf52394417bdcc9c90875e76c359e"
     },
     {
       "path": "server/qa/businessOutcomes/notebookSubmission.js",
@@ -6540,7 +6540,7 @@
     },
     {
       "path": "server/qa/businessOutcomes/notebookTargets.js",
-      "sha256": "638d506a9e78cdde7eb6472dcd3a7be7ac56a62b9d0bc044364b8ea58b93a9d7"
+      "sha256": "aacf89d1ca0e9fbb0df9afd630ac613281fb1f7e0d6e838395479cb7b201d0eb"
     },
     {
       "path": "server/qa/businessOutcomes/qualification.browser.test.js",
@@ -6548,7 +6548,7 @@
     },
     {
       "path": "server/qa/businessOutcomes/README.md",
-      "sha256": "003a2e053e355b0e8568a0f368d7e2360390db3f8aad64f5df22947b67f6f2f5"
+      "sha256": "3e52e2065c91c1f29dc2e30e363bf8ad31cd433876a79ce43a32acbdbbcec1ae"
     },
     {
       "path": "server/qa/businessOutcomes/verdict.js",
@@ -7296,7 +7296,7 @@
     },
     {
       "path": "server/qa/formOutcome.js",
-      "sha256": "19565aaa1ec0a5c54a9f2482e99943f6b75acb5886443cd7665b9d1f82e423fa"
+      "sha256": "a1d58884607333b1b15c0a78432e2f8a6e2da882a5fd4f1630010b630a10f9f5"
     },
     {
       "path": "server/qa/formValidation.integration.test.js",
@@ -7308,7 +7308,7 @@
     },
     {
       "path": "server/qa/index.js",
-      "sha256": "cf4364a3a676983f7a5ac18a4db3f9098adb9dc859d12ecdb3ad36688d03bd1e"
+      "sha256": "fcfedb9a4d14007adb2029966f3124a00d050891c2b166ec225b5b33c9ff3ae4"
     },
     {
       "path": "server/qa/jevDriver.js",
@@ -7584,11 +7584,11 @@
     },
     {
       "path": "server/qa/player/businessOutcomeCase.browser.test.js",
-      "sha256": "c7c88e69896672d1f18b8332ffebff875b92cca807e1feff4a3fde102450eb50"
+      "sha256": "235365da0ebe62f728a1a03cade78a87f8eebfc898ae08f7d781e4dea7e7de2f"
     },
     {
       "path": "server/qa/player/businessOutcomeCase.js",
-      "sha256": "560a7c19596795294ae38c967bb4d89fc3224170afc8c7755d1c75de1451fcf2"
+      "sha256": "f608aa954330789040cddd3ca607509014e2097f85fd5324434117c1f020dfb6"
     },
     {
       "path": "server/qa/player/businessOutcomeFinding.test.js",
@@ -7632,7 +7632,7 @@
     },
     {
       "path": "server/qa/player/engine.js",
-      "sha256": "dde528e3dac0d5606c4c4813eb91f81b779a9e2863f11b64d84f649af39bb428"
+      "sha256": "57e629dab8bc44963db6a91f9a01bbccbcd9879984a64db7d65de66591d01856"
     },
     {
       "path": "server/qa/player/freshHeading.integration.test.js",

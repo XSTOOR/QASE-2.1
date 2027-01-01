@@ -43,7 +43,7 @@ import { observePage, describeFeatures, templateGroup } from './observe.js';
 import { chooseTools, prioritizeSignInPages } from './decide.js';
 import { observedJourneys, followObservedJourney } from './observedJourneys.js';
 import { executeSignedInJourney } from './signedInJourney.js';
-import { notebookCase, notebookFinding, runNotebookCase, selectsNotebookCase } from './businessOutcomeCase.js';
+import { businessOutcomeCaseFor, notebookFinding, runBusinessOutcomeCase, selectsBusinessOutcomeCase, taskCase } from './businessOutcomeCase.js';
 import { pilotCaseFor, recordPilotExecution, runPilotCase } from './pilotCases.js';
 import { selectReviewedCases } from './caseSelection.js';
 import { planOptionalCases } from './casePlanner.js';
@@ -203,7 +203,7 @@ export async function runPlayer({ session, runStore, record, signal, fetchImpl =
 		await runStore.setStatus(session, 'awaiting_input', 'Waiting for a target URL.');
 		return;
 	}
-	if (selectsNotebookCase(session.testCaseSnapshot)) {
+	if (selectsBusinessOutcomeCase(session.testCaseSnapshot)) {
 		return runBusinessOutcomePlayer({ session, runStore, env, signal, artifactStore });
 	}
 	if (session.hybrid?.approvedSignedInJourney) {
@@ -1414,9 +1414,11 @@ async function signedInReplaySource({ session, runStore, artifactStore, plan }) 
 async function runBusinessOutcomePlayer({ session, runStore, env, signal, artifactStore }) {
 	const state = session.hybrid ??= {};
 	const views = state.launchPlan?.views ?? [];
+	const definition = businessOutcomeCaseFor(session.testCaseSnapshot);
 	const result = {
 		id: 'case:' + session.testCaseSnapshot.caseNumber, caseNumber: session.testCaseSnapshot.caseNumber,
-		title: notebookCase.title, pilotId: 'BO-001', definitionRevision: 1, state: 'running', steps: []
+		title: definition.title, pilotId: 'BO-001', definitionRevision: 1, state: 'running', steps: [],
+		...(definition === taskCase && { recordType: 'task' })
 	};
 	state.views = views.map(({ key, label, engine, profile }) => ({ key, label, engine, viewport: profile.viewport }));
 	if (state.views.length === 1) result.view = state.views[0];
@@ -1431,9 +1433,9 @@ async function runBusinessOutcomePlayer({ session, runStore, env, signal, artifa
 	const checkpoint = () => runStore.commit(session, 'hybrid.state', { hybrid: publicPlayerState(session), checkpoint: true });
 	await checkpoint();
 	try {
-		await runNotebookCase({ session, runStore, env, signal, artifactStore, views, result });
+		await runBusinessOutcomeCase({ session, runStore, env, signal, artifactStore, views, result });
 	} catch {
-		Object.assign(result, { state: 'inconclusive', reason: 'The Player could not prepare the notebook attempt.' });
+		Object.assign(result, { state: 'inconclusive', reason: 'The Player could not prepare the business outcome attempt.' });
 	}
 	const endedAt = Date.now();
 	const verdict = { passed: 'pass', failed: 'fail', blocked: 'blocked' }[result.state] ?? 'partial';

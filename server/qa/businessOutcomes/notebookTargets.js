@@ -12,14 +12,21 @@ const fieldNotes = Object.freeze({
 	receipt: '#entry-receipt'
 });
 
-const profiles = [notebook, fieldNotes];
+const taskBoard = Object.freeze({
+	recordType: 'task', path: '/projects/tasks', loginPath: '/team/sign-in', createPath: '/api/project-tasks',
+	form: '#new-task', titleLabel: 'Task title', submitLabel: 'Create task',
+	account: '#task-workspace-account', list: '#open-tasks', unavailable: '#tasks-unavailable', rowTitle: '.task-title',
+	receipt: '#task-confirmation'
+});
+
+const profiles = [notebook, fieldNotes, taskBoard];
 
 // Only the reviewed, disposable applications are eligible for the write runner.
 export function resolveNotebookTarget(url) {
 	const target = new URL(url);
 	const profile = profiles.find(candidate => target.href === target.origin + candidate.path);
 	if (target.protocol !== 'http:' || target.hostname !== '127.0.0.1' || !target.port || !profile) {
-		throw new Error('Expected the approved loopback notebook URL.');
+		throw new Error('Expected the approved loopback business outcome URL.');
 	}
 	return { target, profile };
 }

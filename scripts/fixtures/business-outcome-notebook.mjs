@@ -11,7 +11,7 @@ function document(title, content) {
 		'<title>' + title + '</title></head><body><main><h1>' + title + '</h1>' + content + '</main></body></html>';
 }
 
-const loginPage = document('Sign in', '<form action="/login" method="post">' +
+const loginPage = path => document('Sign in', '<form action="' + path + '" method="post">' +
 	'<label>Email <input type="email" name="email" autocomplete="username" required></label> ' +
 	'<label>Password <input type="password" name="password" autocomplete="current-password" required></label> ' +
 	'<button type="submit">Sign in</button></form>');
@@ -67,17 +67,17 @@ const notebookScript = String.raw`
 `;
 
 // Apply faults only to the list rendered by a document load after a save.
-function notesForPage(notes, variant) {
-	if (notes.length === 0) return { notes, ready: true };
+function recordsForPage(records, variant) {
+	if (records.length === 0) return { records, ready: true };
 	switch (variant) {
-		case 'missing': return { notes: notes.slice(0, -1), ready: true };
-		case 'duplicate': return { notes: [...notes, notes.at(-1)], ready: true };
-		case 'unavailable': return { notes: [], ready: false };
-		default: return { notes, ready: true };
+		case 'missing': return { records: records.slice(0, -1), ready: true };
+		case 'duplicate': return { records: [...records, records.at(-1)], ready: true };
+		case 'unavailable': return { records: [], ready: false };
+		default: return { records, ready: true };
 	}
 }
 
-function notebookPage(account, { notes, ready }) {
+function notebookPage(account, { records: notes, ready }) {
 	const rows = notes.map(note =>
 		'<li data-reference="' + note.id + '"><span class="note-title">' + escapeHtml(note.title) +
 		'</span> · Reference ' + note.id + '</li>').join('');
@@ -89,6 +89,63 @@ function notebookPage(account, { notes, ready }) {
 		(ready ? '' : '<p id="notes-unavailable" role="status">Saved notes are unavailable.</p>') +
 		'<ul id="notes" aria-label="Saved notes" data-ready="' + ready + '" data-complete="' + ready + '" aria-busy="false">' +
 		rows + '</ul></section><script>' + notebookScript + '</script>');
+}
+
+const taskScript = String.raw`
+	const form = document.querySelector('#new-task');
+	const button = form.querySelector('button');
+	const list = document.querySelector('#open-tasks');
+	const confirmation = document.querySelector('#task-confirmation');
+	form.addEventListener('submit', async event => {
+		event.preventDefault();
+		if (button.disabled) return;
+		button.disabled = true;
+		confirmation.textContent = '';
+		list.dataset.ready = 'false';
+		list.setAttribute('aria-busy', 'true');
+		try {
+			const response = await fetch(form.action, {
+				method: 'POST', headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ title: form.elements.title.value })
+			});
+			if (response.status !== 201) throw new Error('Task save failed.');
+			const task = await response.json();
+			const row = document.createElement('li');
+			const heading = document.createElement('h3');
+			heading.className = 'task-title';
+			heading.textContent = task.title;
+			row.dataset.reference = task.id;
+			row.append(heading, 'Open · Reference ' + task.id);
+			list.append(row);
+			confirmation.textContent = 'Task saved. Reference ' + task.id;
+			form.reset();
+		} catch {
+			confirmation.textContent = 'Could not confirm the task save.';
+		} finally {
+			list.dataset.ready = 'true';
+			list.setAttribute('aria-busy', 'false');
+			button.disabled = false;
+		}
+	});
+`;
+
+function taskBoardPage(account, { records: tasks, ready }) {
+	const rows = tasks.map(task => '<li data-reference="' + task.id + '"><h3 class="task-title">' +
+		escapeHtml(task.title) + '</h3>Open · Reference ' + task.id + '</li>').join('');
+	return document('Project tasks', `<div data-document-id="${randomUUID()}">
+		<p id="task-workspace-account" data-account="${account}">Signed in as ${account}</p>
+		<section aria-label="New task">
+			<form id="new-task" action="/api/project-tasks" method="post">
+				<label>Task title <input name="title" maxlength="100" required></label>
+				<button type="submit">Create task</button>
+			</form>
+			<output id="task-confirmation" role="status"></output>
+		</section>
+		<section aria-label="Task board"><h2>Open tasks</h2>
+			${ready ? '' : '<p id="tasks-unavailable" role="status">Open tasks are unavailable.</p>'}
+			<ol id="open-tasks" aria-label="Open tasks" data-ready="${ready}" data-complete="${ready}" aria-busy="false">${rows}</ol>
+		</section>
+	</div><script>${taskScript}</script>`);
 }
 
 async function readBody(request) {
@@ -106,18 +163,30 @@ async function readBody(request) {
 }
 
 /** Start an isolated, in-memory BO-001 target. The caller owns the server lifetime. */
-export async function startBusinessOutcomeNotebook({ variant = 'healthy', afterStore } = {}) {
+export function startBusinessOutcomeNotebook(options) {
+	return startOutcomeFixture({
+		path: '/notes', login: '/login', create: '/api/notes', page: notebookPage, kind: 'notebook'
+	}, options);
+}
+
+export function startBusinessOutcomeTaskBoard(options) {
+	return startOutcomeFixture({
+		path: '/projects/tasks', login: '/team/sign-in', create: '/api/project-tasks', page: taskBoardPage, kind: 'task'
+	}, options);
+}
+
+async function startOutcomeFixture(fixture, { variant = 'healthy', afterStore } = {}) {
 	if (!['healthy', 'missing', 'duplicate', 'unavailable'].includes(variant)) {
 		throw new RangeError('Unknown BO-001 notebook variant.');
 	}
 	const accounts = ['A', 'B'].map(alias => ({
 		alias,
-		email: 'notebook-' + randomUUID() + '@example.test',
+		email: fixture.kind + '-' + randomUUID() + '@example.test',
 		password: randomUUID()
 	}));
 	const sessions = new Map();
 	const cookieName = 'bo_notebook_' + randomUUID();
-	const notesByAccount = new Map(accounts.map(({ alias }) => [alias, []]));
+	const recordsByAccount = new Map(accounts.map(({ alias }) => [alias, []]));
 	const attempts = [];
 	let origin;
 
@@ -136,34 +205,35 @@ export async function startBusinessOutcomeNotebook({ variant = 'healthy', afterS
 		const account = getAccount(request);
 
 		if (request.method === 'GET') {
-			if (path === '/') return send(302, '', { Location: '/notes' });
-			if (path === '/login') return sendHtml(200, loginPage);
-			if (path === '/notes') {
-				if (!account) return send(302, '', { Location: '/login' });
-				return sendHtml(200, notebookPage(account, notesForPage(notesByAccount.get(account), variant)));
+			if (path === '/') return send(302, '', { Location: fixture.path });
+			if (path === fixture.login) return sendHtml(200, loginPage(fixture.login));
+			if (path === fixture.path) {
+				if (!account) return send(302, '', { Location: fixture.login });
+				return sendHtml(200, fixture.page(account, recordsForPage(recordsByAccount.get(account), variant)));
 			}
 		}
 
 		const type = request.headers['content-type']?.split(';')[0].trim().toLowerCase();
 		const sameOrigin = request.headers.origin === origin;
-		if (request.method === 'POST' && path === '/login') {
+		if (request.method === 'POST' && path === fixture.login) {
 			if (!sameOrigin) return send(403);
 			if (type !== 'application/x-www-form-urlencoded') return send(415);
 			const body = await readBody(request).catch(() => null);
 			if (body === null) return send(413);
 			const fields = new URLSearchParams(body);
 			const approved = accounts.find(item => fields.get('email') === item.email && fields.get('password') === item.password);
-			if (!approved) return sendHtml(403, document('Sign in rejected', '<a href="/login">Try again</a>'));
+			if (!approved) return sendHtml(403, document('Sign in rejected', '<a href="' + fixture.login + '">Try again</a>'));
 			const token = randomUUID();
 			sessions.set(token, approved.alias);
 			return send(303, '', {
-				Location: '/notes',
+				Location: fixture.path,
 				'Set-Cookie': cookieName + '=' + token + '; HttpOnly; SameSite=Strict; Path=/'
 			});
 		}
 
-		if (request.method === 'POST' && path === '/api/notes') {
-			const attempt = { account: account ?? null, status: null, reference: null };
+		if (request.method === 'POST' && path === fixture.create) {
+			const attempt = { account: account ?? null, status: null, reference: null,
+				...(fixture.kind === 'task' && { path: fixture.create }) };
 			attempts.push(attempt);
 			const finish = (status, data) => {
 				attempt.status = status;
@@ -181,13 +251,13 @@ export async function startBusinessOutcomeNotebook({ variant = 'healthy', afterS
 			try { title = JSON.parse(raw)?.title; } catch { return finish(400); }
 			if (typeof title !== 'string' || !/\S/u.test(title) || Array.from(title).length > 100) return finish(422);
 
-			const note = { id: randomUUID(), title };
-			const notes = notesByAccount.get(account);
-			notes.push(note);
-			attempt.reference = note.id;
+			const record = { id: randomUUID(), title, ...(fixture.kind === 'task' && { status: 'open' }) };
+			const records = recordsByAccount.get(account);
+			records.push(record);
+			attempt.reference = record.id;
 			// Test seam between committing the record and sending any response bytes.
 			if (afterStore && await afterStore() === 'drop') return response.destroy();
-			return finish(201, { ...note, notes });
+			return finish(201, fixture.kind === 'task' ? record : { ...record, notes: records });
 		}
 		return send(404);
 	});
@@ -197,11 +267,11 @@ export async function startBusinessOutcomeNotebook({ variant = 'healthy', afterS
 	await listening;
 	origin = 'http://127.0.0.1:' + server.address().port;
 	return {
-		url: origin + '/notes',
+		url: origin + fixture.path,
 		accounts: structuredClone(accounts),
 		getWriteSnapshot: () => structuredClone({
 			attempts,
-			records: [...notesByAccount].flatMap(([account, notes]) => notes.map(note => ({ account, ...note })))
+			records: [...recordsByAccount].flatMap(([account, records]) => records.map(record => ({ account, ...record })))
 		}),
 		close: () => new Promise((resolve, reject) => {
 			server.close(error => error ? reject(error) : resolve());

@@ -38,6 +38,9 @@ export const playerPilotTag = definition => prefix + definition.id.toLowerCase()
 export const playerPilotTags = record => (record?.tags ?? []).filter(tag => tag.startsWith(prefix));
 export const playerNotebookTag = 'player-business-outcome:bo-001:v1';
 export const selectsNotebookCase = record => record?.tags?.includes(playerNotebookTag) === true;
+export const playerTaskTag = 'player-business-outcome:bo-001-task:v1';
+export const selectsTaskCase = record => record?.tags?.includes(playerTaskTag) === true;
+export const selectsBusinessOutcomeCase = record => selectsNotebookCase(record) || selectsTaskCase(record);
 
 export function playerPilotCaseInput(definition) {
 	return {
