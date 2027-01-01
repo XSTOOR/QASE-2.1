@@ -23,6 +23,11 @@ function playerCoverageChecks(id, scenarios, views) {
 	}
 	if (!tool) return [];
 	return scenarios.flatMap(check => {
+		if (id === 'forms' && check.unit === 'reviewed_case' && check.reviewedCase?.pilotId === 'BO-001') {
+			const verified = check.reviewedCase.businessOutcome?.decision?.verdict === check.state
+				&& ['passed', 'failed'].includes(check.state);
+			return [{ ...check, tested: Number(verified) }];
+		}
 		const result = check.toolEvidence?.[tool];
 		if (id === 'media' && (result?.inconclusive || (check.mediaObserved > 0 && !(result?.tested > 0)))) {
 			return [{ ...check, tested: result?.tested ?? 0, state: 'inconclusive', reason: result?.inconclusive || 'Media was observed but its outcome was not verified.' }];

@@ -135,6 +135,8 @@ async function verifyPlayerEvidence(t, { fieldNotes = false } = {}) {
 			assert.equal(result.report.verdict, healthy ? 'pass' : 'fail');
 			assert.equal(result.report.engine.replayEnabled, false);
 			assert.equal(result.report.engine.replayed, 0);
+			assert.deepEqual(result.runtimeFacts.viewport, result.report.engine.views[0].viewport);
+			assert.equal(result.runtimeFacts.launchedEngineId, 'chromium');
 			const [scenario] = result.report.qaEngine.plan.scenarios;
 			assert.equal(result.report.qaEngine.plan.scenarios.length, 1);
 			assert.equal(scenario.unit, 'reviewed_case');
@@ -184,7 +186,14 @@ async function verifyPlayerEvidence(t, { fieldNotes = false } = {}) {
 				const screenshot = await page.request.get(base + href);
 				assert.equal(screenshot.status(), 200);
 				assert.match(screenshot.headers()['content-type'], /^image\/png/);
-				if (archive && fieldNotes) await page.screenshot({ path: join(dir, 'results.png'), fullPage: true });
+				const coverage = page.locator('#pane-report.is-active .rs-selections').filter({ has: page.locator('[data-test-id="forms"]') });
+				assert.doesNotMatch(await coverage.locator('summary').first().innerText(), /incomplete/);
+				await coverage.locator('summary').first().click();
+				assert.match(await coverage.locator('[data-test-id="forms"]').innerText(), /Forms — Executed/);
+				if (archive && fieldNotes) {
+					await row.scrollIntoViewIfNeeded();
+					await page.screenshot({ path: join(dir, 'results.png') });
+				}
 			} finally {
 				await page.close();
 			}

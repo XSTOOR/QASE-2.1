@@ -153,6 +153,10 @@ export async function runNotebookCase({ session, runStore, env, signal, artifact
 		});
 		const profile = view.profile;
 		result.view = { ...result.view, engine: browser.engine, browserVersion: browser.version };
+		session.runtimeFacts = {
+			launchedEngineId: browser.engine, browserVersion: browser.version, executionLevel: browser.plan.executionLevel,
+			provider: 'local', capturedAt: Date.now()
+		};
 		const identity = {
 			schemaVersion: 1, caseId: 'BO-001', revision: 1, runId: session.id, attemptId: randomUUID(),
 			buildSha: approval.buildSha, origin, viewKey: view.key.replaceAll(':', '-')
@@ -160,20 +164,21 @@ export async function runNotebookCase({ session, runStore, env, signal, artifact
 		const { report } = await captureNotebookEvidence(page, {
 			url: approval.target, account: { alias: 'A', email, password }, directory, identity, writeAllowed: true,
 			async authorizeWrite() {
-				const actual = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
-				return browser.engine === 'chromium' && actual.width === profile.viewport.width
-					&& actual.height === profile.viewport.height && await refreshApproval();
+				const actual = await page.evaluate(() => ({
+					viewport: { width: innerWidth, height: innerHeight }, devicePixelRatio: window.devicePixelRatio
+				}));
+				Object.assign(session.runtimeFacts, actual);
+				return browser.engine === 'chromium' && actual.viewport.width === profile.viewport.width
+					&& actual.viewport.height === profile.viewport.height && await refreshApproval();
 			}
 		});
 		for (const record of report.records) {
 			if (!record.image) continue;
 			const checkId = 'BO-001:' + record.step;
 			const bytes = await readFile(join(directory, record.image.file));
-			record.artifactId = artifactStore.save({ id: session.id, runtimeFacts: {
-				launchedEngineId: browser.engine, executionLevel: browser.plan.executionLevel, provider: 'local'
-			} }, {
+			record.artifactId = artifactStore.save(session, {
 				type: 'screenshot', fileName: record.image.file, bytes, checkId, executionId: identity.attemptId,
-				label: labels[record.step], viewport: profile.viewport, url: approval.target,
+				label: labels[record.step], viewport: session.runtimeFacts.viewport ?? profile.viewport, url: approval.target,
 				environment: { browser: browser.engine, browserVersion: browser.version, device: view.label }
 			}).artifactId;
 		}
