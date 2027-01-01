@@ -26,7 +26,7 @@ export function resolveNotebookTarget(url) {
 	const target = new URL(url);
 	const profile = profiles.find(candidate => target.href === target.origin + candidate.path);
 	if (target.protocol !== 'http:' || target.hostname !== '127.0.0.1' || !target.port || !profile) {
-		throw new Error('Expected the approved loopback business outcome URL.');
+		throw new Error('Expected the approved loopback notebook URL.');
 	}
 	return { target, profile };
 }
