@@ -698,9 +698,12 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	const plan = createPlan(state.plan);
 	state.plan = plan;
 	const recovered = recoverInterrupted(plan);
+	const ownerWorkflow = requestedWorkflow(session);
+	const onlyForms = items => items?.length === 1 && items[0] === 'forms';
+	const focusedFormWorkflow = Boolean(ownerWorkflow && onlyForms(session.selectedTests) && onlyForms(session.scopeSelection));
 	// Keep existing checkpoints on their original executor.
 	const scoped = plan.scenarios.some(item => !item.scoped && !item.standardCheck && item.unit !== 'navigation')
-		? undefined : scopedRequest(session, requestedWorkflow(session));
+		? undefined : scopedRequest(session, ownerWorkflow);
 	// Public local QA may use three foreground workers plus the existing three
 	// link workers. An explicit operator limit applies to the entire group.
 	let publicSlots = env.QASE_QA_PARALLEL ? options.parallel : 6;
@@ -1502,6 +1505,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 	 * are skipped. Stops at QASE_QA_MAX_PAGES or when page testing used its share.
 	 */
 	async function openNextPage(deadline) {
+		if (focusedFormWorkflow) return;
 		if (scoped?.navigation.label) return;
 		if (!pageFrontier || stopped()) return;
 		const pending = plan.scenarios.filter(item => item.state === 'pending');
@@ -1563,7 +1567,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 
 	/** Page by page: once every page is tested, the brain plans journeys across them, from the whole site seen. */
 	async function planCrossPageJourneys(deadline) {
-		if (scoped) return;
+		if (scoped || focusedFormWorkflow) return;
 		if (state.crossJourneysPlanned || stopped() || Date.now() >= deadline - 90_000) return;
 		state.crossJourneysPlanned = true;
 		if (router.decide('planning').model !== 'reasoner') return;
@@ -1576,6 +1580,7 @@ export async function runQaEngine({ session, runStore, record, signal, fetchImpl
 
 	/** Re-derive the plan from the graph; records a revision when anything new is planned. */
 	const replan = async trigger => {
+		if (focusedFormWorkflow) return undefined;
 		if (!scoped && plan.scenarios.length >= options.maxScenarios) return undefined;
 		// Scoped tools re-derive all visited pages. Old checks must not consume
 		// the remaining slots before the new page reaches revisePlan.
@@ -3475,6 +3480,12 @@ onStep: step => {
 		// Stage D. Plan from observation: graph × capability registry, plus reasoner journeys.
 		await stage('plan', async deadline => {
 			if (plan.scenarios.length) return `${plan.scenarios.length} scenarios (resumed plan)`;
+			if (focusedFormWorkflow) {
+				plan.scenarios.push({ ...workflowScenario(ownerWorkflow),
+					...(state.signedIn && state.signedInUrl ? { start: state.signedInUrl } : {}) });
+				await savePlanSnapshot('Requested Forms workflow');
+				return 'One requested Forms workflow';
+			}
 			const derived = deriveScenarios();
 			const choice = routedRouter.decide('planning');
 			if (scoped) {
@@ -3509,7 +3520,7 @@ onStep: step => {
 			}
 			revisePlan(plan, derived.slice(0, options.maxScenarios), { trigger: `Initial plan from observing ${plural(model.stats().pages, 'page')}`, journeys });
 			// The owner's own workflow ("What should work?") runs before every other check.
-			const workflow = requestedWorkflow(session);
+			const workflow = ownerWorkflow;
 			if (workflow && !plan.scenarios.some(item => item.workflow)) {
 				plan.scenarios.unshift({ ...workflowScenario(workflow), ...(state.signedIn && state.signedInUrl ? { start: state.signedInUrl } : {}) });
 				if (savesData(workflow) && !state.allowWrites) limitation('plan', 'Your workflow saves data, but "Allow test data writes" is off: QASE follows it up to the final save and cannot confirm that saving works.');
@@ -3555,6 +3566,11 @@ onStep: step => {
 					if (!plan.scenarios.some(item => item.state === 'pending' && (item.phase === 'page' || item.phase === 'site_first'))) await planCrossPageJourneys(deadline);
 				}
 				if (!(scenario = nextScenario(plan))) break;
+				if (focusedFormWorkflow && !scenario.workflow) {
+					scenario.state = 'not_executed';
+					scenario.reason = 'Outside the requested Forms workflow.';
+					continue;
+				}
 				if (!scoped && scenario.phase === 'page' && options.parallel === 1 && scenario.unit !== 'page_audit') {
 					const waiting = plan.scenarios.filter(item => item.phase === 'page' && item.page === scenario.page && item.state === 'pending');
 					scenario = executionQueue(waiting).find(item => ['forms', 'search', 'interactions'].includes(item.unit)) ?? scenario;

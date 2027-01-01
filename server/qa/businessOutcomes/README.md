@@ -54,6 +54,15 @@ launch all three fixtures in Chromium and verify saves, reloads and linked Resul
 evidence after the local QASE server restarts. Add
 `--test-name-pattern="Task Board"` before the filename for the task-only check.
 
+Run `node scripts/compare-task-board-paths.mjs <new-output-directory>` to
+compare the reviewed Task Board case with the adaptive Forms workflow through
+the normal launcher. Each run starts a fresh fixture that limits storage to one
+create. The fixture counts requests and writes separately from the QA verdict.
+The local reasoner double drives the same browser actions on both adaptive
+variants and reports unknown persistence at review. Comparison results
+include the raw verdict, model endpoint calls, elapsed time through refreshed
+Results, and archived screenshots. They measure the local execution paths.
+
 ## Evidence boundary
 
 [BO-001.schema.json](BO-001.schema.json) defines the observation at the root,

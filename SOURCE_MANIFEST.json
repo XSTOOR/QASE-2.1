@@ -1999,6 +1999,10 @@
       "sha256": "1de58cd56a7aa944be6c5814c3d5cdeea30c59d5721b93e98f00dda21f169288"
     },
     {
+      "path": "scripts/compare-task-board-paths.mjs",
+      "sha256": "2f8f0f54474c34297aabbe00b3a6a08ef5e4b2cc94dd0e4c1555e0848e0a4d2d"
+    },
+    {
       "path": "scripts/dae-acceptance.mjs",
       "sha256": "ef103ad88670051681e923744788c9ed2423b902557dbe2a206eec89b252efc6"
     },
@@ -2024,7 +2028,7 @@
     },
     {
       "path": "scripts/fixtures/business-outcome-notebook.mjs",
-      "sha256": "b40d36bd2d28de0feaf3c6a1491912dfe31f08f7d75b9854dce5c2837f5c1821"
+      "sha256": "976f78f8456a6fca05c66028ee102a5a7629725b475fe6cfa7d057554dfa8af9"
     },
     {
       "path": "scripts/fixtures/field-notes.mjs",
@@ -6548,7 +6552,7 @@
     },
     {
       "path": "server/qa/businessOutcomes/README.md",
-      "sha256": "3e52e2065c91c1f29dc2e30e363bf8ad31cd433876a79ce43a32acbdbbcec1ae"
+      "sha256": "f2b00071c25b1cd473fa1168e6fbea2bd33aec8ecc6398046f5340925bad51a7"
     },
     {
       "path": "server/qa/businessOutcomes/verdict.js",
@@ -7228,7 +7232,7 @@
     },
     {
       "path": "server/qa/engine.js",
-      "sha256": "9a6b85941b6234164ed645b795810d1604f4c20cc4e7268fef8f175eb68c361d"
+      "sha256": "2b492b42d0502c4281ae096d56c1c8fee1fcb6a0ffa846eefebafa73b689027f"
     },
     {
       "path": "server/qa/engine.networkRuntimeEdge.browser.test.js",

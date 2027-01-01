@@ -175,7 +175,7 @@ export function startBusinessOutcomeTaskBoard(options) {
 	}, options);
 }
 
-async function startOutcomeFixture(fixture, { variant = 'healthy', afterStore } = {}) {
+async function startOutcomeFixture(fixture, { variant = 'healthy', afterStore, singleWrite = false } = {}) {
 	if (!['healthy', 'missing', 'duplicate', 'unavailable'].includes(variant)) {
 		throw new RangeError('Unknown BO-001 notebook variant.');
 	}
@@ -188,6 +188,7 @@ async function startOutcomeFixture(fixture, { variant = 'healthy', afterStore } 
 	const cookieName = 'bo_notebook_' + randomUUID();
 	const recordsByAccount = new Map(accounts.map(({ alias }) => [alias, []]));
 	const attempts = [];
+	const reads = [];
 	let origin;
 
 	function getAccount(request) {
@@ -209,7 +210,12 @@ async function startOutcomeFixture(fixture, { variant = 'healthy', afterStore } 
 			if (path === fixture.login) return sendHtml(200, loginPage(fixture.login));
 			if (path === fixture.path) {
 				if (!account) return send(302, '', { Location: fixture.login });
-				return sendHtml(200, fixture.page(account, recordsForPage(recordsByAccount.get(account), variant)));
+				const list = recordsForPage(recordsByAccount.get(account), variant);
+				if (singleWrite) reads.push({
+					account, method: 'GET', ready: list.ready, afterCreate: attempts.some(attempt => attempt.status === 201),
+					references: list.records.map(record => record.id)
+				});
+				return sendHtml(200, fixture.page(account, list));
 			}
 		}
 
@@ -251,6 +257,7 @@ async function startOutcomeFixture(fixture, { variant = 'healthy', afterStore } 
 			try { title = JSON.parse(raw)?.title; } catch { return finish(400); }
 			if (typeof title !== 'string' || !/\S/u.test(title) || Array.from(title).length > 100) return finish(422);
 
+			if (singleWrite && [...recordsByAccount.values()].some(records => records.length)) return finish(409);
 			const record = { id: randomUUID(), title, ...(fixture.kind === 'task' && { status: 'open' }) };
 			const records = recordsByAccount.get(account);
 			records.push(record);
@@ -269,6 +276,7 @@ async function startOutcomeFixture(fixture, { variant = 'healthy', afterStore } 
 	return {
 		url: origin + fixture.path,
 		accounts: structuredClone(accounts),
+		...(singleWrite && { getReadSnapshot: () => structuredClone(reads) }),
 		getWriteSnapshot: () => structuredClone({
 			attempts,
 			records: [...recordsByAccount].flatMap(([account, records]) => records.map(record => ({ account, ...record })))
