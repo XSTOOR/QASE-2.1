@@ -30,6 +30,7 @@ const PAGE_SECURITY_KINDS = new Set(['client_secret', 'csrf_token_missing', 'ins
 /** Which way a finding is retested: the same automated check where one exists, else the model. */
 export function retestMethod(finding) {
 	const detector = String(finding?.detector ?? '');
+	if (detector === 'business_outcome.bo001') return 'business_outcome';
 	if (finding?.source !== 'detector') return 'model';
 	if (detector.startsWith('security.')) {
 		const kind = detector.slice(9);
@@ -68,6 +69,7 @@ export async function retestFinding({ session, finding, env = process.env, setti
 	const method = retestMethod(finding);
 	const at = Date.now();
 	const done = (result, evidence, extra = {}) => ({ result, evidence: String(evidence).slice(0, 600), url, method, at, ...extra });
+	if (method === 'business_outcome') return done('inconclusive', 'Run the approved BO-001 case with a fresh test record to verify this fix.');
 	if (method === 'probe') return done('inconclusive', 'This security issue was found by an active probe. Run a new QA test to repeat the probe and confirm the fix.');
 	const browser = await createBrowser({ session, allowWrites: false, env });
 	try {

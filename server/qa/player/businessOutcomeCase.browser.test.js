@@ -155,6 +155,19 @@ async function verifyPlayerEvidence(t, { fieldNotes = false } = {}) {
 			assert.notEqual(facts.afterReload.documentId, facts.afterSave.documentId);
 			assert.deepEqual(check.businessOutcome.navigation, { method: 'GET', status: 200, issue: null });
 			assert.equal(check.steps.at(-1).state, healthy ? 'passed' : 'failed');
+			const findings = result.findings ?? [];
+			assert.equal(result.report.findings, healthy ? 0 : 1);
+			assert.equal(findings.length, healthy ? 0 : 1);
+			const finding = findings[0];
+			if (finding) {
+				assert.equal(finding.detector, 'business_outcome.bo001');
+				assert.deepEqual(finding.scenarioIds, [scenario.id]);
+				assert.equal(finding.actual, decision.observed);
+				assert.deepEqual(finding.evidenceRefs.map(ref => ref.artifactId), [
+					check.steps.find(step => step.id === 'BO-001:receipt').artifactId,
+					check.steps.at(-1).artifactId
+				]);
+			}
 			assert.equal(app.getWriteSnapshot().attempts.length, 1);
 			assert.equal(app.getWriteSnapshot().records.length, 1);
 			assert.equal(app.getWriteSnapshot().records[0].title, facts.label);
@@ -173,7 +186,13 @@ async function verifyPlayerEvidence(t, { fieldNotes = false } = {}) {
 			}
 			await runtime.stop();
 			await runtime.start();
-			assert.deepEqual((await json(sessionUrl, 200)).report, result.report);
+			const restored = await json(sessionUrl, 200);
+			assert.deepEqual(restored.report, result.report);
+			assert.deepEqual(restored.findings, findings);
+			if (finding) {
+				const detail = await json(sessionUrl + '/findings/' + finding.id, 200);
+				assert.deepEqual(detail.finding.evidenceRefs, finding.evidenceRefs);
+			}
 			const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
 			try {
 				await page.goto(base + '/#/runs/' + launched.id + '/results');
@@ -190,7 +209,45 @@ async function verifyPlayerEvidence(t, { fieldNotes = false } = {}) {
 				assert.doesNotMatch(await coverage.locator('summary').first().innerText(), /incomplete/);
 				await coverage.locator('summary').first().click();
 				assert.match(await coverage.locator('[data-test-id="forms"]').innerText(), /Forms — Executed/);
+				if (finding) {
+					const resultRow = page.locator('#pane-report.is-active .rs-row[data-check-id="' + scenario.id + '"]');
+					await resultRow.waitFor();
+					assert.match(await resultRow.innerText(), /1 issue/);
+					const resultPane = page.locator('#pane-report.is-active');
+					for (const ref of finding.evidenceRefs) {
+						assert.equal(await resultPane.getByRole('link', { name: ref.ref, exact: true }).getAttribute('href'),
+							'/api/sessions/' + launched.id + '/artifacts/' + ref.artifactId);
+					}
+				}
+				const reconciliation = page.locator('#pane-report.is-active .qe-card').filter({ hasText: 'Plan ↔ Results reconciliation' });
+				assert.match(await reconciliation.innerText(), healthy ? /1 Passed/ : /1 Failed/);
+				assert.match(await reconciliation.innerText(), healthy ? /Findings: 0/ : /Findings: 1/);
+				await page.locator('#tab-plan').click();
+				const planRow = page.locator('#pane-plan.is-active .qx-row[data-check-id="' + scenario.id + '"]');
+				assert.equal(await planRow.getAttribute('data-state'), scenario.state);
+				assert.equal(await planRow.locator('[data-case-step="BO-001:afterReload"] a').getAttribute('href'), href);
+				await page.locator('#tab-findings').click();
+				const cards = page.locator('#pane-findings.is-active article.finding[data-finding-id]');
+				assert.equal(await cards.count(), findings.length);
+				if (finding) {
+					const card = cards.filter({ hasText: finding.title });
+					await card.locator('.finding-head').click();
+					for (const ref of finding.evidenceRefs) {
+						const link = card.getByRole('link', { name: ref.ref, exact: true });
+						const evidenceUrl = await link.getAttribute('href');
+						assert.equal(evidenceUrl, '/api/sessions/' + launched.id + '/artifacts/' + ref.artifactId);
+						const [image] = await Promise.all([page.waitForEvent('popup'), link.click()]);
+						try {
+							await image.waitForURL(base + evidenceUrl);
+							await image.waitForFunction(() => document.images[0]?.naturalWidth > 0);
+						} finally {
+							await image.close();
+						}
+					}
+					if (archive && fieldNotes) await page.screenshot({ path: join(dir, 'findings.png') });
+				}
 				if (archive && fieldNotes) {
+					await page.locator('#tab-report').click();
 					await row.scrollIntoViewIfNeeded();
 					await page.screenshot({ path: join(dir, 'results.png') });
 				}
@@ -210,6 +267,7 @@ async function verifyPlayerEvidence(t, { fieldNotes = false } = {}) {
 			const interrupted = await completed(base + '/api/sessions/' + second.id);
 			const outcome = interrupted.report.qaEngine.plan.scenarios[0].reviewedCase.businessOutcome;
 			assert.equal(interrupted.report.verdict, 'partial');
+			assert.deepEqual(interrupted.findings ?? [], []);
 			assert.equal(outcome.decision.reason, 'submission_unverified');
 			assert.equal(outcome.facts.submission.createRequests, 1);
 			assert.equal(app.getWriteSnapshot().attempts.length, 2);

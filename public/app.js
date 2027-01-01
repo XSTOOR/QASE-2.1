@@ -18,6 +18,7 @@ import { createEdgeA11yView } from './edgeA11yView.js';
 import { createOrchestrationHistoryView } from './orchestrationHistoryView.js';
 import { createSafariConnectionView } from './safariConnectionView.js';
 import { createFindingReviewView } from './findingReviewView.js';
+import { screenshotEvidenceLink } from './screenshotEvidenceView.js';
 import { QA_SCOPE_OPTIONS, buildQaKickoffMessage } from './qaKickoff.js';
 import { normalizeCrossBrowserEngines as normalizeFanoutEngines } from './crossBrowserLaunch.js';
 import { normalizeApiExpectationsInput } from './apiExpectations.js';
@@ -4264,6 +4265,12 @@ function renderFinding(finding, selection, syncSelection) {
 		refsList.className = 'finding-evidence-refs';
 		for (const ref of finding.evidenceRefs.slice(0, 40)) {
 			const item = document.createElement('li');
+			const screenshot = screenshotEvidenceLink(state.sessionId, ref);
+			if (screenshot) {
+				item.append(screenshot);
+				refsList.append(item);
+				continue;
+			}
 			const kind = document.createElement('strong');
 			kind.textContent = String(ref.type ?? 'ref').replaceAll('_', ' ');
 			item.append(kind, ` ${ref.id ?? ref.ref ?? ''}`);

@@ -840,7 +840,7 @@
     },
     {
       "path": "public/app.js",
-      "sha256": "a1d943ecdce58e63bcf93e4314ff1adcb9dec25287a435fd79a9738185d03a2d"
+      "sha256": "6d701d54027b645a4772c0ad7f12e91cf4aebe6e4728bbd1108d624673c9cf77"
     },
     {
       "path": "public/auth.css",
@@ -1508,7 +1508,7 @@
     },
     {
       "path": "public/qaEvidenceView.js",
-      "sha256": "ff503e0d62c7432e7aef7efb52b844e2ac8829d611702439e14a1e2af29df3a7"
+      "sha256": "86649f3fdd5ec95ca2a562013533cce54d1226f1cd237a03fcb0a2145130de8e"
     },
     {
       "path": "public/qaEvidenceView.navigationFailure.render.test.js",
@@ -1800,7 +1800,7 @@
     },
     {
       "path": "public/screenshotEvidenceView.js",
-      "sha256": "4e2f933c14be48c778f4987cdce05326b76e3baff1a0acabe09f24859f0b4c2e"
+      "sha256": "e81f70d773490fab352b6c24aace1085e47d4a002e241e0183f1d5bd87ded94f"
     },
     {
       "path": "public/screenshotEvidenceView.test.js",
@@ -7584,11 +7584,15 @@
     },
     {
       "path": "server/qa/player/businessOutcomeCase.browser.test.js",
-      "sha256": "881f302a969bf26d9dfdd7c1117623c394b791ddebbfbf744299066426790dc8"
+      "sha256": "c7c88e69896672d1f18b8332ffebff875b92cca807e1feff4a3fde102450eb50"
     },
     {
       "path": "server/qa/player/businessOutcomeCase.js",
-      "sha256": "d7a03247971c31b356876c5f8c3c8e37c037b7d3178e177160a9ad950c72bb92"
+      "sha256": "560a7c19596795294ae38c967bb4d89fc3224170afc8c7755d1c75de1451fcf2"
+    },
+    {
+      "path": "server/qa/player/businessOutcomeFinding.test.js",
+      "sha256": "a80eff43b2dfda8cda301e29874ebfe6153db0cfe01b975a19f149dc87536181"
     },
     {
       "path": "server/qa/player/caseInventory.test.js",
@@ -7628,7 +7632,7 @@
     },
     {
       "path": "server/qa/player/engine.js",
-      "sha256": "a7da41346e36a4b94f108c5d601df515ded48cf1361baa7d034611a8c8cf4152"
+      "sha256": "dde528e3dac0d5606c4c4813eb91f81b779a9e2863f11b64d84f649af39bb428"
     },
     {
       "path": "server/qa/player/freshHeading.integration.test.js",
@@ -7832,11 +7836,11 @@
     },
     {
       "path": "server/qa/retest.js",
-      "sha256": "e1d2952404deb6c346277e3742f72e46a9f87419090bf63830c4e98b7f6ce28e"
+      "sha256": "2578ec538cbb57a8b3f0e26f2daaa7bd645b55526e81cd34faf660923b4fd778"
     },
     {
       "path": "server/qa/retest.test.js",
-      "sha256": "841a8e1e8d4bc5f4dace43aa250337ca1335651f2f44b2c72f7cd67beeea9a78"
+      "sha256": "8ff61f72112003313579af1ce2dd098598e90ec1130c2a4ffe2ce8a18682a1e5"
     },
     {
       "path": "server/qa/router.js",

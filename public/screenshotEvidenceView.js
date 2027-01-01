@@ -15,6 +15,16 @@
 
 const THUMB_MAX = 4; // thumbnails shown inline per card; all are reachable via the preview
 
+export function screenshotEvidenceLink(sessionId, ref) {
+	if (!sessionId || ref?.type !== 'screenshot' || typeof ref.artifactId !== 'string' || !ref.artifactId) return null;
+	const link = document.createElement('a');
+	link.href = `/api/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(ref.artifactId)}`;
+	link.textContent = ref.ref || 'View screenshot';
+	link.target = '_blank';
+	link.rel = 'noopener';
+	return link;
+}
+
 /**
  * @param {object} options
  * @param {string} options.sessionId

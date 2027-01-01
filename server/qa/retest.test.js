@@ -34,6 +34,18 @@ function fakes({ signIn = false, present } = {}) {
 const session = { id: 's1', targetUrl: 'https://app.test/', device: 'desktop' };
 const aiFinding = { id: 'f1', source: 'explore', title: 'Save button overlaps the menu', expected: 'No overlap', actual: 'Overlaps', url: 'https://app.test/settings', artifactId: 'old' };
 
+test('a notebook finding requires a fresh approved case to verify a fix', async () => {
+	const finding = { source: 'workflow', detector: 'business_outcome.bo001' };
+	const result = await retestFinding({
+		session, finding, settings: {},
+		createBrowser: () => assert.fail('The finding retest must not launch the notebook'),
+		createModels: () => assert.fail('A screenshot cannot confirm a save outcome')
+	});
+	assert.equal(result.method, 'business_outcome');
+	assert.equal(result.result, 'inconclusive');
+	assert.match(result.evidence, /approved BO-001 case/);
+});
+
 test('an AI finding is judged on the old and new screenshots: fixed, still broken or inconclusive', async () => {
 	for (const [present, expected] of [[false, 'fixed'], [true, 'still_broken'], ['unknown', 'inconclusive']]) {
 		const f = fakes({ present });

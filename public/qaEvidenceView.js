@@ -22,7 +22,7 @@ import { collectEdgeDynamicFindings, appendEdgeDynamicFindingsPanel } from './ed
 import { appendDomModulesCard } from './domModulesView.js';
 import { appendInteractionRunsCard } from './interactionRunsView.js';
 import { appendDomCompareCard } from './domCompareView.js';
-import { screenshotFigure } from './screenshotEvidenceView.js';
+import { screenshotEvidenceLink, screenshotFigure } from './screenshotEvidenceView.js';
 import { computeCrossBrowserDashboard, appendCrossBrowserDashboardCard, appendCrossBrowserComparisonCard } from './crossBrowserDashboard.js';
 import { appendSafariDefectQueueCard } from './safariDefectLadderView.js';
 import { safariBrowserMetadata } from './safariRunProvenance.js';
@@ -681,7 +681,11 @@ function present(root, session, evidence, { api, live, error, retry, onFinding, 
 					event.target.textContent = 'Copied';
 				} catch { event.target.textContent = 'Copy failed'; }
 			}));
-			if (finding.artifactId) {
+			const evidenceLinks = (Array.isArray(finding.evidenceRefs) ? finding.evidenceRefs : []).slice(0, 40)
+				.map(ref => screenshotEvidenceLink(session.id, ref)).filter(Boolean);
+			for (const link of evidenceLinks) link.className = 'qe-link';
+			actions.append(...evidenceLinks);
+			if (!evidenceLinks.length && finding.artifactId) {
 				const link = create('a', 'qe-link', 'Screenshot');
 				link.href = `/api/sessions/${encodeURIComponent(session.id)}/artifacts/${encodeURIComponent(finding.artifactId)}`;
 				link.target = '_blank';

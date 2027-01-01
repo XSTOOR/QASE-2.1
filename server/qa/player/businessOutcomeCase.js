@@ -78,6 +78,48 @@ function stepRows({ decision, facts, records }) {
 	});
 }
 
+const failureTitles = {
+	missing_after_save: 'Saved note is missing from the list',
+	missing_after_refresh: 'Saved note is missing after refresh',
+	duplicate_row: 'Saved note appears more than once',
+	label_mismatch: 'Saved note has the wrong title'
+};
+
+export function notebookFinding(session, result, ts) {
+	const outcome = result.businessOutcome;
+	const decision = outcome?.decision;
+	if (result.state !== 'failed' || decision?.verdict !== 'failed') return;
+	const title = failureTitles[decision.reason];
+	if (!title || !['afterSave', 'afterReload'].includes(decision.step)) return;
+	const evidenceFor = step => outcome.records.find(record =>
+		record.step === step && record.artifactId && decision.evidenceIds.includes(record.id));
+	const receipt = evidenceFor('receipt');
+	const list = evidenceFor(decision.step);
+	if (!receipt || !list) return;
+	const evidenceRef = (record, ref) => ({ type: 'screenshot', id: record.id, artifactId: record.artifactId, ref });
+	return {
+		id: decision.identity.attemptId,
+		ts,
+		title: 'BO-001 · ' + title,
+		category: 'functional',
+		severity: 'medium',
+		status: 'open',
+		statusTs: ts,
+		statusNote: '',
+		source: 'workflow',
+		detector: 'business_outcome.bo001',
+		url: session.targetUrl,
+		scenarioIds: [result.id],
+		expected: decision.expected,
+		actual: decision.observed,
+		artifactId: list.artifactId,
+		evidenceRefs: [
+			evidenceRef(receipt, 'View save receipt'),
+			evidenceRef(list, decision.step === 'afterReload' ? 'View reload evidence' : 'View saved list evidence')
+		]
+	};
+}
+
 export async function runNotebookCase({ session, runStore, env, signal, artifactStore, views, result }) {
 	const finish = (state, reason) => Object.assign(result, { state, reason });
 	const state = session.hybrid;

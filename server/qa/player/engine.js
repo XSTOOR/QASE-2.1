@@ -43,7 +43,7 @@ import { observePage, describeFeatures, templateGroup } from './observe.js';
 import { chooseTools, prioritizeSignInPages } from './decide.js';
 import { observedJourneys, followObservedJourney } from './observedJourneys.js';
 import { executeSignedInJourney } from './signedInJourney.js';
-import { notebookCase, runNotebookCase, selectsNotebookCase } from './businessOutcomeCase.js';
+import { notebookCase, notebookFinding, runNotebookCase, selectsNotebookCase } from './businessOutcomeCase.js';
 import { pilotCaseFor, recordPilotExecution, runPilotCase } from './pilotCases.js';
 import { selectReviewedCases } from './caseSelection.js';
 import { planOptionalCases } from './casePlanner.js';
@@ -1452,13 +1452,18 @@ async function runBusinessOutcomePlayer({ session, runStore, env, signal, artifa
 	Object.assign(state.phases.journey, { status: 'done', endedAt });
 	state.phases.publish = { status: 'done', startedAt: endedAt, endedAt };
 	if (gaps) state.limitations = [{ message: result.reason, affectsCoverage: true }];
+	const candidate = notebookFinding(session, result, endedAt);
+	const finding = candidate && redact(session.id, candidate);
+	const newFinding = finding && !(session.findings ?? []).some(item => item.id === finding.id);
+	if (newFinding) (session.findings ??= []).push(finding);
 	session.report = {
-		verdict, summary: 'BO-001 · ' + result.reason, ts: endedAt, findings: [],
+		verdict, summary: 'BO-001 · ' + result.reason, ts: endedAt, findings: session.findings?.length ?? 0,
 		covered: gaps ? [] : [result.title], notCovered: state.limitations.map(item => item.message), coverageGaps: gaps,
 		engine: { architecture: PLAYER_ARCHITECTURE, views: state.views, replayEnabled: false, replayed: 0 },
 		qaEngine: { plan: publicPlayerState(session).plan, coverage: state.coverage }
 	};
 	await checkpoint();
+	if (newFinding) await runStore.commit(session, 'finding', { finding });
 	await runStore.commit(session, 'report', { report: session.report });
 	await runStore.setStatus(session, 'done');
 }
