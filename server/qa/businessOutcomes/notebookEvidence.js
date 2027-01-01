@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { reloadNotebookAfterSave, submitNotebookNote } from './notebookSubmission.js';
 import { verifyBusinessOutcome, verifyReloadRecheck } from './verdict.js';
+import { resolveNotebookTarget } from './notebookTargets.js';
 
 const steps = ['before', 'submission', 'receipt', 'afterSave', 'afterReload'];
 const stepNames = {
@@ -58,21 +59,23 @@ function describeIssue(reason) {
 
 async function screenshot(page, url, approvedAccount, list, receiptReference, reference) {
 	if (page.isClosed() || page.url() !== url || list?.account !== approvedAccount) return null;
+	const { profile } = resolveNotebookTarget(url);
+	const { list: region, rowTitle, receipt, account } = profile;
 	const style = [
 		// Hide raw reference suffixes and allow only the alias in the screenshot.
-		'#notes li { font-size: 0 !important }',
-		'#notes .note-title, #notes li::after, #note-receipt::after { font-size: 16px !important }'
+		region + ' li { font-size: 0 !important }',
+		[region + ' ' + rowTitle, region + ' li::after', receipt + '::after'].join(', ') + ' { font-size: 16px !important }'
 	];
 	for (const id of new Set(list.rows.map(row => row.reference))) {
 		if (!/^[\w-]{1,100}$/.test(id)) throw new Error('Invalid notebook screenshot reference.');
-		style.push('#notes li[data-reference="' + id + '"]::after { content: " · Reference ' + reference(id) + '" }');
+		style.push(region + ' li[data-reference="' + id + '"]::after { content: " · Reference ' + reference(id) + '" }');
 	}
-	const banner = await page.locator('#note-receipt').textContent({ timeout: 1000 }).catch(() => null);
-	if (banner !== 'Note saved.') style.push('#note-receipt { font-size: 0 !important }');
-	if (receiptReference) style.push('#note-receipt::after { content: "Note saved. Reference ' + reference(receiptReference) + '" }');
+	const banner = await page.locator(receipt).textContent({ timeout: 1000 }).catch(() => null);
+	if (banner !== 'Note saved.') style.push(receipt + ' { font-size: 0 !important }');
+	if (receiptReference) style.push(receipt + '::after { content: "Note saved. Reference ' + reference(receiptReference) + '" }');
 	// Capture only the signed-in notebook. The original DOM stays intact.
 	try {
-		return await page.locator('main:has(#notebook-account[data-account="' + approvedAccount + '"])')
+		return await page.locator('main:has(' + account + '[data-account="' + approvedAccount + '"])')
 			.screenshot({ type: 'png', style: style.join('\n'), timeout: 3000 });
 	} catch (error) {
 		if (!page.isClosed() && error.name !== 'TimeoutError') throw error;

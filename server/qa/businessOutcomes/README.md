@@ -14,10 +14,20 @@ database calls.
 ## QA Player pilot
 
 On a disposable, local QASE instance, set `QASE_QA_ENGINE=player`,
-`QASE_BO001_NOTEBOOK_URL` to the fixture's exact loopback `/notes` URL and
+`QASE_BO001_NOTEBOOK_URL` to the app's exact loopback start URL and
 `QASE_BO001_BUILD_SHA` to the full commit SHA of the running build. Permit the
 loopback host through the instance's browser policy. Keep the Player's
 reservation directory (by default `.qase/business-outcomes`) across restarts.
+
+| Disposable app | Start path | Sign-in path | Create path |
+|---|---|---|---|
+| BO-001 notebook | `/notes` | `/login` | `/api/notes` |
+| Field Notes staging | `/workspace/notes` | `/account/sign-in` | `/api/field-notes` |
+
+Field Notes has synthetic accounts, an independent in-memory write log and
+app-specific controls. Start its fixture with `startFieldNotes({ staging: 'healthy' })`.
+The `missing` variant keeps the successfully saved entry in storage and omits
+it from the ready list after refresh. Both apps use the same BO-001 verdict rules.
 
 Create the approved case using the exported `notebookCase` definition in
 `server/qa/player/businessOutcomeCase.js`. Open it from Test cases and choose
@@ -32,7 +42,8 @@ reservation prevents a repeat write. The review uses browser and response
 evidence. Independent fixture counts are used separately in regression tests.
 
 Run `node --test server/qa/player/businessOutcomeCase.browser.test.js` to
-exercise launch, evidence, Results refresh and the single-write guard.
+launch both apps in Chromium and verify saves, reloads and linked Results
+evidence after the local QASE server restarts.
 
 ## Evidence boundary
 

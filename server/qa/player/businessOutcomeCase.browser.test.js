@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createSqaTestServer, launchSqaTestBrowser } from '../../../scripts/sqa-test-runtime.mjs';
 import { startBusinessOutcomeNotebook } from '../../../scripts/fixtures/business-outcome-notebook.mjs';
+import { startFieldNotes } from '../../../scripts/fixtures/field-notes.mjs';
 import { notebookCase } from './businessOutcomeCase.js';
 
 const buildSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8' }).trim();
@@ -68,10 +69,10 @@ async function launchFromDashboard(browser, base, target, input) {
 	}
 }
 
-test('reviewed BO-001 runs through the Player and persists verifiable Results evidence', { timeout: 200000 }, async t => {
+async function verifyPlayerEvidence(t, { fieldNotes = false } = {}) {
 	const archive = process.env.QASE_BO_PLAYER_OUTPUT;
 	if (archive) await mkdir(archive, { recursive: true });
-	const root = await mkdtemp(join(archive || tmpdir(), 'bo-player-'));
+	const root = await mkdtemp(join(archive || tmpdir(), fieldNotes ? 'bo-field-notes-' : 'bo-player-'));
 	if (!archive) t.after(() => rm(root, { recursive: true, force: true }));
 	let modelCalls = 0;
 	const model = createServer((request, response) => {
@@ -86,7 +87,8 @@ test('reviewed BO-001 runs through the Player and persists verifiable Results ev
 	for (const variant of ['healthy', 'missing']) {
 		await t.test(variant, async t => {
 			let lost = false;
-			const app = await startBusinessOutcomeNotebook({ variant, afterStore: () => lost ? 'drop' : undefined });
+			const app = fieldNotes ? await startFieldNotes({ staging: variant })
+				: await startBusinessOutcomeNotebook({ variant, afterStore: () => lost ? 'drop' : undefined });
 			t.after(() => app.close());
 			const dir = join(root, variant);
 			const runtime = await createSqaTestServer(dir, { env: {
@@ -107,14 +109,19 @@ test('reviewed BO-001 runs through the Player and persists verifiable Results ev
 			const input = {
 				testCaseId: record.caseNumber, qaPlayerProfile: 'focused', selectedTests: ['forms'],
 				allowTestWrites: true, testAccount: { authorized: true, username: email, password,
-					loginUrl: new URL('/login', app.url).href, expectedUrl: app.url }
+					loginUrl: new URL(fieldNotes ? '/account/sign-in' : '/login', app.url).href, expectedUrl: app.url }
 			};
 			await json(base + '/api/sessions', 422, { ...input, allowTestWrites: false });
 			await json(base + '/api/sessions', 422, { ...input, selectedTests: ['forms', 'navigation'] });
+			if (fieldNotes) {
+				await json(base + '/api/sessions', 422, { ...input, testAccount: {
+					...input.testAccount, loginUrl: new URL('/login', app.url).href
+				} });
+			}
 			assert.deepEqual(app.getWriteSnapshot(), { attempts: [], records: [] });
 
 			let launched;
-			if (variant === 'healthy') {
+			if (fieldNotes || variant === 'healthy') {
 				launched = await launchFromDashboard(browser, base, app.url, input);
 			} else {
 				launched = await json(base + '/api/sessions', 201, input);
@@ -138,10 +145,18 @@ test('reviewed BO-001 runs through the Player and persists verifiable Results ev
 			assert.equal(facts.identity.buildSha, buildSha);
 			assert.equal(facts.submission.status, 201);
 			assert.equal(facts.submission.reference, 'R1');
+			assert.deepEqual(facts.receipt, { reference: 'R1', fresh: true, visible: true, evidenceId: facts.receipt.evidenceId });
+			assert.deepEqual(facts.afterSave.rows, [{ reference: 'R1', label: facts.label }]);
 			assert.equal(facts.afterReload.rows.length, healthy ? 1 : 0);
+			if (healthy) assert.deepEqual(facts.afterReload.rows, facts.afterSave.rows);
+			assert.equal(facts.afterReload.account, facts.before.account);
+			assert.notEqual(facts.afterReload.documentId, facts.afterSave.documentId);
+			assert.deepEqual(check.businessOutcome.navigation, { method: 'GET', status: 200, issue: null });
 			assert.equal(check.steps.at(-1).state, healthy ? 'passed' : 'failed');
 			assert.equal(app.getWriteSnapshot().attempts.length, 1);
 			assert.equal(app.getWriteSnapshot().records.length, 1);
+			assert.equal(app.getWriteSnapshot().records[0].title, facts.label);
+			if (fieldNotes) assert.deepEqual(app.getWriteSnapshot().attempts, [{ path: '/api/field-notes', account: 'A' }]);
 			const reservation = await readFile(join(dir, '.qase/business-outcomes', launched.id, 'reservation.json'), 'utf8');
 			assert.equal(JSON.parse(reservation).state, 'reserved');
 			const original = JSON.stringify(result);
@@ -157,7 +172,7 @@ test('reviewed BO-001 runs through the Player and persists verifiable Results ev
 			await runtime.stop();
 			await runtime.start();
 			assert.deepEqual((await json(sessionUrl, 200)).report, result.report);
-			const page = await browser.newPage();
+			const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
 			try {
 				await page.goto(base + '/#/runs/' + launched.id + '/results');
 				await page.reload();
@@ -166,11 +181,20 @@ test('reviewed BO-001 runs through the Player and persists verifiable Results ev
 				assert.equal(await row.getAttribute('data-state'), healthy ? 'passed' : 'failed');
 				const href = await row.getByRole('link', { name: 'View step screenshot' }).getAttribute('href');
 				assert.equal(href, '/api/sessions/' + launched.id + '/artifacts/' + check.steps.at(-1).artifactId);
+				const screenshot = await page.request.get(base + href);
+				assert.equal(screenshot.status(), 200);
+				assert.match(screenshot.headers()['content-type'], /^image\/png/);
+				if (archive && fieldNotes) await page.screenshot({ path: join(dir, 'results.png'), fullPage: true });
 			} finally {
 				await page.close();
 			}
 			assert.equal(app.getWriteSnapshot().records.length, 1);
-			if (!healthy) return;
+			t.diagnostic(JSON.stringify({ target: app.url, runId: launched.id, verdict: result.report.verdict,
+				reason: decision.reason, saveStatus: facts.submission.status, reference: facts.submission.reference,
+				reloadMatches: facts.afterReload.rows.length, writes: app.getWriteSnapshot().records.length,
+				evidence: records.filter(item => item.artifactId).map(({ step, artifactId }) => ({ step, artifactId })),
+				modelCalls }));
+			if (fieldNotes || !healthy) return;
 			lost = true;
 			const second = await json(base + '/api/sessions', 201, input);
 			await json(base + '/api/sessions/' + second.id + '/message', 200, { text: app.url });
@@ -193,4 +217,9 @@ test('reviewed BO-001 runs through the Player and persists verifiable Results ev
 		});
 	}
 	assert.equal(modelCalls, 0);
-});
+}
+
+test('reviewed BO-001 runs through the Player and persists verifiable Results evidence', { timeout: 200000 }, t =>
+	verifyPlayerEvidence(t));
+test('reviewed BO-001 verifies save and reload on Field Notes staging through the normal launcher', { timeout: 200000 }, t =>
+	verifyPlayerEvidence(t, { fieldNotes: true }));

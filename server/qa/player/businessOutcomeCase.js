@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { resolveSecrets } from '../../secrets.js';
 import { createQaBrowser } from '../browser.js';
 import { captureNotebookEvidence } from '../businessOutcomes/notebookEvidence.js';
+import { resolveNotebookTarget } from '../businessOutcomes/notebookTargets.js';
 import { playerNotebookTag, selectsNotebookCase } from '../../../public/qaPlayerPilotCases.js';
 
 export { selectsNotebookCase };
@@ -34,15 +35,15 @@ export function validateNotebookLaunch({ env, record, profile, checks, account, 
 	const target = env.QASE_BO001_NOTEBOOK_URL;
 	const buildSha = env.QASE_BO001_BUILD_SHA;
 	if ((env.QASE_RUN_STORE ?? 'local') !== 'local' || (env.QASE_EXECUTION_MODE ?? 'local') !== 'local'
-		|| !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/notes$/.test(target ?? '') || !/^[0-9a-f]{40}$/.test(buildSha ?? '')) {
+		|| !target || !/^[0-9a-f]{40}$/.test(buildSha ?? '')) {
 		throw new Error('BO-001 requires a configured disposable notebook and build revision on a local QA Player.');
 	}
-	const url = new URL(target);
-	if (url.href !== target || url.port === '' || !isReviewed(record) || profile !== 'focused'
+	const { target: url, profile: notebook } = resolveNotebookTarget(target);
+	if (url.href !== target || !isReviewed(record) || profile !== 'focused'
 		|| checks?.length !== 1 || checks[0] !== 'forms' || signedInJourney || fanout) {
 		throw new Error('Choose the approved BO-001 case in a focused Player run with only Forms selected.');
 	}
-	if (!allowWrites || !account?.authorized || account.loginUrl !== url.origin + '/login'
+	if (!allowWrites || !account?.authorized || account.loginUrl !== url.origin + notebook.loginPath
 		|| (account.expectedUrl !== undefined && account.expectedUrl !== target)) {
 		throw new Error('Approve one test save and provide an authorized notebook account with the configured login and notes URLs.');
 	}
@@ -133,8 +134,9 @@ export async function runNotebookCase({ session, runStore, env, signal, artifact
 		const { page } = await browser.openPage(view.profile, { isolated: true, anonymous: true });
 		page.setDefaultTimeout(8000);
 		page.setDefaultNavigationTimeout(8000);
-		const origin = new URL(approval.target).origin;
-		const loginUrl = origin + '/login';
+		const { target, profile: notebook } = resolveNotebookTarget(approval.target);
+		const origin = target.origin;
+		const loginUrl = origin + notebook.loginPath;
 		let loginSubmitted = false;
 		await page.route('**/*', route => {
 			const request = route.request();
@@ -146,7 +148,7 @@ export async function runNotebookCase({ session, runStore, env, signal, artifact
 				loginSubmitted = true;
 				return route.fallback();
 			}
-			// The notebook's one-create guard runs first for POST /api/notes.
+			// The notebook's one-create guard runs first for its exact create endpoint.
 			return route.abort();
 		});
 		const profile = view.profile;

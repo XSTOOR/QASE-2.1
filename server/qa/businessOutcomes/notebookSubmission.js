@@ -1,25 +1,26 @@
 import { open, readFile } from 'node:fs/promises';
 import { formOutcomeObserver } from '../formOutcome.js';
 import { checkNotebookRows } from './verdict.js';
+import { notebook, resolveNotebookTarget } from './notebookTargets.js';
 
 function blocked(reason, message, status = null) {
 	return Object.assign(new Error(message), { verdict: 'blocked', reason, status });
 }
 
-async function readNotebookView(page, { timeout, captureIncomplete = false, expectedAccount } = {}) {
+async function readNotebookView(page, { timeout, captureIncomplete = false, expectedAccount, profile = notebook } = {}) {
 	let settled = true;
 	try {
-		await page.locator('#notes[data-ready="true"][data-complete="true"][aria-busy="false"], #notes-unavailable:visible')
+		await page.locator(profile.list + '[data-ready="true"][data-complete="true"][aria-busy="false"], ' + profile.unavailable + ':visible')
 			.waitFor({ state: 'attached', timeout });
 	} catch (error) {
 		if (!captureIncomplete || error.name !== 'TimeoutError') throw error;
 		settled = false;
 	}
-	return page.evaluate(({ settled, expectedAccount }) => {
-		const account = document.querySelector('#notebook-account');
-		const list = document.querySelector('#notes');
+	return page.evaluate(({ settled, expectedAccount, profile }) => {
+		const account = document.querySelector(profile.account);
+		const list = document.querySelector(profile.list);
 		if (!list) return null;
-		const banner = document.querySelector('#note-receipt');
+		const banner = document.querySelector(profile.receipt);
 		const visible = node => node?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ?? false;
 		const alias = visible(account) ? account.innerText.match(/^Signed in as (\S+)$/)?.[1] ?? null : null;
 		const receiptText = visible(banner) ? banner.innerText.trim().replace(/\s+/g, ' ') : null;
@@ -27,7 +28,7 @@ async function readNotebookView(page, { timeout, captureIncomplete = false, expe
 			return { list: { account: alias, documentId: null, ready: false, complete: false, rows: [] }, receiptText };
 		}
 		const rows = [...list.querySelectorAll('li')].filter(visible).map(row => {
-			const title = row.querySelector('.note-title');
+			const title = row.querySelector(profile.rowTitle);
 			if (!visible(title) || !row.innerText.endsWith('Reference ' + row.dataset.reference)) {
 				throw new Error('The notebook row could not be read.');
 			}
@@ -43,20 +44,11 @@ async function readNotebookView(page, { timeout, captureIncomplete = false, expe
 			},
 			receiptText
 		};
-	}, { settled, expectedAccount });
+	}, { settled, expectedAccount, profile });
 }
 
 export async function readNotebookList(page) {
 	return (await readNotebookView(page))?.list ?? null;
-}
-
-function notebookTarget(url) {
-	const target = new URL(url);
-	if (target.protocol !== 'http:' || target.hostname !== '127.0.0.1' || !target.port ||
-		target.href !== target.origin + '/notes') {
-		throw new Error('Expected the approved loopback notebook URL.');
-	}
-	return target;
 }
 
 async function reserveAttempt(attemptPath, origin, account) {
@@ -75,7 +67,7 @@ async function reserveAttempt(attemptPath, origin, account) {
 /** Use one browser page and the same attemptPath for every invocation of a logical attempt. */
 export async function submitNotebookNote(page, { url, account, label, attemptPath, writeAllowed, saveArtifact, captureBefore, authorizeWrite }) {
 	if (writeAllowed !== true) throw blocked('write_not_authorized', 'The notebook write requires explicit authorization.');
-	const target = notebookTarget(url);
+	const { target, profile } = resolveNotebookTarget(url);
 	const alias = account?.alias;
 	if (!['A', 'B'].includes(alias)) throw blocked('account_unverified', 'Expected an approved notebook account.');
 	if (typeof label !== 'string' || !/\S/u.test(label) || Array.from(label).length > 100) {
@@ -83,8 +75,8 @@ export async function submitNotebookNote(page, { url, account, label, attemptPat
 	}
 	await reserveAttempt(attemptPath, target.origin, alias);
 
-	const endpoint = target.origin + '/api/notes';
-	const noteRoute = url => url.origin === target.origin && url.pathname === '/api/notes';
+	const endpoint = target.origin + profile.createPath;
+	const noteRoute = url => url.origin === target.origin && url.pathname === profile.createPath;
 	let permitted = false;
 	let acceptedRequest;
 	const dispatched = Promise.withResolvers();
@@ -126,7 +118,7 @@ export async function submitNotebookNote(page, { url, account, label, attemptPat
 	let button;
 	try {
 		await page.goto(target.href);
-		if (page.url() === target.origin + '/login') {
+		if (page.url() === target.origin + profile.loginPath) {
 			await page.getByLabel('Email').fill(account.email);
 			await page.getByLabel('Password').fill(account.password);
 			await page.getByRole('button', { name: 'Sign in' }).click();
@@ -134,7 +126,7 @@ export async function submitNotebookNote(page, { url, account, label, attemptPat
 		}
 		async function authorizedView() {
 			if (page.url() !== target.href) throw new Error('The notebook opened an unexpected page.');
-			const view = (await readNotebookView(page, { expectedAccount: alias, captureIncomplete: true }))?.list;
+			const view = (await readNotebookView(page, { expectedAccount: alias, captureIncomplete: true, profile }))?.list;
 			if (view?.account !== alias) {
 				const error = blocked('account_unverified', 'The notebook account or starting list could not be verified.');
 				error.blockedView = view;
@@ -149,17 +141,17 @@ export async function submitNotebookNote(page, { url, account, label, attemptPat
 		}
 		const before = await authorizedView();
 		await captureBefore?.(before);
-		const form = page.locator('#add-note');
+		const form = page.locator(profile.form);
 		const action = await form.evaluate(node => ({ url: node.action, method: node.method }));
 		if (action.url !== endpoint || action.method !== 'post') throw new Error('Unexpected notebook form action.');
-		const title = form.getByLabel('Note title');
+		const title = form.getByLabel(profile.titleLabel);
 		if (await title.inputValue() !== '') throw new Error('Expected an empty note title field.');
-		button = await form.getByRole('button', { name: 'Add note' }).elementHandle();
-		const observer = formOutcomeObserver(page, saveArtifact, { path: '/notes', form: 1 });
+		button = await form.getByRole('button', { name: profile.submitLabel }).elementHandle();
+		const observer = formOutcomeObserver(page, saveArtifact, { path: profile.path, form: 1 });
 		await observer.observe(button, () => button.click());
 		const validation = observer.outcomes[0]?.validation;
 		if (!validation || createRequests !== 0) throw new Error('The blank submission did not stop at browser validation.');
-		const previousReceipt = await page.locator('#note-receipt').innerText();
+		const previousReceipt = await page.locator(profile.receipt).innerText();
 		await title.fill(label);
 		const current = await authorizedView();
 		if (current.documentId !== before.documentId) throw new Error('The notebook document changed before submission.');
@@ -209,7 +201,7 @@ export async function submitNotebookNote(page, { url, account, label, attemptPat
 		const { id, title: savedTitle } = response.body;
 		const outcome = observer.outcomes[0];
 		const view = page.url() === target.href
-			? await readNotebookView(page, { expectedAccount: alias, captureIncomplete: true }) : null;
+			? await readNotebookView(page, { expectedAccount: alias, captureIncomplete: true, profile }) : null;
 		const afterSave = view?.list ?? null;
 		const observedReceipt = outcome?.receipt;
 		const receipt = view && observedReceipt?.kind === 'in-page' && observedReceipt.heading === view.receiptText
@@ -236,7 +228,7 @@ export async function submitNotebookNote(page, { url, account, label, attemptPat
 	}
 }
 
-async function readOnlyVisit(page, target, expectedAccount, timeoutMs, { recovery = false } = {}) {
+async function readOnlyVisit(page, target, profile, expectedAccount, timeoutMs, { recovery = false } = {}) {
 	if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new RangeError('Expected a positive reload timeout in milliseconds.');
 	const deadline = performance.now() + timeoutMs;
 	let blockedWrites = 0;
@@ -256,9 +248,9 @@ async function readOnlyVisit(page, target, expectedAccount, timeoutMs, { recover
 			navigation.status = response?.status() ?? null;
 			if (navigation.method === 'GET' && response.ok() && page.url() === target.href) {
 				view = await readNotebookView(page, {
-					timeout: Math.max(1, deadline - performance.now()), captureIncomplete: true, expectedAccount
+					timeout: Math.max(1, deadline - performance.now()), captureIncomplete: true, expectedAccount, profile
 				});
-			} else if (page.url() === target.origin + '/login' || [401, 403].includes(navigation.status)) {
+			} else if (page.url() === target.origin + profile.loginPath || [401, 403].includes(navigation.status)) {
 				navigation.issue = 'account_unverified';
 				view = { list: { account: null, documentId: null, ready: false, complete: false, rows: [] } };
 			} else {
@@ -278,23 +270,23 @@ async function readOnlyVisit(page, target, expectedAccount, timeoutMs, { recover
 
 /** Refresh a verified save in its existing browser session and capture the visible list. */
 export async function reloadNotebookAfterSave(page, { url, save, timeoutMs = 8000 }) {
-	const target = notebookTarget(url);
+	const { target, profile } = resolveNotebookTarget(url);
 	if (!save?.savedRow || page.url() !== target.href) {
 		throw new Error('Reload requires an immediate save match on the approved notebook page.');
 	}
-	const { navigation, list } = await readOnlyVisit(page, target, save.before.account, timeoutMs);
+	const { navigation, list } = await readOnlyVisit(page, target, profile, save.before.account, timeoutMs);
 	return { navigation, afterReload: list };
 }
 
 /** Recovery can inspect the list, never recover a lost receipt or repeat a submission. */
 export async function inspectNotebookAttempt(page, { url, account, attemptPath, timeoutMs = 8000 }) {
-	const target = notebookTarget(url);
+	const { target, profile } = resolveNotebookTarget(url);
 	const marker = JSON.parse(await readFile(attemptPath, 'utf8'));
 	if (marker?.caseId !== 'BO-001' || marker.state !== 'reserved' || marker.origin !== target.origin ||
 		!marker.account || marker.account !== account?.alias) {
 		throw new Error('The reserved notebook attempt does not match this account and origin.');
 	}
-	const visit = await readOnlyVisit(page, target, marker.account, timeoutMs, { recovery: true });
+	const visit = await readOnlyVisit(page, target, profile, marker.account, timeoutMs, { recovery: true });
 	if (visit.list && visit.list.account !== marker.account) {
 		throw blocked('account_unverified', 'The reserved notebook account is no longer active.');
 	}

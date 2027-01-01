@@ -2028,7 +2028,7 @@
     },
     {
       "path": "scripts/fixtures/field-notes.mjs",
-      "sha256": "cc4abc3702ca8946398795ffa275252c42c114b35c61f19837b320d36df936c7"
+      "sha256": "2bac74f50c00255691ba184d2fdc73602081f1e046d665085c05ac1886aea744"
     },
     {
       "path": "scripts/fixtures/launcher-catalog.mjs",
@@ -6532,11 +6532,15 @@
     },
     {
       "path": "server/qa/businessOutcomes/notebookEvidence.js",
-      "sha256": "f503e6bce76a87a7e8a0d79af9c7027e9572dfb4947f3b1797e32048d77d7f98"
+      "sha256": "7413a4c86eac2c3838b1fb5850ab08bf3c09a5befd44e4b6a9b829cbf7749601"
     },
     {
       "path": "server/qa/businessOutcomes/notebookSubmission.js",
-      "sha256": "aecc7c99e37d1a1fbd927099b09215772a6d1ff53c9d4e7bbd021724ff7b5c13"
+      "sha256": "06e189d5c612781251ebf68fd4941a4cbc841d454e9f94171ff8d872f02d076d"
+    },
+    {
+      "path": "server/qa/businessOutcomes/notebookTargets.js",
+      "sha256": "638d506a9e78cdde7eb6472dcd3a7be7ac56a62b9d0bc044364b8ea58b93a9d7"
     },
     {
       "path": "server/qa/businessOutcomes/qualification.browser.test.js",
@@ -6544,7 +6548,7 @@
     },
     {
       "path": "server/qa/businessOutcomes/README.md",
-      "sha256": "3e3ee5fa5f7f9afc9cf47f01ffadd37b820ea7e2ee04bd66fc527827e573647e"
+      "sha256": "003a2e053e355b0e8568a0f368d7e2360390db3f8aad64f5df22947b67f6f2f5"
     },
     {
       "path": "server/qa/businessOutcomes/verdict.js",
@@ -7580,11 +7584,11 @@
     },
     {
       "path": "server/qa/player/businessOutcomeCase.browser.test.js",
-      "sha256": "dbb00e43940e3a59286685bbdc2ba6d2e0bb9bb2d9e13c84965aa63d6c7ec0ca"
+      "sha256": "17203658ad28139e8d47d5988c8553db4dddb0a25e07b0dc3609cfe29d6723c3"
     },
     {
       "path": "server/qa/player/businessOutcomeCase.js",
-      "sha256": "ee2b8f65311c085cb2bdae6851f9d3429fdc36ed36305f1d282f6acfb03511cf"
+      "sha256": "19d214682e61129505c6870683897959998f570833cc2672086af4f846e2903e"
     },
     {
       "path": "server/qa/player/caseInventory.test.js",
