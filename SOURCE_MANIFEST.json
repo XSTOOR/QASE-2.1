@@ -695,6 +695,10 @@
       "sha256": "387c0c1b92dfaa92425bf0626606876633b3b967a8efdf150be9570f9be681f7"
     },
     {
+      "path": "docs/qa-planning/phase-8-1-case-inventory.md",
+      "sha256": "d6854cb19505d32d8c72073e301303f97c5eb2458ba932e5acce0674b82b9c62"
+    },
+    {
       "path": "docs/qa-planning/player-architecture.md",
       "sha256": "5e72b785b5a3ce81d444dd4558f64f368f230bcd6746d87d102a8f8589f5ee63"
     },
