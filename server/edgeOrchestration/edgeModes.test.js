@@ -1,30 +1,13 @@
 import { test } from 'node:test';
+import { setImmediate as yieldTurn } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { planEdgeExecution } from './edgePlanner.js';
 import { executeByMode, resolveExecutionMode, EXECUTION_MODES, defaultConditionalRules } from './edgeModes.js';
+import { runWithLockPolicy } from './edgeModuleAdapters.js';
+import { createEdgePageLock } from './edgePageLock.js';
 
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 const ALL_ON = { isEnabled: () => true };
-
-function makeFakeLock() {
-	// Mirrors the REAL edgePageLock semantics: FIFO queue, owner-only release.
-	let owner = null;
-	const waiters = [];
-	return {
-		withPageLock: async (moduleId, fn) => {
-			while (owner) {
-				await new Promise(resolve => waiters.push(resolve));
-			}
-			owner = moduleId;
-			try { return await fn(); } finally {
-				owner = null;
-				const next = waiters.shift();
-				if (next) next();
-			}
-		},
-		overlapObserved: () => null,
-	};
-}
 
 test('EDGE-MODE-001 mode resolution: default hybrid, env default, unknown throws', () => {
 	assert.equal(resolveExecutionMode(null, {}), 'hybrid');
@@ -36,39 +19,30 @@ test('EDGE-MODE-001 mode resolution: default hybrid, env default, unknown throws
 });
 
 test('EDGE-MODE-002 hybrid: passive modules overlap; page-changing modules hold the page lock exclusively', async () => {
-	const lock = makeFakeLock();
-	const startTimes = {};
-	const overlap = { passive: 0 };
+	const lock = createEdgePageLock();
+	const events = [];
 	const plan = planEdgeExecution(ALL_ON);
 	const out = await executeByMode({
 		plan,
 		mode: 'hybrid',
 		env: { QASE_EDGE_ORCH_CONCURRENCY: '4' },
-		runModule: async (id, { executionMode }) => {
-			startTimes[id] = Date.now();
-			const pageChanging = id === 'EDGE-04' || id === 'EDGE-07';
-			if (pageChanging) {
-				return lock.withPageLock(id, async () => {
-					await sleep(25);
-					return { status: 'Passed', moduleId: id, executionMode };
-				});
-			}
-			overlap.passive += 1;
-			await sleep(25);
+		runModule: (id, { executionMode }) => runWithLockPolicy(id, { sharedBrowser: { lock } }, async () => {
+			events.push(`start:${id}`);
+			await yieldTurn();
+			events.push(`finish:${id}`);
 			return { status: 'Passed', moduleId: id, executionMode };
-		},
+		}),
 	});
 	assert.equal(out.snapshot.completed, plan.willExecute.length);
-	// The depth-2 passive wave (EDGE-02, EDGE-09) overlapped in time.
-	assert.ok(Math.abs(startTimes['EDGE-02'] - startTimes['EDGE-09']) < 20, 'passive modules started within the same wave');
-	// Page-changing modules never overlap (lock exclusivity held).
-	const a = startTimes['EDGE-04'], b = startTimes['EDGE-07'];
-	assert.ok(Math.abs(a - b) >= 25, 'EDGE-04 and EDGE-07 did not overlap (page lock)');
-	// EDGE-10 started after EDGE-02 (required dep).
-	assert.ok(startTimes['EDGE-10'] > startTimes['EDGE-02']);
-	// EDGE-11 is last.
-	const last = Object.entries(startTimes).sort((x, y) => y[1] - x[1])[0][0];
-	assert.equal(last, 'EDGE-11');
+	const started = id => events.indexOf(`start:${id}`);
+	const finished = id => events.indexOf(`finish:${id}`);
+	assert.ok(started('EDGE-02') < finished('EDGE-09') && started('EDGE-09') < finished('EDGE-02'),
+		'passive modules ran concurrently');
+	assert.ok(finished('EDGE-04') < started('EDGE-07') || finished('EDGE-07') < started('EDGE-04'),
+		'page-changing module bodies did not overlap');
+	assert.deepEqual(lock.history().map(entry => entry.moduleId).sort(), ['EDGE-04', 'EDGE-07']);
+	assert.ok(finished('EDGE-02') < started('EDGE-10'), 'EDGE-10 waited for its required dependency');
+	assert.equal(events.filter(event => event.startsWith('start:')).at(-1), 'start:EDGE-11');
 });
 
 test('EDGE-MODE-003 sequential: no two modules ever overlap regardless of type', async () => {
